@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+
+# Block admin and dashboard routes
+Disallow: /admin
+Disallow: /dashboard
+
+# Sitemaps
+Sitemap: https://noteground.in/sitemap-index.xml

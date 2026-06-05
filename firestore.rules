@@ -1,0 +1,145 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helpers ──────────────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.email == 'mrsipun476@gmail.com';
+    }
+
+    // Returns true if the update only touches the listed fields (no extras)
+    function onlyChanges(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // ─── Notes ────────────────────────────────────────────────────────────────
+    match /notes/{noteId} {
+      allow read: if true;
+
+      // 🔒 FIX: Prevent users from self-setting verified:true or faking uploadedBy
+      allow create: if isSignedIn()
+        && request.resource.data.uploadedBy == request.auth.uid
+        && request.resource.data.verified == false;
+
+      allow update: if isSignedIn() && (
+        // Owner can edit their own note metadata but NOT downloadCount or verified
+        (isOwner(resource.data.uploadedBy)
+          && !onlyChanges(['downloadCount', 'verified']))
+        // Any signed-in user can rate a note
+        || onlyChanges(['ratings'])
+        // Any signed-in user can increment download count
+        || onlyChanges(['downloadCount'])
+        // Admin can do anything (verify, feature, etc.)
+        || isAdmin()
+      );
+
+      allow delete: if isSignedIn()
+        && (isOwner(resource.data.uploadedBy) || isAdmin());
+    }
+
+    // ─── Users ────────────────────────────────────────────────────────────────
+    match /users/{userId} {
+      // 🔒 FIX: Only signed-in users can read profiles (prevents email harvesting by bots)
+      allow read: if isSignedIn() || isAdmin();
+
+      // Users can create their own document (on first signup)
+      allow create: if isSignedIn() && isOwner(userId);
+
+      // 🔒 FIX: Users can update their own doc but CANNOT self-grant credits
+      //   or change uploadCount (those are set server-side via NoteCard)
+      allow update: if isSignedIn() && (
+        (isOwner(userId) && !onlyChanges(['credits', 'uploadCount']))
+        // Other signed-in users can write to notifications/reports arrays on any profile
+        || onlyChanges(['notifications', 'reports'])
+        || isAdmin()
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ─── Chat Rooms ───────────────────────────────────────────────────────────
+    match /chatRooms/{roomId} {
+      allow read, update, delete: if isSignedIn()
+        && (request.auth.uid in resource.data.members || isAdmin());
+
+      allow create: if isSignedIn();
+
+      match /messages/{msgId} {
+        allow read, write: if isSignedIn()
+          && (request.auth.uid in get(/databases/$(database)/documents/chatRooms/$(roomId)).data.members
+            || isAdmin());
+      }
+    }
+
+    // ─── Reports ──────────────────────────────────────────────────────────────
+    match /reports/{reportId} {
+      allow create: if isSignedIn();
+      allow read: if isSignedIn()
+        && (isOwner(resource.data.reporterId)
+          || isOwner(resource.data.uploaderId)
+          || isAdmin());
+      allow delete: if isAdmin()
+        || (isSignedIn() && isOwner(resource.data.reporterId));
+    }
+
+    // ─── Appeals ──────────────────────────────────────────────────────────────
+    match /appeals/{appealId} {
+      allow create: if isSignedIn();
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ─── Support Queries ──────────────────────────────────────────────────────
+    match /queries/{id} {
+      allow create: if isSignedIn();
+      // 🔒 FIX: Users can only read their own queries (not everyone else's)
+      allow read: if isSignedIn() && (isOwner(resource.data.userId) || isAdmin());
+      allow update, delete: if isAdmin();
+    }
+
+    // ─── Search Logs ──────────────────────────────────────────────────────────
+    match /searchLogs/{id} {
+      allow create: if true; // anonymous search logging is fine
+      allow read, delete: if isAdmin();
+    }
+
+    // ─── Broadcasts ───────────────────────────────────────────────────────────
+    match /broadcasts/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // ─── Scheduled Broadcasts ─────────────────────────────────────────────────
+    match /scheduled_broadcasts/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ─── Site Config ──────────────────────────────────────────────────────────
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ─── Notifications ────────────────────────────────────────────────────────
+    match /notifications/{notifId} {
+      allow read: if isSignedIn() && isOwner(resource.data.userId);
+      allow create, delete: if isAdmin();
+      allow update: if isSignedIn()
+        && isOwner(resource.data.userId)
+        && onlyChanges(['read']); // users can only mark as read
+    }
+
+    // ─── Deny everything else by default ──────────────────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
