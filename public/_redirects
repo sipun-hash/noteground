@@ -1,0 +1,12 @@
+# ─── Cloudflare Pages: _redirects ─────────────────────────────────────────────
+# Docs: https://developers.cloudflare.com/pages/configuration/redirects/
+#
+# Rules are evaluated TOP → BOTTOM. First match wins.
+# Static files in /public always take priority over these rules.
+# The Cloudflare Pages Function at functions/sitemap-notes.xml.js
+# is served at /sitemap-notes.xml automatically — no redirect needed.
+
+# ── SPA Fallback (React Router) ───────────────────────────────────────────────
+# All unmatched paths serve index.html so client-side routing works.
+# The 200 code is a "rewrite" (not a redirect) — URL stays the same in browser.
+/*    /index.html    200
