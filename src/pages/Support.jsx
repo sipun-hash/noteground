@@ -3,13 +3,13 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
-    Send, CheckCircle2,
+    Send, CheckCircle2, X,
     ChevronDown, Wrench, BookOpen, AlertCircle, Sparkles,
     MessageCircle, Lightbulb, UserPlus, ArrowLeft, Mail,
     Globe, ShieldCheck, LifeBuoy, ArrowRight,
     Cpu, Zap
 } from 'lucide-react';
-import { ButtonLoader } from '../components/Feedback';
+import { ButtonLoader, AlertModal } from '../components/Feedback';
 import { db } from '../services/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
@@ -191,6 +191,16 @@ const Support = () => {
     const { currentUser, userProfile } = useAuth();
     const [loading, setLoading] = useState(false);
     const [submitted, setSubmitted] = useState(false);
+    const [showCopyToast, setShowCopyToast] = useState(false);
+    const [errorAlert, setErrorAlert] = useState({ isOpen: false, message: '' });
+
+    useEffect(() => {
+        if (showCopyToast) {
+            const timer = setTimeout(() => setShowCopyToast(false), 3000);
+            return () => clearTimeout(timer);
+        }
+    }, [showCopyToast]);
+
     const [formData, setFormData, clearSupportDraft] = usePersistentState('support_draft', {
         name: '',
         email: '',
@@ -237,7 +247,10 @@ const Support = () => {
             }, 4000);
         } catch (error) {
             console.error('Error submitting query:', error);
-            alert('Failed to send message. Please try again.');
+            setErrorAlert({
+                isOpen: true,
+                message: 'Failed to send message. Please try again.'
+            });
         }
         setLoading(false);
     };
@@ -308,7 +321,24 @@ const Support = () => {
                     </div>
                 </div>
                 
-                <div className="support-header-badge" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', background: '#fff', padding: '0.4rem 0.85rem', borderRadius: '0', boxShadow: 'var(--shadow-dark), var(--shadow-light)', border: '1px solid rgba(0,0,0,0.01)' }}>
+                <div 
+                    className="support-header-badge" 
+                    onClick={() => {
+                        navigator.clipboard.writeText('support@noteground.in');
+                        setShowCopyToast(true);
+                    }}
+                    style={{ 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '0.75rem', 
+                        background: '#fff', 
+                        padding: '0.4rem 0.85rem', 
+                        borderRadius: '0', 
+                        boxShadow: 'var(--shadow-dark), var(--shadow-light)', 
+                        border: '1px solid rgba(0,0,0,0.01)',
+                        cursor: 'pointer'
+                    }}
+                >
                     <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px #10b981', display: 'inline-block' }} />
                         <span style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active 24/7</span>
@@ -343,7 +373,25 @@ const Support = () => {
                         </p>
                         
                         <div className="support-mobile-badge" style={{ display: 'none' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', background: '#fff', padding: '0.5rem 1rem', borderRadius: '0', boxShadow: 'var(--shadow-dark), var(--shadow-light)', border: '1px solid rgba(0,0,0,0.01)', width: 'fit-content', margin: '0.5rem 0' }}>
+                            <div 
+                                onClick={() => {
+                                    navigator.clipboard.writeText('support@noteground.in');
+                                    setShowCopyToast(true);
+                                }}
+                                style={{ 
+                                    display: 'flex', 
+                                    alignItems: 'center', 
+                                    gap: '0.75rem', 
+                                    background: '#fff', 
+                                    padding: '0.5rem 1rem', 
+                                    borderRadius: '0', 
+                                    boxShadow: 'var(--shadow-dark), var(--shadow-light)', 
+                                    border: '1px solid rgba(0,0,0,0.01)', 
+                                    width: 'fit-content', 
+                                    margin: '0.5rem 0',
+                                    cursor: 'pointer'
+                                }}
+                            >
                                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px #10b981', display: 'inline-block' }} />
                                     <span style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active 24/7</span>
@@ -385,7 +433,7 @@ const Support = () => {
                             cursor: 'pointer'
                         }} onClick={() => {
                             navigator.clipboard.writeText('support@noteground.in');
-                            alert('Email address copied to clipboard!');
+                            setShowCopyToast(true);
                         }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
                                 <Mail size={16} />
@@ -543,6 +591,80 @@ const Support = () => {
                     </motion.div>
                 </div>
             </div>
+
+            {/* Copy Email Toast */}
+            <AnimatePresence>
+                {showCopyToast && (
+                    <motion.div
+                        initial={{ opacity: 0, y: 50, scale: 0.9, x: '-50%' }}
+                        animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
+                        exit={{ opacity: 0, y: 20, scale: 0.9, x: '-50%' }}
+                        style={{
+                            position: 'fixed',
+                            bottom: '30px',
+                            left: '50%',
+                            zIndex: 99999,
+                            width: '90%',
+                            maxWidth: '350px',
+                            background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.95) 0%, rgba(124, 58, 237, 0.95) 100%)',
+                            backdropFilter: 'blur(10px)',
+                            WebkitBackdropFilter: 'blur(10px)',
+                            borderRadius: '16px',
+                            padding: '0.85rem 1.25rem',
+                            boxShadow: '0 12px 30px rgba(99, 102, 241, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.1)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.75rem',
+                            color: '#ffffff'
+                        }}
+                    >
+                        <div style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '50%',
+                            background: 'rgba(255, 255, 255, 0.2)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0
+                        }}>
+                            <CheckCircle2 size={16} color="#ffffff" />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                            <p style={{ margin: 0, fontSize: '0.8rem', fontWeight: '800', letterSpacing: '-0.1px' }}>
+                                Copied to Clipboard
+                            </p>
+                            <p style={{ margin: '0.1rem 0 0', fontSize: '0.7rem', opacity: 0.9, fontWeight: '600' }}>
+                                support@noteground.in
+                            </p>
+                        </div>
+                        <button
+                            onClick={() => setShowCopyToast(false)}
+                            style={{
+                                background: 'transparent',
+                                border: 'none',
+                                color: 'rgba(255, 255, 255, 0.7)',
+                                padding: '4px',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center'
+                            }}
+                        >
+                            <X size={14} />
+                        </button>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
+            {/* Error Alert Modal */}
+            <AlertModal
+                isOpen={errorAlert.isOpen}
+                title="Error"
+                message={errorAlert.message}
+                type="error"
+                onConfirm={() => setErrorAlert({ isOpen: false, message: '' })}
+            />
             
             <style>{`
                 .support-grid-container {

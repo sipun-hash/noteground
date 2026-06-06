@@ -40,6 +40,7 @@ import PdfCompressor from './pages/tools/PdfCompressor';
 import PdfUnlock from './pages/tools/PdfUnlock';
 import PdfProtect from './pages/tools/PdfProtect';
 import PdfWatermark from './pages/tools/PdfWatermark';
+import Bounties from './pages/Bounties';
 import { UniqueLoader } from './components/Feedback';
 import ToolErrorBoundary from './components/ToolErrorBoundary';
 
@@ -312,6 +313,7 @@ function App() {
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/search" element={<SearchPage />} />
+              <Route path="/bounties" element={<Bounties />} />
               <Route path="/rank" element={<Leaderboard />} />
               <Route path="/login" element={<AuthPage />} />
               <Route path="/admin/migrate-slugs" element={<MigrateSlugs />} />

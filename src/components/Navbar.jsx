@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, memo } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { BookOpen, Upload, User, LogOut, Home, Shield, Zap, Trophy, Bell, AlertTriangle, Download, MessageSquare, Search, LayoutGrid } from 'lucide-react';
+import { BookOpen, Upload, User, LogOut, Home, Shield, Zap, Trophy, Bell, AlertTriangle, Download, MessageSquare, Search, LayoutGrid, HelpCircle } from 'lucide-react';
 import Avatar from './Avatar';
 import { useConfig } from '../context/ConfigContext';
 import { ConfirmModal } from './Feedback';
@@ -107,6 +107,9 @@ const Navbar = ({ hidden }) => {
                         top: 0 !important; 
                         flex-shrink: 0 !important;
                     }
+                    .nav-header.bounties-mobile-hide {
+                        display: none !important;
+                    }
                     .nav-logo-wrap {
                         width: 44px !important;
                         height: 44px !important;
@@ -145,14 +148,39 @@ const Navbar = ({ hidden }) => {
                         box-shadow: 0 0 14px rgba(99, 102, 241, 0.7), 0 0 4px rgba(168, 85, 247, 0.5);
                     }
                 }
+                .nav-header {
+                    --nav-gap: 0.6rem;
+                    --nav-padding-y: 0.55rem;
+                    --nav-padding-x: 1.1rem;
+                    --nav-font-size: 0.85rem;
+                }
+                @media (max-width: 1280px) {
+                    .nav-header {
+                        --nav-gap: 0.45rem;
+                        --nav-padding-y: 0.5rem;
+                        --nav-padding-x: 0.85rem;
+                        --nav-font-size: 0.82rem;
+                    }
+                }
+                @media (max-width: 1100px) {
+                    .nav-header {
+                        --nav-gap: 0.35rem;
+                        --nav-padding-y: 0.45rem;
+                        --nav-padding-x: 0.7rem;
+                        --nav-font-size: 0.8rem;
+                    }
+                    .nav-brand-text {
+                        display: none !important;
+                    }
+                }
             `}</style>
 
             {/* ── Desktop / Tablet Navbar ── */}
-            <nav className="nav-header" style={{
+            <nav className={`nav-header ${location.pathname === '/bounties' ? 'bounties-mobile-hide' : ''}`} style={{
                 position: 'fixed', top: '1rem', zIndex: 1100,
                 left: '50%', transform: 'translateX(-50%)',
                 width: 'calc(100% - 2rem)',
-                maxWidth: '1100px',
+                maxWidth: '1280px',
                 padding: '0.45rem 1.75rem',
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                 borderRadius: 'var(--radius-pill)',
@@ -201,7 +229,7 @@ const Navbar = ({ hidden }) => {
                     </div>
 
                     {/* ── Wordmark ── */}
-                    <div className="hide-on-mobile" style={{ display: 'flex', lineHeight: 1 }}>
+                    <div className="hide-on-mobile nav-brand-text" style={{ display: 'flex', lineHeight: 1 }}>
                         <span style={{
                             fontWeight: '800',
                             fontSize: '1.08rem',
@@ -215,10 +243,10 @@ const Navbar = ({ hidden }) => {
                 </Link>
 
                 {/* Desktop links */}
-                <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: 'var(--nav-gap)', alignItems: 'center' }}>
                     <Link to="/" className="hide-on-mobile nav-link-depth" style={{
-                        padding: '0.55rem 1.1rem', borderRadius: 'var(--radius-pill)',
-                        fontWeight: '800', fontSize: '0.85rem',
+                        padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
+                        fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/') ? 'var(--primary)' : 'var(--text-muted)',
                         background: isActive('/') ? '#ffffff' : 'transparent',
                         boxShadow: isActive('/') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
@@ -227,8 +255,8 @@ const Navbar = ({ hidden }) => {
                     }}>Browse</Link>
 
                     <Link to="/search" className="hide-on-mobile nav-link-depth" style={{
-                        padding: '0.55rem 1.1rem', borderRadius: 'var(--radius-pill)',
-                        fontWeight: '800', fontSize: '0.85rem',
+                        padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
+                        fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/search') ? 'var(--primary)' : 'var(--text-muted)',
                         background: isActive('/search') ? '#ffffff' : 'transparent',
                         boxShadow: isActive('/search') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
@@ -236,9 +264,19 @@ const Navbar = ({ hidden }) => {
                         transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', alignItems: 'center', gap: '0.4rem'
                     }}><Search size={14} /> Search</Link>
 
+                    <Link to="/bounties" className="hide-on-mobile nav-link-depth" style={{
+                        padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
+                        fontWeight: '800', fontSize: 'var(--nav-font-size)',
+                        color: isActive('/bounties') ? 'var(--primary)' : 'var(--text-muted)',
+                        background: isActive('/bounties') ? '#ffffff' : 'transparent',
+                        boxShadow: isActive('/bounties') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
+                        border: isActive('/bounties') ? '1px solid rgba(0,0,0,0.02)' : '1px solid transparent',
+                        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', alignItems: 'center', gap: '0.4rem'
+                    }}><HelpCircle size={14} /> Bounties</Link>
+
                     <Link to="/workspace" className="hide-on-mobile nav-link-depth" style={{
-                        padding: '0.55rem 1.1rem', borderRadius: 'var(--radius-pill)',
-                        fontWeight: '800', fontSize: '0.85rem',
+                        padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
+                        fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/workspace') ? 'var(--primary)' : 'var(--text-muted)',
                         background: isActive('/workspace') ? '#ffffff' : 'transparent',
                         boxShadow: isActive('/workspace') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
@@ -267,8 +305,8 @@ const Navbar = ({ hidden }) => {
 
                     {showLeaderboard && (
                         <Link to="/rank" className="hide-on-mobile nav-link-depth" style={{
-                            padding: '0.55rem 1.1rem', borderRadius: 'var(--radius-pill)',
-                            fontWeight: '800', fontSize: '0.85rem',
+                            padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
+                            fontWeight: '800', fontSize: 'var(--nav-font-size)',
                             color: isActive('/rank') ? '#f59e0b' : 'var(--text-muted)',
                             background: isActive('/rank') ? '#fffbeb' : 'transparent',
                             boxShadow: isActive('/rank') ? '0 8px 16px -4px rgba(245,158,11,0.25), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
@@ -306,7 +344,7 @@ const Navbar = ({ hidden }) => {
                                 title="Manage Credits">
                                 <Zap size={14} fill="currentColor" /> {userProfile?.credits ?? 5}
                             </Link>
-                            <Link to="/upload" className="hide-on-mobile btn-pill btn-dark" style={{ padding: '0.55rem 1.1rem', fontSize: '0.85rem' }}>
+                            <Link to="/upload" className="hide-on-mobile btn-pill btn-dark" style={{ padding: 'var(--nav-padding-y) var(--nav-padding-x)', fontSize: 'var(--nav-font-size)' }}>
                                 <Upload size={15} /> Upload
                             </Link>
 

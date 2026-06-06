@@ -138,17 +138,21 @@ const ManageCredits = () => {
                 .sticky-credits-header {
                     position: sticky;
                     top: 0;
-                    background: transparent;
-                    backdrop-filter: none;
-                    -webkit-backdrop-filter: none;
+                    background: rgba(255, 255, 255, 0.85);
+                    backdrop-filter: blur(18px);
+                    -webkit-backdrop-filter: blur(18px);
                     z-index: 100;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+                    border-bottom: 1px solid rgba(0, 0, 0, 0.06);
                     padding-top: 1.5rem;
                     padding-bottom: 0.75rem;
                     margin-bottom: 1.5rem;
+                    margin-left: -2.5rem;
+                    margin-right: -2.5rem;
+                    padding-left: 2.5rem;
+                    padding-right: 2.5rem;
                 }
                 .header-left-group {
                     display: flex;
@@ -519,14 +523,18 @@ const ManageCredits = () => {
                     .sticky-credits-header {
                         position: sticky;
                         top: 0;
-                        background: transparent;
-                        backdrop-filter: none;
-                        -webkit-backdrop-filter: none;
-                        z-index: 10;
+                        background: rgba(255, 255, 255, 0.85);
+                        backdrop-filter: blur(18px);
+                        -webkit-backdrop-filter: blur(18px);
+                        z-index: 100;
                         margin-bottom: 0px;
                         padding-top: 0.75rem;
                         padding-bottom: 0.5rem;
-                        border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+                        border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+                        margin-left: -1rem;
+                        margin-right: -1rem;
+                        padding-left: 1rem;
+                        padding-right: 1rem;
                     }
                     .credit-header-title {
                         font-size: 1rem;

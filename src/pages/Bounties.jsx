@@ -1,0 +1,1590 @@
+import SEO from '../components/SEO';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, Link, useLocation } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { useConfig } from '../context/ConfigContext';
+import { uploadToCloudinary } from '../services/cloudinary';
+import { generateSlug } from '../utils/slugify';
+import { db } from '../services/firebase';
+import { 
+    collection, 
+    addDoc, 
+    updateDoc, 
+    doc, 
+    query, 
+    where, 
+    orderBy, 
+    onSnapshot, 
+    increment, 
+    arrayUnion, 
+    getDocs, 
+    serverTimestamp,
+    deleteDoc,
+    limit
+} from 'firebase/firestore';
+import { 
+    Award, 
+    Zap, 
+    Plus, 
+    Search, 
+    X, 
+    ChevronLeft, 
+    User, 
+    Clock, 
+    Check, 
+    CheckCircle2, 
+    AlertTriangle, 
+    UploadCloud, 
+    FileText, 
+    Link2, 
+    Send, 
+    ArrowRight,
+    Sparkles,
+    Trash2
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { UniqueLoader, ConfirmModal, ButtonLoader } from '../components/Feedback';
+
+const Bounties = () => {
+    const { currentUser, userProfile } = useAuth();
+    const config = useConfig();
+    const { creditsPerUpload = 5 } = config;
+    const navigate = useNavigate();
+    const location = useLocation();
+
+    useEffect(() => {
+        if (location.state && location.state.prefilledTitle) {
+            setRequestForm(prev => ({
+                ...prev,
+                title: location.state.prefilledTitle
+            }));
+            setShowRequestModal(true);
+            // Clean browser history state
+            window.history.replaceState({}, document.title);
+        }
+    }, [location.state]);
+
+    // Board states
+    const [requests, setRequests] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [activeTab, setActiveTab] = useState('active'); // active, fulfilled, mine
+    const [selectedRequest, setSelectedRequest] = useState(null);
+
+    // Modal states
+    const [showRequestModal, setShowRequestModal] = useState(false);
+    const [showFulfillModal, setShowFulfillModal] = useState(false);
+    const [showCancelModal, setShowCancelModal] = useState(false);
+
+    // Form states - Creating Request
+    const [requestForm, setRequestForm] = useState({
+        title: '',
+        subject: '',
+        description: '',
+        bountyAmount: 5
+    });
+    const [requestError, setRequestError] = useState('');
+    const [submittingRequest, setSubmittingRequest] = useState(false);
+    const [bountyDropdownOpen, setBountyDropdownOpen] = useState(false);
+
+    // Form states - Fulfilling Request
+    const [fulfillTab, setFulfillTab] = useState('upload'); // upload, link
+    const [fulfillFile, setFulfillFile] = useState(null);
+    const [fulfillNotesList, setFulfillNotesList] = useState([]);
+    const [loadingNotes, setLoadingNotes] = useState(false);
+    const [selectedExistingNote, setSelectedExistingNote] = useState(null);
+    const [fulfillError, setFulfillError] = useState('');
+    const [submittingFulfillment, setSubmittingFulfillment] = useState(false);
+    const [isDragging, setIsDragging] = useState(false);
+    const fileInputRef = useRef(null);
+
+    // Real-time snapshot listener
+    useEffect(() => {
+        const q = query(collection(db, 'requests'), orderBy('createdAt', 'desc'));
+        const unsubscribe = onSnapshot(q, (snapshot) => {
+            const list = snapshot.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data()
+            }));
+            setRequests(list);
+            setLoading(false);
+        }, (error) => {
+            console.error("Firestore real-time subscription error:", error);
+            setLoading(false);
+        });
+
+        return () => unsubscribe();
+    }, []);
+
+    // Fetch user's existing uploads for linking
+    const fetchUserNotes = async () => {
+        if (!currentUser) return;
+        setLoadingNotes(true);
+        try {
+            const q = query(
+                collection(db, 'notes'), 
+                where('uploadedBy', '==', currentUser.uid)
+            );
+            const snap = await getDocs(q);
+            const list = snap.docs
+                .map(d => ({ id: d.id, ...d.data() }))
+                .filter(n => n.archived !== true);
+            setFulfillNotesList(list);
+        } catch (err) {
+            console.error("Error fetching user notes:", err);
+        } finally {
+            setLoadingNotes(false);
+        }
+    };
+
+    useEffect(() => {
+        if (showFulfillModal && fulfillTab === 'link') {
+            fetchUserNotes();
+        }
+    }, [showFulfillModal, fulfillTab]);
+
+    // Handle creating a request
+    const handleCreateRequest = async (e) => {
+        e.preventDefault();
+        setRequestError('');
+
+        if (!currentUser) {
+            setRequestError('You must be signed in to request a note.');
+            return;
+        }
+
+        const title = requestForm.title.trim();
+        const subject = requestForm.subject.trim();
+        const description = requestForm.description.trim();
+        const bounty = parseInt(requestForm.bountyAmount);
+
+        if (!title || !subject || !description) {
+            setRequestError('Please fill in all fields.');
+            return;
+        }
+
+        if (title.length < 5) {
+            setRequestError('Title must be at least 5 characters long.');
+            return;
+        }
+
+        if (description.length < 15) {
+            setRequestError('Description must be at least 15 characters to explain what you need.');
+            return;
+        }
+
+        const currentCredits = userProfile?.credits ?? 0;
+        if (currentCredits < bounty) {
+            setRequestError(`Insufficient credits. You need ${bounty} credits, but you only have ${currentCredits}.`);
+            return;
+        }
+
+        setSubmittingRequest(true);
+        try {
+            // Deduct credits from user profile
+            const userRef = doc(db, 'users', currentUser.uid);
+            await updateDoc(userRef, {
+                credits: increment(-bounty)
+            });
+
+            // Create request document
+            await addDoc(collection(db, 'requests'), {
+                title,
+                subject: subject.toLowerCase(),
+                description,
+                bountyAmount: bounty,
+                requestedBy: currentUser.uid,
+                userName: currentUser.displayName || 'Anonymous Student',
+                userPhoto: currentUser.photoURL || '',
+                fulfilled: false,
+                fulfilledBy: null,
+                fulfilledByName: null,
+                noteId: null,
+                noteSlug: null,
+                createdAt: serverTimestamp(),
+                fulfilledAt: null
+            });
+
+            // Reset request form
+            setRequestForm({
+                title: '',
+                subject: '',
+                description: '',
+                bountyAmount: 5
+            });
+            setShowRequestModal(false);
+        } catch (err) {
+            console.error("Error creating request:", err);
+            setRequestError('Failed to create request. Please try again.');
+        } finally {
+            setSubmittingRequest(false);
+        }
+    };
+
+    // Handle canceling a request (refunds credits)
+    const handleCancelRequest = async () => {
+        if (!selectedRequest || !currentUser) return;
+        if (selectedRequest.requestedBy !== currentUser.uid) return;
+
+        setLoading(true);
+        try {
+            // Refund the credits
+            const userRef = doc(db, 'users', currentUser.uid);
+            await updateDoc(userRef, {
+                credits: increment(selectedRequest.bountyAmount)
+            });
+
+            // Delete the request document
+            await deleteDoc(doc(db, 'requests', selectedRequest.id));
+            setShowCancelModal(false);
+            setSelectedRequest(null);
+        } catch (err) {
+            console.error("Error canceling request:", err);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    // Fulfill by Uploading a New PDF
+    const handleFulfillByUpload = async (e) => {
+        e.preventDefault();
+        setFulfillError('');
+
+        if (!fulfillFile) {
+            setFulfillError('Please select a PDF file to upload.');
+            return;
+        }
+
+        setSubmittingFulfillment(true);
+        try {
+            // 1. Generate unique slug for the note
+            let baseSlug = generateSlug(selectedRequest.title);
+            let finalSlug = baseSlug;
+            let slugExists = true;
+            let counter = 1;
+            while(slugExists) {
+                const slugQuery = query(collection(db, 'notes'), where('slug', '==', finalSlug), limit(1));
+                const slugSnap = await getDocs(slugQuery);
+                if(slugSnap.empty) {
+                    slugExists = false;
+                } else {
+                    finalSlug = `${baseSlug}-${counter}`;
+                    counter++;
+                }
+            }
+
+            // 2. Upload file to Cloudinary
+            const { url, publicId, pages } = await uploadToCloudinary(fulfillFile);
+
+            // 3. Create Note doc
+            const noteRef = await addDoc(collection(db, 'notes'), {
+                title: `${selectedRequest.title} (Fulfillment)`,
+                subject: selectedRequest.subject.trim().toLowerCase(),
+                slug: finalSlug,
+                description: `Uploaded to fulfill note request bounty: "${selectedRequest.description}"`,
+                fileURL: url,
+                publicId,
+                pages: pages || 1,
+                uploadedBy: currentUser.uid,
+                userName: currentUser.displayName || 'Anonymous Student',
+                userPhoto: currentUser.photoURL || '',
+                downloadCount: 0,
+                viewCount: 0,
+                verified: true, // Auto-verify bounty fulfillments as they are reviewed by peer requester
+                createdAt: serverTimestamp()
+            });
+
+            // 4. Update request document
+            const requestRef = doc(db, 'requests', selectedRequest.id);
+            await updateDoc(requestRef, {
+                fulfilled: true,
+                fulfilledBy: currentUser.uid,
+                fulfilledByName: currentUser.displayName || 'Anonymous Student',
+                noteId: noteRef.id,
+                noteSlug: finalSlug,
+                fulfilledAt: serverTimestamp()
+            });
+
+            // 5. Reward the fulfiller: Bounty Amount + standard upload reward
+            const totalReward = selectedRequest.bountyAmount + creditsPerUpload;
+            const fulfillerRef = doc(db, 'users', currentUser.uid);
+
+            const fulfillerNotif = {
+                id: 'bf_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                type: 'credit',
+                title: 'Bounty Reward Claimed!',
+                message: `You earned +${totalReward} credits for fulfilling the request "${selectedRequest.title}" with a new upload.`,
+                time: new Date().toISOString(),
+                read: false
+            };
+
+            await updateDoc(fulfillerRef, {
+                uploadCount: increment(1),
+                credits: increment(totalReward),
+                notifications: arrayUnion(fulfillerNotif)
+            });
+
+            // 6. Notify the requester
+            const requesterRef = doc(db, 'users', selectedRequest.requestedBy);
+            const requesterNotif = {
+                id: 'br_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                type: 'award',
+                title: 'Bounty Request Fulfilled!',
+                message: `${currentUser.displayName || 'A classmate'} fulfilled your request for "${selectedRequest.title}". Click to download.`,
+                time: new Date().toISOString(),
+                read: false
+            };
+
+            await updateDoc(requesterRef, {
+                notifications: arrayUnion(requesterNotif)
+            });
+
+            // Reset states
+            setFulfillFile(null);
+            setShowFulfillModal(false);
+            setSelectedRequest(null);
+        } catch (err) {
+            console.error("Fulfillment upload failed:", err);
+            setFulfillError('Upload failed. Please try again.');
+        } finally {
+            setSubmittingFulfillment(false);
+        }
+    };
+
+    // Fulfill by Linking an Existing Note
+    const handleFulfillByLink = async () => {
+        setFulfillError('');
+        if (!selectedExistingNote) {
+            setFulfillError('Please select one of your uploaded notes.');
+            return;
+        }
+
+        setSubmittingFulfillment(true);
+        try {
+            // 1. Update request document
+            const requestRef = doc(db, 'requests', selectedRequest.id);
+            await updateDoc(requestRef, {
+                fulfilled: true,
+                fulfilledBy: currentUser.uid,
+                fulfilledByName: currentUser.displayName || 'Anonymous Student',
+                noteId: selectedExistingNote.id,
+                noteSlug: selectedExistingNote.slug,
+                fulfilledAt: serverTimestamp()
+            });
+
+            // 2. Reward the fulfiller: Bounty Amount only (already got upload reward before)
+            const fulfillerRef = doc(db, 'users', currentUser.uid);
+            const fulfillerNotif = {
+                id: 'bfl_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                type: 'credit',
+                title: 'Bounty Claimed!',
+                message: `You earned +${selectedRequest.bountyAmount} credits for linking your note to the request "${selectedRequest.title}".`,
+                time: new Date().toISOString(),
+                read: false
+            };
+
+            await updateDoc(fulfillerRef, {
+                credits: increment(selectedRequest.bountyAmount),
+                notifications: arrayUnion(fulfillerNotif)
+            });
+
+            // 3. Notify the requester
+            const requesterRef = doc(db, 'users', selectedRequest.requestedBy);
+            const requesterNotif = {
+                id: 'br_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                type: 'award',
+                title: 'Bounty Request Fulfilled!',
+                message: `${currentUser.displayName || 'A classmate'} linked their note to fulfill your request for "${selectedRequest.title}".`,
+                time: new Date().toISOString(),
+                read: false
+            };
+
+            await updateDoc(requesterRef, {
+                notifications: arrayUnion(requesterNotif)
+            });
+
+            setShowFulfillModal(false);
+            setSelectedRequest(null);
+            setSelectedExistingNote(null);
+        } catch (err) {
+            console.error("Fulfillment linking failed:", err);
+            setFulfillError('Linking failed. Please try again.');
+        } finally {
+            setSubmittingFulfillment(false);
+        }
+    };
+
+    // Filtered lists
+    const filteredRequests = requests.filter(req => {
+        const matchesSearch = req.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                              req.subject.toLowerCase().includes(searchQuery.toLowerCase());
+        
+        if (!matchesSearch) return false;
+
+        if (activeTab === 'active') {
+            return !req.fulfilled;
+        } else if (activeTab === 'fulfilled') {
+            return req.fulfilled;
+        } else if (activeTab === 'mine') {
+            return currentUser && req.requestedBy === currentUser.uid;
+        }
+        return true;
+    });
+
+    const formatTime = (timestamp) => {
+        if (!timestamp) return 'Just now';
+        const date = timestamp.toDate();
+        const diffMs = Date.now() - date.getTime();
+        const diffMins = Math.floor(diffMs / 60000);
+        const diffHours = Math.floor(diffMins / 60);
+        const diffDays = Math.floor(diffHours / 24);
+
+        if (diffMins < 1) return 'Just now';
+        if (diffMins < 60) return `${diffMins}m ago`;
+        if (diffHours < 24) return `${diffHours}h ago`;
+        return `${diffDays}d ago`;
+    };
+
+    const handleFileChange = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            if (file.type !== 'application/pdf') {
+                setFulfillError('Only PDF files are allowed.');
+                return;
+            }
+            if (file.size > 5 * 1024 * 1024) {
+                setFulfillError('File size exceeds 5MB limit.');
+                return;
+            }
+            setFulfillError('');
+            setFulfillFile(file);
+        }
+    };
+
+    return (
+        <div className="bounties-wrapper">
+            <SEO title="Note Bounties – Request & Fulfill Academic Material" description="Stuck on a subject? Stake download credits and request missing PYQs, lecture notes, or lab manuals. Help others by fulfilling active note bounties." />
+
+            <style>{`
+                .bounties-wrapper {
+                    max-width: 1100px;
+                    margin: 0 auto;
+                    padding: 2rem 1.5rem 6rem;
+                }
+                .bounties-mobile-header {
+                    display: none;
+                }
+                .bounties-header {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    gap: 1.5rem;
+                    margin-bottom: 1.5rem;
+                }
+                .bounties-title-area {
+                    max-width: 650px;
+                }
+                .bounties-title {
+                    font-size: 1.8rem;
+                    font-weight: 950;
+                    letter-spacing: -1.2px;
+                    color: var(--text-main);
+                    line-height: 1.1;
+                    margin: 0 0 0.15rem 0;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.5rem;
+                }
+                .bounties-subtitle {
+                    color: var(--text-muted);
+                    font-size: 0.85rem;
+                    font-weight: 600;
+                    line-height: 1.4;
+                    margin: 0;
+                }
+                .bounties-cta-btn {
+                    padding: 0.55rem 1.25rem;
+                    border-radius: var(--radius-pill);
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                    color: white;
+                    font-weight: 850;
+                    font-size: 0.82rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.4rem;
+                    border: 1px solid rgba(255, 255, 255, 0.15);
+                    cursor: pointer;
+                    box-shadow: 0 4px 15px rgba(124, 58, 237, 0.28), 0 2px 4px rgba(0, 0, 0, 0.05);
+                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+                }
+                .bounties-cta-btn:hover {
+                    transform: translateY(-1.5px);
+                    box-shadow: 0 8px 22px rgba(124, 58, 237, 0.38), 0 3px 6px rgba(0, 0, 0, 0.08);
+                    background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
+                }
+                .bounties-cta-btn:active {
+                    transform: translateY(0.5px);
+                    box-shadow: inset 1px 1px 4px rgba(0, 0, 0, 0.25);
+                }
+                .bounties-controls {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    gap: 1rem;
+                    margin-bottom: 1.5rem;
+                    flex-wrap: wrap;
+                }
+                .bounties-tabs {
+                    display: flex;
+                    gap: 0.35rem;
+                    background: #f3e8ff;
+                    padding: 0.3rem;
+                    border-radius: 50px;
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    box-shadow: inset 2px 2px 6px rgba(124, 58, 237, 0.12);
+                }
+                .bounties-tab-btn {
+                    padding: 0.4rem 1.1rem;
+                    border-radius: 50px;
+                    font-size: 0.8rem;
+                    font-weight: 800;
+                    border: none;
+                    background: transparent;
+                    color: var(--text-muted);
+                    cursor: pointer;
+                    transition: color 0.2s ease;
+                    position: relative;
+                }
+                .bounties-tab-btn.active {
+                    color: var(--primary);
+                }
+                .bounties-search-wrap {
+                    position: relative;
+                    width: 320px;
+                }
+                .bounties-search-input {
+                    width: 100%;
+                    padding: 0.55rem 1rem 0.55rem 2.3rem;
+                    border-radius: 50px;
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    background: #fdfcff;
+                    font-size: 0.82rem;
+                    font-weight: 600;
+                    outline: none;
+                    box-shadow: inset 2px 2px 5px rgba(124, 58, 237, 0.08), inset -2px -2px 5px rgba(255, 255, 255, 0.8);
+                    transition: all 0.2s ease;
+                }
+                .bounties-search-input::placeholder {
+                    font-style: italic;
+                    color: var(--text-muted);
+                    opacity: 0.75;
+                    font-weight: 500;
+                }
+                .bounties-search-input:focus {
+                    background: #ffffff;
+                    border-color: var(--primary-accent);
+                    box-shadow: inset 2px 2px 5px rgba(163, 177, 198, 0.3), inset -2px -2px 5px rgba(255, 255, 255, 0.9), 0 0 0 3px rgba(99, 102, 241, 0.12);
+                }
+                .bounties-recessed-tray {
+                    background: #f5f3ff !important;
+                    box-shadow: inset 0 6px 12px rgba(124, 58, 237, 0.1), inset 0 -6px 12px rgba(255, 255, 255, 0.85) !important;
+                    border-radius: 24px !important;
+                    padding: 0.75rem !important;
+                    border: 1.5px solid rgba(124, 58, 237, 0.18) !important;
+                    overflow: hidden !important;
+                    width: 100% !important;
+                    margin-top: 1rem !important;
+                }
+                .bounties-grid {
+                    display: grid;
+                    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+                    gap: 1.25rem;
+                }
+                .bounty-card {
+                    background: #ffffff !important;
+                    border: 1px solid rgba(0, 0, 0, 0.04) !important;
+                    border-radius: 20px !important;
+                    padding: 1.5rem;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.1rem;
+                    position: relative;
+                    overflow: hidden;
+                    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
+                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.02), 0 1px 3px rgba(0, 0, 0, 0.01) !important;
+                }
+                .bounty-card:hover {
+                    box-shadow: 0 10px 20px rgba(163, 177, 198, 0.25), 0 4px 8px rgba(163, 177, 198, 0.15) !important;
+                    transform: translateY(-2px) !important;
+                }
+                .bounty-card-header {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: flex-start;
+                    gap: 0.75rem;
+                }
+                .bounty-card-subject {
+                    background: rgba(99, 102, 241, 0.08);
+                    color: var(--primary);
+                    font-size: 0.68rem;
+                    font-weight: 800;
+                    padding: 0.2rem 0.65rem;
+                    border-radius: 50px;
+                    text-transform: capitalize;
+                }
+                .bounty-card-amount {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.25rem;
+                    background: #fef3c7;
+                    color: #d97706;
+                    font-size: 0.75rem;
+                    font-weight: 900;
+                    padding: 0.25rem 0.65rem;
+                    border-radius: 50px;
+                    box-shadow: 0 4px 10px rgba(217, 119, 6, 0.1);
+                }
+                .bounty-card-title {
+                    font-size: 1.05rem;
+                    fontWeight: 900;
+                    color: var(--text-main);
+                    line-height: 1.3;
+                    letter-spacing: -0.2px;
+                }
+                .bounty-card-desc {
+                    color: var(--text-muted);
+                    font-size: 0.78rem;
+                    line-height: 1.45;
+                    font-weight: 600;
+                    flex: 1;
+                }
+                .bounty-card-footer {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    border-top: 1px solid rgba(0,0,0,0.04);
+                    padding-top: 0.85rem;
+                }
+                .bounty-card-user {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    font-size: 0.72rem;
+                    font-weight: 700;
+                    color: var(--text-main);
+                }
+                .bounty-card-avatar {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 50%;
+                    background: #f1f5f9;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 0.6rem;
+                    color: var(--text-muted);
+                }
+                .bounty-card-time {
+                    font-size: 0.7rem;
+                    color: var(--text-muted);
+                    font-weight: 600;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.25rem;
+                }
+                .bounty-card-btn {
+                    width: 100%;
+                    padding: 0.55rem;
+                    border-radius: 14px;
+                    border: none;
+                    background: #1e293b;
+                    color: white;
+                    font-weight: 800;
+                    font-size: 0.78rem;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.35rem;
+                    cursor: pointer;
+                    transition: all 0.2s ease;
+                }
+                .bounty-card-btn:hover {
+                    background: var(--primary);
+                }
+                .bounty-card-btn.secondary {
+                    background: #f1f5f9;
+                    color: #ef4444;
+                }
+                .bounty-card-btn.secondary:hover {
+                    background: #fee2e2;
+                }
+                .bounty-card-btn.success {
+                    background: rgba(16, 185, 129, 0.1);
+                    color: #059669;
+                    cursor: default;
+                }
+
+                /* Modals Styling */
+                .modal-overlay {
+                    position: fixed;
+                    inset: 0;
+                    background: rgba(15, 23, 42, 0.4);
+                    backdrop-filter: blur(8px);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    z-index: 1200;
+                    padding: 1rem;
+                }
+                .modal-card {
+                    background: white;
+                    border-radius: 24px;
+                    width: 100%;
+                    max-width: 520px;
+                    max-height: 90vh;
+                    overflow-y: auto;
+                    box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25);
+                    border: 1px solid rgba(255,255,255,0.7);
+                    display: flex;
+                    flex-direction: column;
+                }
+                .modal-header {
+                    padding: 1.5rem;
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    border-bottom: 1px solid #f1f5f9;
+                }
+                .modal-title {
+                    font-size: 1.25rem;
+                    font-weight: 900;
+                    letter-spacing: -0.5px;
+                    color: var(--text-main);
+                }
+                .modal-body {
+                    padding: 1.5rem;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.25rem;
+                }
+                .modal-close-btn {
+                    border: none;
+                    background: transparent;
+                    color: var(--text-muted);
+                    cursor: pointer;
+                    padding: 0.25rem;
+                    border-radius: 50%;
+                    transition: all 0.2s;
+                }
+                .modal-close-btn:hover {
+                    background: #f1f5f9;
+                    color: var(--text-main);
+                }
+                
+                .form-group {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.45rem;
+                }
+                .form-label {
+                    font-size: 0.78rem;
+                    font-weight: 800;
+                    color: var(--text-main);
+                }
+                 .form-input, .form-textarea, .form-select {
+                    padding: 0.75rem 1rem;
+                    border-radius: 14px;
+                    font-size: 0.82rem;
+                    font-weight: 600;
+                    font-family: inherit;
+                    background: var(--surface);
+                    border: 1px solid rgba(124, 58, 237, 0.08);
+                    outline: none;
+                    box-shadow: var(--shadow-inset);
+                    transition: all 0.2s ease;
+                }
+                .form-input:focus, .form-textarea:focus, .form-select:focus {
+                    border-color: var(--primary-accent);
+                    box-shadow: inset 2px 2px 5px rgba(163, 177, 198, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.8), 0 0 0 3px rgba(99, 102, 241, 0.12);
+                    background: white;
+                }
+                .form-textarea::placeholder {
+                    font-family: inherit;
+                    font-style: italic;
+                    font-weight: 500;
+                    color: var(--text-muted);
+                    opacity: 0.85;
+                }
+
+                .fulfill-tabs {
+                    display: grid;
+                    grid-template-columns: 1fr 1fr;
+                    background: #f1f5f9;
+                    padding: 0.25rem;
+                    border-radius: 14px;
+                    margin-bottom: 1rem;
+                }
+                .fulfill-tab-btn {
+                    padding: 0.5rem;
+                    font-size: 0.78rem;
+                    font-weight: 800;
+                    border: none;
+                    background: transparent;
+                    color: var(--text-muted);
+                    cursor: pointer;
+                    border-radius: 11px;
+                    transition: all 0.2s;
+                }
+                .fulfill-tab-btn.active {
+                    background: white;
+                    color: var(--primary);
+                    box-shadow: 0 2px 6px rgba(0,0,0,0.04);
+                }
+                .dropzone-area {
+                    border: 2px dashed rgba(163, 177, 198, 0.5);
+                    border-radius: 16px;
+                    padding: 1.75rem 1rem;
+                    text-align: center;
+                    cursor: pointer;
+                    transition: all 0.25s ease;
+                }
+                .dropzone-area:hover, .dropzone-area.dragging {
+                    border-color: var(--primary);
+                    background: rgba(99, 102, 241, 0.02);
+                }
+
+                .linked-note-card {
+                    padding: 0.75rem 1rem;
+                    border-radius: 14px;
+                    border: 1px solid rgba(0,0,0,0.06);
+                    background: #f8fafc;
+                    cursor: pointer;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    transition: all 0.2s;
+                }
+                .linked-note-card:hover {
+                    border-color: var(--primary);
+                    background: white;
+                }
+                .linked-note-card.selected {
+                    border-color: #059669;
+                    background: rgba(16, 185, 129, 0.02);
+                    box-shadow: 0 4px 10px rgba(16, 185, 129, 0.05);
+                }
+
+                @media (max-width: 768px) {
+                    .bounties-wrapper {
+                        padding-top: 1rem !important;
+                        margin-top: -70px !important;
+                    }
+                    .bounties-header {
+                        display: none !important;
+                    }
+                    .bounties-back-btn-desktop {
+                        display: none !important;
+                    }
+                    .bounties-mobile-header {
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        padding: 0.8rem 1rem;
+                        background: rgba(255, 255, 255, 0.85);
+                        backdrop-filter: blur(20px);
+                        -webkit-backdrop-filter: blur(20px);
+                        border-bottom: 1px solid rgba(124, 58, 237, 0.08);
+                        position: sticky;
+                        top: 0;
+                        z-index: 100;
+                        margin: -1rem -1.5rem 1.25rem -1.5rem;
+                        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.02);
+                    }
+                    .bounties-mobile-back {
+                        background: transparent;
+                        border: none;
+                        color: var(--text-main);
+                        padding: 0.4rem;
+                        cursor: pointer;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                    }
+                    .bounties-mobile-title {
+                        font-weight: 850;
+                        font-size: 1rem;
+                        color: var(--text-main);
+                        letter-spacing: -0.2px;
+                    }
+                    .bounties-mobile-cta {
+                        background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                        color: white;
+                        border: none;
+                        padding: 0.45rem 0.85rem;
+                        border-radius: 20px;
+                        font-weight: 800;
+                        font-size: 0.75rem;
+                        display: flex;
+                        align-items: center;
+                        gap: 4px;
+                        box-shadow: 0 4px 10px rgba(124, 58, 237, 0.2);
+                    }
+                    .bounties-controls {
+                        flex-direction: column;
+                        align-items: stretch;
+                        gap: 0.75rem;
+                        margin-bottom: 1rem;
+                    }
+                    .bounties-tabs {
+                        width: 100%;
+                        display: grid;
+                        grid-template-columns: repeat(auto-fit, minmax(1px, 1fr));
+                    }
+                    .bounties-tab-btn {
+                        padding: 0.45rem 0.5rem;
+                        text-align: center;
+                    }
+                    .bounties-search-wrap {
+                        width: 100%;
+                    }
+                }
+            `}</style>
+
+            {/* Custom Mobile Header */}
+            <div className="bounties-mobile-header">
+                <button onClick={() => navigate('/')} className="bounties-mobile-back">
+                    <ChevronLeft size={20} strokeWidth={2.5} />
+                </button>
+                <span className="bounties-mobile-title">Note Bounties</span>
+                <button className="bounties-mobile-cta" onClick={() => {
+                    if (!currentUser) navigate('/login');
+                    else setShowRequestModal(true);
+                }}>
+                    <Plus size={15} strokeWidth={3} /> Request
+                </button>
+            </div>
+
+            <button onClick={() => navigate('/')}
+                className="bounties-back-btn-desktop"
+                style={{
+                    display: 'flex', alignItems: 'center', gap: '0.3rem', color: 'var(--primary-accent)',
+                    marginBottom: '0.65rem', fontWeight: '800', fontSize: '0.78rem', background: 'transparent',
+                    padding: 0, border: 'none', cursor: 'pointer', transition: 'all 0.3s ease', width: 'fit-content'
+                }}
+                onMouseEnter={e => { e.currentTarget.style.transform = 'translateX(-3px)'; }}
+                onMouseLeave={e => { e.currentTarget.style.transform = 'translateX(0)'; }}
+            >
+                <ChevronLeft size={14} strokeWidth={3} /> Back to study feed
+            </button>
+
+            {/* Header Area */}
+            <div className="bounties-header">
+                <div className="bounties-title-area">
+                    <h1 className="bounties-title">
+                        Note <span style={{ background: 'linear-gradient(135deg, #a855f7 0%, #6366f1 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>Bounties</span>
+                    </h1>
+                    <p className="bounties-subtitle">
+                        Stake credits to request study material, or fulfill active bounties.
+                    </p>
+                </div>
+                <button className="bounties-cta-btn" onClick={() => {
+                    if (!currentUser) navigate('/login');
+                    else setShowRequestModal(true);
+                }}>
+                    <Plus size={16} strokeWidth={3} /> Request Note
+                </button>
+            </div>
+
+            {/* Controls Row */}
+            <div className="bounties-controls">
+                <div className="bounties-tabs">
+                    <button 
+                        className={`bounties-tab-btn ${activeTab === 'active' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('active')}
+                    >
+                        {activeTab === 'active' && (
+                            <motion.div 
+                                layoutId="activeBountiesTab"
+                                style={{
+                                    position: 'absolute',
+                                    top: 0,
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    background: 'white',
+                                    borderRadius: '50px',
+                                    boxShadow: '0 4px 10px rgba(124, 58, 237, 0.12), 0 2px 4px rgba(0, 0, 0, 0.02)',
+                                    zIndex: 0
+                                }}
+                                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                            />
+                        )}
+                        <span style={{ position: 'relative', zIndex: 1 }}>Active Requests</span>
+                    </button>
+                    <button 
+                        className={`bounties-tab-btn ${activeTab === 'fulfilled' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('fulfilled')}
+                    >
+                        {activeTab === 'fulfilled' && (
+                            <motion.div 
+                                layoutId="activeBountiesTab"
+                                style={{
+                                    position: 'absolute',
+                                    top: 0,
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    background: 'white',
+                                    borderRadius: '50px',
+                                    boxShadow: '0 4px 10px rgba(124, 58, 237, 0.12), 0 2px 4px rgba(0, 0, 0, 0.02)',
+                                    zIndex: 0
+                                }}
+                                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                            />
+                        )}
+                        <span style={{ position: 'relative', zIndex: 1 }}>Fulfilled</span>
+                    </button>
+                    {currentUser && (
+                        <button 
+                            className={`bounties-tab-btn ${activeTab === 'mine' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('mine')}
+                        >
+                            {activeTab === 'mine' && (
+                                <motion.div 
+                                    layoutId="activeBountiesTab"
+                                    style={{
+                                        position: 'absolute',
+                                        top: 0,
+                                        left: 0,
+                                        right: 0,
+                                        bottom: 0,
+                                        background: 'white',
+                                        borderRadius: '50px',
+                                        boxShadow: '0 4px 10px rgba(124, 58, 237, 0.12), 0 2px 4px rgba(0, 0, 0, 0.02)',
+                                        zIndex: 0
+                                    }}
+                                    transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                                />
+                            )}
+                            <span style={{ position: 'relative', zIndex: 1 }}>My Requests</span>
+                        </button>
+                    )}
+                </div>
+
+                <div className="bounties-search-wrap">
+                    <Search size={15} style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+                    <input 
+                        type="text" 
+                        placeholder="Search subject or keywords..." 
+                        value={searchQuery}
+                        onChange={e => setSearchQuery(e.target.value)}
+                        className="bounties-search-input"
+                    />
+                </div>
+            </div>
+
+            {/* Board Bulletin Grid */}
+            {loading ? (
+                <div style={{ display: 'flex', justifyContent: 'center', padding: '4rem 0' }}>
+                    <UniqueLoader label="Loading active request queue..." />
+                </div>
+            ) : filteredRequests.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '5rem 2rem', background: 'white', borderRadius: '24px', border: '1px solid rgba(0,0,0,0.03)' }}>
+                    <AlertTriangle size={36} color="var(--text-muted)" style={{ margin: '0 auto 1rem' }} />
+                    <h3 style={{ fontWeight: '800', fontSize: '1.1rem', color: 'var(--text-main)', marginBottom: '0.25rem' }}>No requests found</h3>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: '600' }}>
+                        {searchQuery ? "Try searching for a different subject or term." : "Be the first to request a study note or resource!"}
+                    </p>
+                </div>
+            ) : (
+                <div className="bounties-recessed-tray">
+                    <div className="bounties-grid">
+                        {filteredRequests.map((req) => (
+                            <div className="bounty-card" key={req.id}>
+                                <div className="bounty-card-header">
+                                    <span className="bounty-card-subject">{req.subject}</span>
+                                    <span className="bounty-card-amount">
+                                        <Zap size={12} fill="currentColor" />
+                                        {req.bountyAmount}
+                                    </span>
+                                </div>
+
+                                <h3 className="bounty-card-title">{req.title}</h3>
+                                <p className="bounty-card-desc">{req.description}</p>
+
+                                <div className="bounty-card-footer">
+                                    <div className="bounty-card-user">
+                                        {req.userPhoto ? (
+                                            <img src={req.userPhoto} alt={req.userName} style={{ width: '22px', height: '22px', borderRadius: '50%', objectFit: 'cover' }} />
+                                        ) : (
+                                            <div className="bounty-card-avatar"><User size={12} /></div>
+                                        )}
+                                        <span>{req.userName}</span>
+                                    </div>
+                                    <span className="bounty-card-time">
+                                        <Clock size={12} />
+                                        {formatTime(req.createdAt)}
+                                    </span>
+                                </div>
+
+                                {/* Conditional Action Buttons */}
+                                {req.fulfilled ? (
+                                    <Link 
+                                        to={`/notes/${req.noteSlug}`}
+                                        className="bounty-card-btn"
+                                        style={{ background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)' }}
+                                    >
+                                        <Check size={14} strokeWidth={3} /> View Fulfilled Note
+                                    </Link>
+                                ) : currentUser && req.requestedBy === currentUser.uid ? (
+                                    <button 
+                                        className="bounty-card-btn secondary"
+                                        onClick={() => {
+                                            setSelectedRequest(req);
+                                            setShowCancelModal(true);
+                                        }}
+                                    >
+                                        <Trash2 size={13} /> Cancel Request (Refund)
+                                    </button>
+                                ) : (
+                                    <button 
+                                        className="bounty-card-btn"
+                                        onClick={() => {
+                                            if (!currentUser) navigate('/login');
+                                            else {
+                                                setSelectedRequest(req);
+                                                setShowFulfillModal(true);
+                                            }
+                                        }}
+                                    >
+                                        Fulfill Bounty (+{req.bountyAmount} credits)
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* ── Modal: Request Note ── */}
+            <AnimatePresence>
+                {showRequestModal && (
+                    <div className="modal-overlay" onClick={() => setShowRequestModal(false)}>
+                        <motion.div 
+                            initial={{ scale: 0.95, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.95, opacity: 0 }}
+                            className="modal-card" 
+                            onClick={e => e.stopPropagation()}
+                        >
+                            <div className="modal-header">
+                                <h3 className="modal-title">Request Study Material</h3>
+                                <button className="modal-close-btn" onClick={() => setShowRequestModal(false)}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <form onSubmit={handleCreateRequest}>
+                                <div className="modal-body">
+                                    {requestError && (
+                                        <div style={{ color: '#dc2626', background: '#fef2f2', padding: '0.65rem 1rem', borderRadius: '12px', fontSize: '0.78rem', fontWeight: '700', border: '1px solid #fee2e2' }}>
+                                            {requestError}
+                                        </div>
+                                    )}
+
+                                    <div className="form-group">
+                                        <label className="form-label">Title / Topic Needed</label>
+                                        <input 
+                                            type="text" 
+                                            placeholder="e.g. Calculus Unit 3 Solved PYQs (2024)"
+                                            required
+                                            value={requestForm.title}
+                                            onChange={e => setRequestForm({...requestForm, title: e.target.value})}
+                                            className="form-input"
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Subject</label>
+                                        <input 
+                                            type="text" 
+                                            placeholder="e.g. Mathematics"
+                                            required
+                                            value={requestForm.subject}
+                                            onChange={e => setRequestForm({...requestForm, subject: e.target.value})}
+                                            className="form-input"
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Details / Requirements</label>
+                                        <textarea 
+                                            placeholder="Be descriptive. e.g. 'I specifically need the solved lab records for experiments 5 to 8 showing the circuit diagrams.'"
+                                            required
+                                            rows={4}
+                                            value={requestForm.description}
+                                            onChange={e => setRequestForm({...requestForm, description: e.target.value})}
+                                            className="form-textarea"
+                                        />
+                                    </div>
+
+                                    <div className="form-group" style={{ position: 'relative' }}>
+                                        <label className="form-label">Bounty Offer (Credits)</label>
+                                        
+                                        {/* Click outside overlay */}
+                                        {bountyDropdownOpen && (
+                                            <div 
+                                                style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999 }} 
+                                                onClick={() => setBountyDropdownOpen(false)}
+                                            />
+                                        )}
+
+                                        <div 
+                                            onClick={() => setBountyDropdownOpen(!bountyDropdownOpen)}
+                                            style={{
+                                                padding: '0.75rem 1rem',
+                                                borderRadius: '14px',
+                                                fontSize: '0.82rem',
+                                                fontWeight: '700',
+                                                fontFamily: 'inherit',
+                                                background: 'var(--surface)',
+                                                border: '1px solid rgba(124, 58, 237, 0.08)',
+                                                outline: 'none',
+                                                boxShadow: bountyDropdownOpen ? 'inset 2px 2px 5px rgba(163, 177, 198, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.8), 0 0 0 3px rgba(99, 102, 241, 0.12)' : 'var(--shadow-inset)',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                color: 'var(--text-main)',
+                                                transition: 'all 0.2s ease',
+                                                position: 'relative',
+                                                zIndex: 1000
+                                            }}
+                                        >
+                                            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <Zap size={14} fill="currentColor" style={{ 
+                                                    color: requestForm.bountyAmount === 5 ? '#10b981' : 
+                                                           requestForm.bountyAmount === 10 ? '#3b82f6' : 
+                                                           requestForm.bountyAmount === 20 ? '#f59e0b' : '#ef4444' 
+                                                }} />
+                                                <span>
+                                                    {requestForm.bountyAmount} Credits ({
+                                                        requestForm.bountyAmount === 5 ? 'Basic request' :
+                                                        requestForm.bountyAmount === 10 ? 'Medium urgency' :
+                                                        requestForm.bountyAmount === 20 ? 'High priority!' : 'Desperate help needed'
+                                                    })
+                                                </span>
+                                            </span>
+                                            <span style={{ 
+                                                fontSize: '0.55rem', 
+                                                color: 'var(--text-muted)',
+                                                transform: bountyDropdownOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                                                transition: 'transform 0.2s ease'
+                                            }}>▼</span>
+                                        </div>
+
+                                        <AnimatePresence>
+                                            {bountyDropdownOpen && (
+                                                <motion.div 
+                                                    initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                                                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                                                    exit={{ opacity: 0, y: 8, scale: 0.95 }}
+                                                    transition={{ duration: 0.15, ease: 'easeOut' }}
+                                                    style={{
+                                                        position: 'absolute',
+                                                        bottom: '100%',
+                                                        left: 0,
+                                                        right: 0,
+                                                        zIndex: 1001,
+                                                        background: '#ffffff',
+                                                        border: '1px solid rgba(124, 58, 237, 0.12)',
+                                                        borderRadius: '16px',
+                                                        boxShadow: '0 -10px 25px rgba(124, 58, 237, 0.12), 0 -4px 10px rgba(0, 0, 0, 0.04)',
+                                                        marginBottom: '0.4rem',
+                                                        overflow: 'hidden',
+                                                        padding: '0.35rem',
+                                                        transformOrigin: 'bottom center'
+                                                    }}
+                                                >
+                                                    {[
+                                                        { val: 5, label: '5 Credits', desc: 'Basic request', color: '#10b981' },
+                                                        { val: 10, label: '10 Credits', desc: 'Medium urgency', color: '#3b82f6' },
+                                                        { val: 20, label: '20 Credits', desc: 'High priority!', color: '#f59e0b' },
+                                                        { val: 50, label: '50 Credits', desc: 'Desperate help needed', color: '#ef4444' }
+                                                    ].map((opt) => (
+                                                        <div 
+                                                            key={opt.val}
+                                                            onClick={() => {
+                                                                setRequestForm({...requestForm, bountyAmount: opt.val});
+                                                                setBountyDropdownOpen(false);
+                                                            }}
+                                                            style={{
+                                                                padding: '0.65rem 0.8rem',
+                                                                borderRadius: '10px',
+                                                                cursor: 'pointer',
+                                                                display: 'flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'space-between',
+                                                                transition: 'all 0.15s ease',
+                                                                background: requestForm.bountyAmount === opt.val ? '#f5f3ff' : 'transparent',
+                                                                border: requestForm.bountyAmount === opt.val ? '1px solid rgba(124, 58, 237, 0.08)' : '1px solid transparent'
+                                                            }}
+                                                            onMouseOver={e => {
+                                                                e.currentTarget.style.background = '#f5f3ff';
+                                                            }}
+                                                            onMouseOut={e => {
+                                                                e.currentTarget.style.background = requestForm.bountyAmount === opt.val ? '#f5f3ff' : 'transparent';
+                                                            }}
+                                                        >
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                                <Zap size={13} fill="currentColor" style={{ color: opt.color }} />
+                                                                <span style={{ fontWeight: '750', fontSize: '0.8rem', color: 'var(--text-main)' }}>
+                                                                    {opt.label}
+                                                                </span>
+                                                            </div>
+                                                            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '700' }}>
+                                                                {opt.desc}
+                                                            </span>
+                                                        </div>
+                                                    ))}
+                                                </motion.div>
+                                            )}
+                                        </AnimatePresence>
+                                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '3px', marginTop: '0.2rem' }}>
+                                            <Zap size={11} fill="currentColor" style={{ color: '#d97706' }} /> 
+                                            Credits will be reserved from your balance ({userProfile?.credits ?? 0} remaining).
+                                        </span>
+                                    </div>
+
+                                    <button 
+                                        type="submit" 
+                                        disabled={submittingRequest}
+                                        style={{
+                                            width: '100%',
+                                            padding: '0.75rem',
+                                            borderRadius: '14px',
+                                            background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                                            color: 'white',
+                                            fontWeight: '850',
+                                            fontSize: '0.85rem',
+                                            border: 'none',
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '0.5rem',
+                                            boxShadow: '0 4px 12px rgba(124, 58, 237, 0.25)',
+                                            marginTop: '0.5rem',
+                                            transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)'
+                                        }}
+                                        onMouseOver={e => {
+                                            e.currentTarget.style.transform = 'translateY(-1px)';
+                                            e.currentTarget.style.boxShadow = '0 6px 16px rgba(124, 58, 237, 0.35)';
+                                        }}
+                                        onMouseOut={e => {
+                                            e.currentTarget.style.transform = 'translateY(0)';
+                                            e.currentTarget.style.boxShadow = '0 4px 12px rgba(124, 58, 237, 0.25)';
+                                        }}
+                                    >
+                                        {submittingRequest ? <ButtonLoader /> : <><Send size={15} /> Stake Bounty & Post</>}
+                                    </button>
+                                </div>
+                            </form>
+                        </motion.div>
+                    </div>
+                )}
+            </AnimatePresence>
+
+            {/* ── Modal: Fulfill Bounty ── */}
+            <AnimatePresence>
+                {showFulfillModal && selectedRequest && (
+                    <div className="modal-overlay" onClick={() => setShowFulfillModal(false)}>
+                        <motion.div 
+                            initial={{ scale: 0.95, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.95, opacity: 0 }}
+                            className="modal-card" 
+                            onClick={e => e.stopPropagation()}
+                        >
+                            <div className="modal-header">
+                                <h3 className="modal-title">Fulfill Note Request</h3>
+                                <button className="modal-close-btn" onClick={() => setShowFulfillModal(false)}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <div className="modal-body">
+                                {/* Bounty Brief */}
+                                <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '16px', border: '1px solid rgba(0,0,0,0.03)' }}>
+                                    <h4 style={{ fontWeight: '800', fontSize: '0.85rem', marginBottom: '0.2rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                        <Award size={14} color="var(--primary)" /> {selectedRequest.title}
+                                    </h4>
+                                    <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '600' }}>
+                                        Staked Bounty: <span style={{ color: '#d97706', fontWeight: '800' }}>{selectedRequest.bountyAmount} credits</span>
+                                    </p>
+                                </div>
+
+                                {fulfillError && (
+                                    <div style={{ color: '#dc2626', background: '#fef2f2', padding: '0.65rem 1rem', borderRadius: '12px', fontSize: '0.78rem', fontWeight: '700', border: '1px solid #fee2e2' }}>
+                                        {fulfillError}
+                                    </div>
+                                )}
+
+                                {/* Choice Tabs */}
+                                <div className="fulfill-tabs">
+                                    <button 
+                                        className={`fulfill-tab-btn ${fulfillTab === 'upload' ? 'active' : ''}`}
+                                        onClick={() => setFulfillTab('upload')}
+                                    >
+                                        Upload New PDF
+                                    </button>
+                                    <button 
+                                        className={`fulfill-tab-btn ${fulfillTab === 'link' ? 'active' : ''}`}
+                                        onClick={() => setFulfillTab('link')}
+                                    >
+                                        Link Existing Note
+                                    </button>
+                                </div>
+
+                                {fulfillTab === 'upload' ? (
+                                    <form onSubmit={handleFulfillByUpload}>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                                            <div 
+                                                className={`dropzone-area ${isDragging ? 'dragging' : ''}`}
+                                                onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
+                                                onDragLeave={() => setIsDragging(false)}
+                                                onDrop={e => {
+                                                    e.preventDefault();
+                                                    setIsDragging(false);
+                                                    const files = e.dataTransfer.files;
+                                                    if (files.length) handleFileChange({ target: { files } });
+                                                }}
+                                                onClick={() => fileInputRef.current?.click()}
+                                            >
+                                                <input 
+                                                    type="file" 
+                                                    accept=".pdf" 
+                                                    ref={fileInputRef}
+                                                    style={{ display: 'none' }}
+                                                    onChange={handleFileChange}
+                                                />
+                                                {fulfillFile ? (
+                                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', color: '#059669', fontWeight: '750', fontSize: '0.8rem' }}>
+                                                        <FileText size={18} />
+                                                        <span>{fulfillFile.name}</span>
+                                                    </div>
+                                                ) : (
+                                                    <div>
+                                                        <UploadCloud size={28} style={{ color: 'var(--text-muted)', margin: '0 auto 0.5rem' }} />
+                                                        <p style={{ fontSize: '0.78rem', fontWeight: '800', color: 'var(--text-main)' }}>Click to select PDF document</p>
+                                                        <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>PDF file up to 5MB</p>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '600' }}>
+                                                * Fulfilling by uploading a new PDF will also award you the base network reward of +{creditsPerUpload} credits! Total: <span style={{ color: '#059669', fontWeight: '800' }}>{selectedRequest.bountyAmount + creditsPerUpload} credits</span>.
+                                            </span>
+
+                                            <button 
+                                                type="submit" 
+                                                disabled={submittingFulfillment}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '0.75rem',
+                                                    borderRadius: '14px',
+                                                    background: '#10b981',
+                                                    color: 'white',
+                                                    fontWeight: '800',
+                                                    fontSize: '0.85rem',
+                                                    border: 'none',
+                                                    cursor: 'pointer',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: '0.5rem',
+                                                    boxShadow: '0 4px 12px rgba(16, 185, 129, 0.2)'
+                                                }}
+                                            >
+                                                {submittingFulfillment ? <ButtonLoader /> : <><Check size={16} strokeWidth={2.5} /> Upload & Fulfill</>}
+                                            </button>
+                                        </div>
+                                    </form>
+                                ) : (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                                        {loadingNotes ? (
+                                            <div style={{ display: 'flex', justifyContent: 'center', padding: '2rem 0' }}>
+                                                <UniqueLoader label="Fetching your notes..." />
+                                            </div>
+                                        ) : fulfillNotesList.length === 0 ? (
+                                            <div style={{ textAlign: 'center', padding: '1.5rem', background: '#f8fafc', borderRadius: '16px', border: '1px solid rgba(0,0,0,0.03)' }}>
+                                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '600' }}>
+                                                    You haven't uploaded any notes yet.
+                                                </p>
+                                            </div>
+                                        ) : (
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', maxHeight: '220px', overflowY: 'auto', paddingRight: '0.25rem' }}>
+                                                {fulfillNotesList.map(note => (
+                                                    <div 
+                                                        key={note.id}
+                                                        className={`linked-note-card ${selectedExistingNote?.id === note.id ? 'selected' : ''}`}
+                                                        onClick={() => setSelectedExistingNote(note)}
+                                                    >
+                                                        <div>
+                                                            <p style={{ fontSize: '0.78rem', fontWeight: '800', color: 'var(--text-main)', marginBottom: '0.1rem' }}>{note.title}</p>
+                                                            <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '600' }}>Subject: {note.subject}</p>
+                                                        </div>
+                                                        {selectedExistingNote?.id === note.id && (
+                                                            <CheckCircle2 size={16} color="#059669" />
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+
+                                        <button 
+                                            type="button" 
+                                            onClick={handleFulfillByLink}
+                                            disabled={submittingFulfillment || !selectedExistingNote}
+                                            style={{
+                                                width: '100%',
+                                                padding: '0.75rem',
+                                                borderRadius: '14px',
+                                                background: '#10b981',
+                                                color: 'white',
+                                                fontWeight: '800',
+                                                fontSize: '0.85rem',
+                                                border: 'none',
+                                                cursor: selectedExistingNote ? 'pointer' : 'not-allowed',
+                                                opacity: selectedExistingNote ? 1 : 0.6,
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                gap: '0.5rem',
+                                                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.2)'
+                                            }}
+                                        >
+                                            {submittingFulfillment ? <ButtonLoader /> : <><Link2 size={16} /> Link & Fulfill (+{selectedRequest.bountyAmount} credits)</>}
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        </motion.div>
+                    </div>
+                )}
+            </AnimatePresence>
+
+            {/* ── Modal: Cancel Request Confirmation ── */}
+            <ConfirmModal
+                isOpen={showCancelModal}
+                title="Cancel Note Request?"
+                message={`Are you sure you want to cancel the request "${selectedRequest?.title}"? Staking value of ${selectedRequest?.bountyAmount} credits will be refunded to your balance.`}
+                confirmText="Yes, Cancel & Refund"
+                cancelText="Keep Request"
+                onConfirm={handleCancelRequest}
+                onCancel={() => { setShowCancelModal(false); setSelectedRequest(null); }}
+                type="danger"
+            />
+        </div>
+    );
+};
+
+export default Bounties;

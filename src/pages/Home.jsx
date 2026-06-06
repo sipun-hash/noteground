@@ -2,7 +2,7 @@ import SEO from '../components/SEO';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { collection, query, orderBy, limit, onSnapshot, updateDoc, doc, increment, setDoc, arrayUnion, addDoc, serverTimestamp, where, getDocs, startAfter } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { Download, Clock, Search, CheckCircle2, Flame, Star, Sparkles, SlidersHorizontal, X, Briefcase, FileText, Scan, ArrowRight, Scissors, FileImage, ChevronLeft, ChevronRight, FileUser, Camera, Combine, ArrowUpDown, Image as ImageIcon, LayoutGrid, Unlock, Lock, Type } from 'lucide-react';
+import { Download, Clock, Search, CheckCircle2, Flame, Star, Sparkles, SlidersHorizontal, X, Briefcase, FileText, Scan, ArrowRight, Scissors, FileImage, ChevronLeft, ChevronRight, FileUser, Camera, Combine, ArrowUpDown, Image as ImageIcon, LayoutGrid, Unlock, Lock, Type, Award, Coins } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { useConfig } from '../context/ConfigContext';
@@ -773,6 +773,105 @@ const Home = () => {
                                 />
                             </div>
                         </div>
+
+                        {/* Compact Bounty Request Banner */}
+                        <motion.div 
+                            className="hide-on-mobile"
+                            onClick={() => navigate('/bounties')}
+                            whileHover={{ 
+                                y: -2,
+                                boxShadow: '0 8px 20px rgba(124, 58, 237, 0.1), 0 2px 4px rgba(0, 0, 0, 0.02)',
+                                borderColor: '#d8b4fe'
+                            }}
+                            style={{
+                                marginTop: '1.25rem',
+                                width: '100%',
+                                maxWidth: '500px',
+                                background: 'linear-gradient(135deg, #faf5ff 0%, #f3e8ff 100%)',
+                                border: '1px solid #e9d5ff',
+                                borderRadius: '16px',
+                                padding: '0.85rem 1rem',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.75rem',
+                                boxShadow: '0 4px 12px rgba(124, 58, 237, 0.05)',
+                                position: 'relative',
+                                overflow: 'hidden',
+                                cursor: 'pointer',
+                                transition: 'border-color 0.25s ease, box-shadow 0.25s ease'
+                            }}
+                        >
+                            {/* Glowing light effect */}
+                            <div style={{
+                                position: 'absolute',
+                                top: '-20px',
+                                right: '-20px',
+                                width: '80px',
+                                height: '80px',
+                                background: 'radial-gradient(circle, rgba(168, 85, 247, 0.15) 0%, transparent 70%)',
+                                pointerEvents: 'none'
+                            }} />
+
+                            {/* 3D Inset Icon Container */}
+                            <div style={{
+                                width: '38px',
+                                height: '38px',
+                                borderRadius: '10px',
+                                background: 'var(--bg-main)',
+                                boxShadow: 'var(--shadow-inset)',
+                                border: '1px solid rgba(0, 0, 0, 0.03)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                                color: '#7c3aed',
+                                position: 'relative'
+                            }}>
+                                <Coins size={18} style={{ margin: 'auto' }} />
+                                {/* Pulsating live dot on the icon */}
+                                <span style={{
+                                    position: 'absolute',
+                                    top: '2px',
+                                    right: '2px',
+                                    width: '6px',
+                                    height: '6px',
+                                    borderRadius: '50%',
+                                    background: '#ef4444',
+                                    boxShadow: '0 0 0 2px white, 0 0 8px #ef4444'
+                                }} />
+                        </div>
+
+                            {/* Text Info */}
+                            <div style={{ flex: 1, textAlign: 'left' }}>
+                                <h4 style={{ fontSize: '0.82rem', fontWeight: '850', color: 'var(--text-main)', margin: '0 0 0.15rem 0', letterSpacing: '-0.2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                    Can't find a study note?
+                                </h4>
+                                <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '600', margin: 0, lineHeight: 1.35 }}>
+                                    Request files with credits, or earn rewards by uploading what classmates are searching for.
+                                </p>
+                            </div>
+
+                            {/* Raised 3D Link Visual Chip */}
+                            <div 
+                                style={{
+                                    background: '#ffffff',
+                                    border: '1px solid rgba(124, 58, 237, 0.15)',
+                                    borderRadius: '50px',
+                                    color: '#7c3aed',
+                                    padding: '0.5rem 0.9rem',
+                                    fontWeight: '900',
+                                    fontSize: '0.72rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.3rem',
+                                    whiteSpace: 'nowrap',
+                                    transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+                                    boxShadow: '0 3px 6px rgba(124, 58, 237, 0.08)'
+                                }}
+                            >
+                                Open Board <ArrowRight size={11} strokeWidth={2.5} />
+                            </div>
+                        </motion.div>
                     </div>
 
                     <div className="hero-visual">
@@ -1019,6 +1118,8 @@ const Home = () => {
                     </section>
                 )}
             </AnimatePresence>
+
+
 
             {!search && <WorkspacePromo />}
 

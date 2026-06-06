@@ -2,7 +2,7 @@ import SEO from '../components/SEO';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { collection, query, orderBy, limit, onSnapshot, addDoc, serverTimestamp, getDocs, startAfter, where } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { Search as SearchIcon, ArrowLeft, Clock, X, TrendingUp, SlidersHorizontal, CheckCircle2 } from 'lucide-react';
+import { Search as SearchIcon, ArrowLeft, Clock, X, TrendingUp, SlidersHorizontal, CheckCircle2, Coins, HelpCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -286,13 +286,16 @@ const SearchPage = () => {
             return;
         }
 
-        const queryStr = search.trim().toLowerCase();
-        const filteredSuggestions = suggestionPool.filter(n =>
-            n.title?.toLowerCase().includes(queryStr) ||
-            n.subject?.toLowerCase().includes(queryStr)
-        );
+        const delayDebounceFn = setTimeout(() => {
+            const queryStr = search.trim().toLowerCase();
+            const filteredSuggestions = suggestionPool.filter(n =>
+                n.title?.toLowerCase().includes(queryStr) ||
+                n.subject?.toLowerCase().includes(queryStr)
+            );
+            setSuggestions(filteredSuggestions.slice(0, 10));
+        }, 200);
 
-        setSuggestions(filteredSuggestions.slice(0, 10));
+        return () => clearTimeout(delayDebounceFn);
     }, [search, submittedSearch, suggestionPool]);
 
     const displaySubjects = DEFAULT_SUBJECTS;
@@ -635,12 +638,95 @@ const SearchPage = () => {
                             ))}
                         </div>
                     ) : (
-                        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                            <div className="soft-card" style={{ width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem', border: 'none' }}>
-                                <SearchIcon size={24} color="var(--text-muted)" />
+                        <motion.div 
+                            initial={{ opacity: 0, scale: 0.95 }} 
+                            animate={{ opacity: 1, scale: 1 }} 
+                            whileHover={{ 
+                                y: -3, 
+                                boxShadow: 'inset 5px 5px 12px rgba(124, 58, 237, 0.2), inset -5px -5px 12px rgba(255, 255, 255, 0.95), 0 10px 25px rgba(124, 58, 237, 0.08)',
+                                borderColor: 'rgba(124, 58, 237, 0.35)'
+                            }}
+                            onClick={() => navigate('/bounties', { state: { prefilledTitle: search } })}
+                            style={{ 
+                                padding: '0.65rem',
+                                maxWidth: '440px',
+                                margin: '1.5rem auto',
+                                background: '#f3e8ff', 
+                                border: '1.5px solid rgba(124, 58, 237, 0.18)',
+                                borderRadius: '24px',
+                                boxShadow: 'inset 5px 5px 12px rgba(124, 58, 237, 0.15), inset -5px -5px 12px rgba(255, 255, 255, 0.9)',
+                                cursor: 'pointer',
+                                transition: 'border-color 0.25s ease, box-shadow 0.25s ease'
+                            }}
+                        >
+                            <div style={{
+                                background: '#ffffff',
+                                border: '1px solid rgba(124, 58, 237, 0.1)',
+                                borderRadius: '18px',
+                                padding: '2rem 1.25rem',
+                                boxShadow: '0 8px 20px rgba(124, 58, 237, 0.06), 0 2px 4px rgba(0, 0, 0, 0.02)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                position: 'relative'
+                            }}>
+                                {/* Micro badge */}
+                                <div style={{
+                                    background: 'linear-gradient(135deg, #a855f7 0%, #7c3aed 100%)',
+                                    color: '#ffffff',
+                                    fontSize: '0.55rem',
+                                    fontWeight: '900',
+                                    padding: '2px 8px',
+                                    borderRadius: '50px',
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.8px',
+                                    marginBottom: '1rem',
+                                    boxShadow: '0 2px 6px rgba(124, 58, 237, 0.15)'
+                                }}>
+                                    Note Bounty
+                                </div>
+
+                                <div style={{ 
+                                    width: '48px', 
+                                    height: '48px', 
+                                    borderRadius: '12px', 
+                                    display: 'flex', 
+                                    alignItems: 'center', 
+                                    justifyContent: 'center', 
+                                    margin: '0 auto 0.85rem', 
+                                    background: 'var(--bg-main)',
+                                    boxShadow: 'var(--shadow-inset)',
+                                    border: '1px solid rgba(0,0,0,0.02)',
+                                    color: '#7c3aed'
+                                }}>
+                                    <Coins size={22} />
+                                </div>
+
+                                <h3 style={{ fontWeight: '900', fontSize: '0.95rem', color: 'var(--text-main)', margin: '0 0 0.4rem 0', letterSpacing: '-0.2px' }}>
+                                    Can't find "{search}"?
+                                </h3>
+                                
+                                <p style={{ color: 'var(--text-muted)', fontSize: '0.74rem', fontWeight: '600', lineHeight: '1.45', margin: '0 0 1.25rem 0', maxWidth: '300px' }}>
+                                    Request this note from your classmates on the Bounties Board, and reward them with credits!
+                                </p>
+
+                                <div
+                                    style={{
+                                        background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                                        border: 'none',
+                                        borderRadius: '50px',
+                                        color: '#ffffff',
+                                        padding: '0.65rem 1.5rem',
+                                        fontWeight: '850',
+                                        fontSize: '0.78rem',
+                                        transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+                                        boxShadow: '0 4px 12px rgba(124, 58, 237, 0.25)',
+                                        textAlign: 'center'
+                                    }}
+                                >
+                                    Request Note (+ Stake Bounty)
+                                </div>
                             </div>
-                            <h3 style={{ fontSize: '0.9rem', color: 'var(--text-main)', fontWeight: '600' }}>No results found</h3>
-                            <p style={{ fontSize: '0.75rem', marginTop: '0.4rem' }}>Try adjusting your search term.</p>
                         </motion.div>
                     )}
                 </div>
@@ -650,73 +736,75 @@ const SearchPage = () => {
             {search.trim() && search.trim() === submittedSearch && (
                 <div style={{ padding: '0.5rem 1rem 1rem', flex: 1 }}>
                     {/* Status & Statistics Bar */}
-                    <div className="status-action-container">
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                <div style={{ width: '4px', height: '14px', background: 'var(--primary)', borderRadius: '4px' }}></div>
-                                <h2 style={{ fontSize: '0.9rem', fontWeight: '800', color: 'var(--text-main)', margin: 0, lineHeight: 1.2, letterSpacing: '-0.2px' }}>
-                                    {displayedNotes.length} {displayedNotes.length === 1 ? 'Result' : 'Results'}
-                                </h2>
+                    {!loading && displayedNotes.length > 0 && (
+                        <div className="status-action-container">
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                    <div style={{ width: '4px', height: '14px', background: 'var(--primary)', borderRadius: '4px' }}></div>
+                                    <h2 style={{ fontSize: '0.9rem', fontWeight: '800', color: 'var(--text-main)', margin: 0, lineHeight: 1.2, letterSpacing: '-0.2px' }}>
+                                        {displayedNotes.length} {displayedNotes.length === 1 ? 'Result' : 'Results'}
+                                    </h2>
+                                </div>
+                                <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', margin: 0, fontWeight: '500', paddingLeft: '0.6rem' }}>
+                                    for <span style={{ color: 'var(--text-main)', fontWeight: '700' }}>"{submittedSearch}"</span>
+                                </p>
                             </div>
-                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', margin: 0, fontWeight: '500', paddingLeft: '0.6rem' }}>
-                                for <span style={{ color: 'var(--text-main)', fontWeight: '700' }}>"{submittedSearch}"</span>
-                            </p>
-                        </div>
-                        
-                        <div className="status-action-right">
-                            {/* Desktop Filters */}
-                            <div className="hide-on-mobile" style={{ 
-                                display: 'flex', 
-                                gap: '0.5rem', 
-                                scrollbarWidth: 'none',
-                                alignItems: 'center'
-                             }}>
-                                {[
-                                    { id: 'newest', label: 'Newest' },
-                                    { id: 'downloads', label: 'Most Downloaded' },
-                                    { id: 'rating', label: 'Highest Rated' },
-                                    { id: 'verified', label: 'Verified Only' },
-                                    { id: 'oldest', label: 'Oldest' },
-                                ].map(opt => (
-                                    <button
-                                        key={opt.id}
-                                        onClick={() => { setFilterOption(opt.id); }}
-                                        className="filter-chip"
-                                        style={{
-                                            border: filterOption === opt.id ? '1px solid var(--primary)' : '1px solid rgba(0,0,0,0.1)',
-                                            background: filterOption === opt.id ? 'rgba(67, 89, 233, 0.05)' : '#fff',
-                                            color: filterOption === opt.id ? 'var(--primary)' : 'var(--text-main)',
-                                        }}
+                            
+                            <div className="status-action-right">
+                                {/* Desktop Filters */}
+                                <div className="hide-on-mobile" style={{ 
+                                    display: 'flex', 
+                                    gap: '0.5rem', 
+                                    scrollbarWidth: 'none',
+                                    alignItems: 'center'
+                                 }}>
+                                    {[
+                                        { id: 'newest', label: 'Newest' },
+                                        { id: 'downloads', label: 'Most Downloaded' },
+                                        { id: 'rating', label: 'Highest Rated' },
+                                        { id: 'verified', label: 'Verified Only' },
+                                        { id: 'oldest', label: 'Oldest' },
+                                    ].map(opt => (
+                                        <button
+                                            key={opt.id}
+                                            onClick={() => { setFilterOption(opt.id); }}
+                                            className="filter-chip"
+                                            style={{
+                                                border: filterOption === opt.id ? '1px solid var(--primary)' : '1px solid rgba(0,0,0,0.1)',
+                                                background: filterOption === opt.id ? 'rgba(67, 89, 233, 0.05)' : '#fff',
+                                                color: filterOption === opt.id ? 'var(--primary)' : 'var(--text-main)',
+                                            }}
+                                        >
+                                            {opt.id === 'verified' && <CheckCircle2 size={12} style={{ marginRight: '4px', alignSelf: 'center' }} />}
+                                            {opt.label}
+                                        </button>
+                                    ))}
+                                </div>
+     
+                                <div style={{ display: 'flex', alignItems: 'center', background: 'var(--white)', border: '1px solid rgba(0,0,0,0.06)', borderRadius: '50px', padding: '0.1rem 0.2rem', boxShadow: '0 2px 8px rgba(0,0,0,0.03)' }}>
+                                    <button 
+                                        onClick={() => { setSearch(''); setSubmittedSearch(''); setVisibleCount(12); if (inputRef.current) inputRef.current.focus(); }}
+                                        style={{ background: 'transparent', border: 'none', color: '#6b7280', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer', letterSpacing: '0.3px', padding: '0.4rem 0.6rem' }}
                                     >
-                                        {opt.id === 'verified' && <CheckCircle2 size={12} style={{ marginRight: '4px', alignSelf: 'center' }} />}
-                                        {opt.label}
+                                        Clear All
                                     </button>
-                                ))}
-                            </div>
- 
-                            <div style={{ display: 'flex', alignItems: 'center', background: 'var(--white)', border: '1px solid rgba(0,0,0,0.06)', borderRadius: '50px', padding: '0.1rem 0.2rem', boxShadow: '0 2px 8px rgba(0,0,0,0.03)' }}>
-                                <button 
-                                    onClick={() => { setSearch(''); setSubmittedSearch(''); setVisibleCount(12); if (inputRef.current) inputRef.current.focus(); }}
-                                    style={{ background: 'transparent', border: 'none', color: '#6b7280', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer', letterSpacing: '0.3px', padding: '0.4rem 0.6rem' }}
-                                >
-                                    Clear All
-                                </button>
-                                
-                                <div className="show-on-mobile" style={{ display: 'none', alignItems: 'center' }}>
-                                    <div style={{ width: '1px', height: '14px', background: 'rgba(0,0,0,0.1)', margin: '0 0.1rem' }}></div>
-                                    <button onClick={() => setShowFilter(true)} style={{ 
-                                        background: 'transparent', border: 'none', 
-                                        padding: '0.4rem 0.6rem',
-                                        alignItems: 'center', justifyContent: 'center', gap: '0.3rem', 
-                                        fontSize: '0.75rem', fontWeight: '700',
-                                        color: 'var(--text-main)', display: 'flex'
-                                    }}>
-                                        <SlidersHorizontal size={14} strokeWidth={2.5} /> Filter
-                                    </button>
+                                    
+                                    <div className="show-on-mobile" style={{ display: 'none', alignItems: 'center' }}>
+                                        <div style={{ width: '1px', height: '14px', background: 'rgba(0,0,0,0.1)', margin: '0 0.1rem' }}></div>
+                                        <button onClick={() => setShowFilter(true)} style={{ 
+                                            background: 'transparent', border: 'none', 
+                                            padding: '0.4rem 0.6rem',
+                                            alignItems: 'center', justifyContent: 'center', gap: '0.3rem', 
+                                            fontSize: '0.75rem', fontWeight: '700',
+                                            color: 'var(--text-main)', display: 'flex'
+                                        }}>
+                                            <SlidersHorizontal size={14} strokeWidth={2.5} /> Filter
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    )}
                     <AnimatePresence>
                         {loading ? (
                             <div style={{ padding: '3rem 0', display: 'flex', justifyContent: 'center' }}>
@@ -748,12 +836,95 @@ const SearchPage = () => {
                                 )}
                             </motion.div>
                         ) : (
-                            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ textAlign: 'center', padding: '3rem 1rem' }}>
-                                <div className="soft-card" style={{ width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem', border: 'none' }}>
-                                    <SearchIcon size={24} color="var(--text-muted)" />
+                            <motion.div 
+                                initial={{ opacity: 0, scale: 0.95 }} 
+                                animate={{ opacity: 1, scale: 1 }} 
+                                whileHover={{ 
+                                    y: -3, 
+                                    boxShadow: 'inset 5px 5px 12px rgba(124, 58, 237, 0.2), inset -5px -5px 12px rgba(255, 255, 255, 0.95), 0 12px 28px rgba(124, 58, 237, 0.08)',
+                                    borderColor: 'rgba(124, 58, 237, 0.35)'
+                                }}
+                                onClick={() => navigate('/bounties', { state: { prefilledTitle: submittedSearch || search } })}
+                                style={{ 
+                                    padding: '0.75rem',
+                                    maxWidth: '480px',
+                                    margin: '2.5rem auto',
+                                    background: '#f3e8ff', 
+                                    border: '1.5px solid rgba(124, 58, 237, 0.18)',
+                                    borderRadius: '24px',
+                                    boxShadow: 'inset 5px 5px 12px rgba(124, 58, 237, 0.15), inset -5px -5px 12px rgba(255, 255, 255, 0.9)',
+                                    cursor: 'pointer',
+                                    transition: 'border-color 0.25s ease, box-shadow 0.25s ease'
+                                }}
+                            >
+                                <div style={{
+                                    background: '#ffffff',
+                                    border: '1px solid rgba(124, 58, 237, 0.1)',
+                                    borderRadius: '18px',
+                                    padding: '2.5rem 1.75rem',
+                                    boxShadow: '0 8px 20px rgba(124, 58, 237, 0.06), 0 2px 4px rgba(0, 0, 0, 0.02)',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    position: 'relative'
+                                }}>
+                                    {/* Micro badge */}
+                                    <div style={{
+                                        background: 'linear-gradient(135deg, #a855f7 0%, #7c3aed 100%)',
+                                        color: '#ffffff',
+                                        fontSize: '0.6rem',
+                                        fontWeight: '950',
+                                        padding: '3px 10px',
+                                        borderRadius: '50px',
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '1px',
+                                        marginBottom: '1.25rem',
+                                        boxShadow: '0 2px 8px rgba(124, 58, 237, 0.2)'
+                                    }}>
+                                        Note Bounty
+                                    </div>
+
+                                    <div style={{ 
+                                        width: '56px', 
+                                        height: '56px', 
+                                        borderRadius: '14px', 
+                                        display: 'flex', 
+                                        alignItems: 'center', 
+                                        justifyContent: 'center', 
+                                        margin: '0 auto 1.15rem', 
+                                        background: 'var(--bg-main)',
+                                        boxShadow: 'var(--shadow-inset)',
+                                        border: '1px solid rgba(0,0,0,0.03)',
+                                        color: '#7c3aed'
+                                    }}>
+                                        <Coins size={26} />
+                                    </div>
+
+                                    <h2 style={{ fontWeight: '900', fontSize: '1.05rem', color: 'var(--text-main)', margin: '0 0 0.5rem 0', letterSpacing: '-0.3px' }}>
+                                        Can't find "{submittedSearch || search}"?
+                                    </h2>
+                                    
+                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.78rem', fontWeight: '600', lineHeight: '1.5', margin: '0 0 1.5rem 0', maxWidth: '320px' }}>
+                                        Request this study note from your classmates on the Bounties Board, and reward them with credits!
+                                    </p>
+
+                                    <div
+                                        style={{
+                                            background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                                            border: 'none',
+                                            borderRadius: '50px',
+                                            color: '#ffffff',
+                                            padding: '0.65rem 1.5rem',
+                                            fontWeight: '850',
+                                            fontSize: '0.78rem',
+                                            transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+                                            boxShadow: '0 4px 12px rgba(124, 58, 237, 0.25)',
+                                            textAlign: 'center'
+                                        }}
+                                    >
+                                        Request Note (+ Stake Bounty)
+                                    </div>
                                 </div>
-                                <h2 style={{ fontWeight: '800', fontSize: '0.95rem', color: 'var(--text-main)' }}>We couldn't find anything</h2>
-                                <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem', fontSize: '0.75rem' }}>Check your spelling or try different keywords.</p>
                             </motion.div>
                         )}
                     </AnimatePresence>
