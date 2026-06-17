@@ -936,28 +936,6 @@ const AdminPanel = () => {
             }
 
             await setDoc(doc(db, 'config', 'site'), finalConfig);
-            
-            // Log Modal Broadcast to History
-            if (finalConfig.broadcast?.active && finalConfig.broadcast?.id) {
-                const isScheduled = finalConfig.broadcast.scheduledTime && finalConfig.broadcast.scheduledTime > Date.now();
-                const logMsg = isScheduled 
-                    ? `[SCHEDULED MODAL] ${finalConfig.broadcast.title}` 
-                    : `[MODAL] ${finalConfig.broadcast.title}`;
-
-                await addDoc(collection(db, 'broadcasts'), {
-                    message: logMsg,
-                    content: finalConfig.broadcast.message,
-                    type: 'update',
-                    theme: 'emerald',
-                    icon: 'Sparkles',
-                    priority: 'critical',
-                    target: 'all',
-                    sentAt: serverTimestamp(),
-                    audienceCount: users.length,
-                    isModal: true,
-                    scheduledTime: finalConfig.broadcast.scheduledTime
-                });
-            }
 
             // Apply live CSS vars
             if (siteConfig.primaryColor) document.documentElement.style.setProperty('--primary', siteConfig.primaryColor);
@@ -973,6 +951,118 @@ const AdminPanel = () => {
         } catch (e) { 
             console.error("Save failed:", e);
             showToast(`Save failed: ${e.message}`, 'error'); 
+        }
+        setSaving(false);
+    };
+
+    const handleClearGlobalModal = async () => {
+        if (!window.confirm("Are you sure you want to completely remove and disable the active global modal pop-up?")) return;
+        setSaving(true);
+        try {
+            const clearedBroadcast = {
+                active: false,
+                title: '',
+                message: '',
+                buttonText: 'Got it',
+                buttonLink: '',
+                scheduledTime: null,
+                expiresAt: null,
+                id: Date.now().toString()
+            };
+            const finalConfig = { ...siteConfig, broadcast: clearedBroadcast };
+            await setDoc(doc(db, 'config', 'site'), finalConfig);
+            setSiteConfig(finalConfig);
+            showToast('Global modal pop-up removed and disabled successfully.', 'success');
+        } catch (err) {
+            console.error("Remove broadcast failed:", err);
+            showToast('Failed to remove pop-up.', 'error');
+        }
+        setSaving(false);
+    };
+
+    const handlePushLive = async () => {
+        if (!siteConfig.broadcast?.title?.trim() || !siteConfig.broadcast?.message?.trim()) {
+            showToast("Please enter a Modal Title and Message first.", "error");
+            return;
+        }
+        if (!window.confirm("Are you sure you want to push this pop-up live immediately to all users?")) return;
+        setSaving(true);
+        try {
+            const updatedBroadcast = {
+                ...siteConfig.broadcast,
+                active: true,
+                scheduledTime: null,
+                id: Date.now().toString()
+            };
+            const finalConfig = { ...siteConfig, broadcast: updatedBroadcast };
+            await setDoc(doc(db, 'config', 'site'), finalConfig);
+            setSiteConfig(finalConfig);
+
+            await addDoc(collection(db, 'broadcasts'), {
+                message: `[LIVE MODAL] ${updatedBroadcast.title}`,
+                content: updatedBroadcast.message,
+                type: 'update',
+                theme: 'emerald',
+                icon: 'Sparkles',
+                priority: 'critical',
+                target: 'all',
+                sentAt: serverTimestamp(),
+                audienceCount: users.length,
+                isModal: true,
+                scheduledTime: null
+            });
+
+            showToast('Modal pushed live immediately!', 'success');
+        } catch (err) {
+            console.error("Failed to push live:", err);
+            showToast('Push failed.', 'error');
+        }
+        setSaving(false);
+    };
+
+    const handleScheduleLaunch = async () => {
+        if (!siteConfig.broadcast?.title?.trim() || !siteConfig.broadcast?.message?.trim()) {
+            showToast("Please enter a Modal Title and Message first.", "error");
+            return;
+        }
+        if (!siteConfig.broadcast?.scheduledTime) {
+            showToast("Please select a Pre-Schedule Launch date and time first.", "error");
+            return;
+        }
+        if (siteConfig.broadcast.scheduledTime <= Date.now()) {
+            showToast("Schedule time must be in the future.", "error");
+            return;
+        }
+        if (!window.confirm(`Are you sure you want to schedule this pop-up to launch at ${new Date(siteConfig.broadcast.scheduledTime).toLocaleString()}?`)) return;
+        setSaving(true);
+        try {
+            const updatedBroadcast = {
+                ...siteConfig.broadcast,
+                active: true,
+                id: Date.now().toString()
+            };
+            const finalConfig = { ...siteConfig, broadcast: updatedBroadcast };
+            await setDoc(doc(db, 'config', 'site'), finalConfig);
+            setSiteConfig(finalConfig);
+
+            await addDoc(collection(db, 'broadcasts'), {
+                message: `[SCHEDULED MODAL] ${updatedBroadcast.title}`,
+                content: updatedBroadcast.message,
+                type: 'update',
+                theme: 'emerald',
+                icon: 'Sparkles',
+                priority: 'critical',
+                target: 'all',
+                sentAt: serverTimestamp(),
+                audienceCount: users.length,
+                isModal: true,
+                scheduledTime: updatedBroadcast.scheduledTime
+            });
+
+            showToast('Modal scheduled successfully!', 'success');
+        } catch (err) {
+            console.error("Failed to schedule launch:", err);
+            showToast('Scheduling failed.', 'error');
         }
         setSaving(false);
     };
@@ -3028,121 +3118,155 @@ const AdminPanel = () => {
 
 
                         {/* Global Modal Broadcast Section */}
-                        <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(16,185,129,0.2)', background: 'rgba(16,185,129,0.02)', borderRadius: '0' }}>
-                            <SectionTitle style={{ color: '#10b981' }}>
-                                <Sparkles size={16} /> Global Modal Pop-up
-                            </SectionTitle>
-                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '1rem', fontWeight: '700' }}>
-                                This will show a high-priority premium pop-up modal to all users on their next visit.
-                            </p>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
+                        <div className="soft-card" style={{ padding: '1.5rem', border: '1px solid rgba(16,185,129,0.25)', background: 'rgba(16,185,129,0.01)', borderRadius: '16px', boxShadow: SOFT_UI.elevation }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
                                 <div>
-                                    <label style={labelStyle}>Modal Title</label>
-                                    <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '0' }}
-                                        value={siteConfig.broadcast?.title || ''}
-                                        onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, title: e.target.value } }))} />
+                                    <SectionTitle style={{ color: '#10b981', marginBottom: '0.25rem' }}>
+                                        <Sparkles size={18} /> Global Modal Pop-up
+                                    </SectionTitle>
+                                    <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '700' }}>
+                                        Configure a high-priority premium pop-up modal displayed to all users.
+                                    </p>
                                 </div>
-                                <div>
-                                    <label style={labelStyle}>Button Text</label>
-                                    <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '0' }}
-                                        value={siteConfig.broadcast?.buttonText || ''}
-                                        onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, buttonText: e.target.value } }))} />
-                                </div>
-                            </div>
-                            <div style={{ marginBottom: '1rem' }}>
-                                <label style={labelStyle}>Modal Message</label>
-                                <textarea className="soft-input" style={{ ...inpStyle, height: '80px', paddingTop: '0.75rem', resize: 'none', borderRadius: '0' }}
-                                    value={siteConfig.broadcast?.message || ''}
-                                    onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, message: e.target.value } }))} />
+                                
+                                {/* Real-time Status Badge */}
+                                {(() => {
+                                    const b = siteConfig.broadcast;
+                                    if (!b || !b.active) return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#64748b', background: '#e2e8f0', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🔴 DISABLED</span>;
+                                    const now = Date.now();
+                                    if (b.expiresAt && now > b.expiresAt) return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#ef4444', background: '#fee2e2', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>⚪ EXPIRED</span>;
+                                    if (b.scheduledTime && now < b.scheduledTime) return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#f59e0b', background: '#fef3c7', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🟡 SCHEDULED</span>;
+                                    return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#10b981', background: '#d1fae5', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🟢 LIVE & ACTIVE</span>;
+                                })()}
                             </div>
 
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.5rem' }}>
-                                <div>
-                                    <label style={labelStyle}>Action Link (Destination)</label>
-                                    <AdminSelect 
-                                        value={siteConfig.broadcast?.buttonLink || ''} 
-                                        onChange={(val) => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, buttonLink: val } }))}
-                                        options={[
-                                            { id: '', label: 'None (No Link)' },
-                                            { id: '/', label: 'Home Page' },
-                                            { id: '/upload', label: 'Upload Notes' },
-                                            { id: '/profile', label: 'User Profile' },
-                                            { id: '/leaderboard', label: 'Leaderboard' },
-                                            { id: '/notifications', label: 'Notifications' },
-                                            { id: '/messages', label: 'Messages' },
-                                            { id: '/credits', label: 'Manage Credits' },
-                                            { id: '/settings', label: 'Settings' },
-                                            { id: '/support', label: 'Support Center' },
-                                            { id: '/privacy', label: 'Privacy Policy' },
-                                            { id: '/guidelines', label: 'Community Guidelines' },
-                                        ]}
-                                        icon={Globe}
-                                        width="100%"
-                                        style={{ borderRadius: '0' }}
-                                    />
+                            {/* Main Content Layout Grid */}
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
+                                
+                                {/* Left Side: Text Inputs */}
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                                        <div>
+                                            <label style={labelStyle}>Modal Title</label>
+                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '8px' }}
+                                                placeholder="e.g., Scheduled Maintenance"
+                                                value={siteConfig.broadcast?.title || ''}
+                                                onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, title: e.target.value } }))} />
+                                        </div>
+                                        <div>
+                                            <label style={labelStyle}>Button Text</label>
+                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '8px' }}
+                                                placeholder="e.g., Got it"
+                                                value={siteConfig.broadcast?.buttonText || ''}
+                                                onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, buttonText: e.target.value } }))} />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label style={labelStyle}>Modal Message</label>
+                                        <textarea className="soft-input" style={{ ...inpStyle, height: '110px', paddingTop: '0.75rem', resize: 'none', borderRadius: '8px' }}
+                                            placeholder="Write the message that will be shown inside the pop-up modal..."
+                                            value={siteConfig.broadcast?.message || ''}
+                                            onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, message: e.target.value } }))} />
+                                    </div>
                                 </div>
-                                <div>
-                                    <label style={labelStyle}>Pre-Schedule Modal Launch</label>
-                                    <input 
-                                        type="datetime-local" 
-                                        className="soft-input" 
-                                        style={{ ...inpStyle, height: '42px', borderRadius: '0', fontSize: '0.75rem' }}
-                                        value={siteConfig.broadcast?.scheduledTime ? new Date(siteConfig.broadcast.scheduledTime).toISOString().slice(0, 16) : ''}
-                                        onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, scheduledTime: e.target.value ? new Date(e.target.value).getTime() : null } }))} 
-                                    />
+
+                                {/* Right Side: Actions, Scheduling & Configuration */}
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                                    <div>
+                                        <label style={labelStyle}>Action Link (Destination)</label>
+                                        <AdminSelect 
+                                            value={siteConfig.broadcast?.buttonLink || ''} 
+                                            onChange={(val) => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, buttonLink: val } }))}
+                                            options={[
+                                                { id: '', label: 'None (No Link)' },
+                                                { id: '/', label: 'Home Page' },
+                                                { id: '/upload', label: 'Upload Notes' },
+                                                { id: '/profile', label: 'User Profile' },
+                                                { id: '/leaderboard', label: 'Leaderboard' },
+                                                { id: '/notifications', label: 'Notifications' },
+                                                { id: '/messages', label: 'Messages' },
+                                                { id: '/credits', label: 'Manage Credits' },
+                                                { id: '/settings', label: 'Settings' },
+                                                { id: '/support', label: 'Support Center' },
+                                                { id: '/privacy', label: 'Privacy Policy' },
+                                                { id: '/guidelines', label: 'Community Guidelines' },
+                                            ]}
+                                            icon={Globe}
+                                            width="100%"
+                                            style={{ borderRadius: '8px' }}
+                                        />
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                                        <div>
+                                            <label style={labelStyle}>Pre-Schedule Launch</label>
+                                            <input 
+                                                type="datetime-local" 
+                                                className="soft-input" 
+                                                style={{ ...inpStyle, height: '42px', borderRadius: '8px', fontSize: '0.75rem' }}
+                                                value={siteConfig.broadcast?.scheduledTime ? new Date(siteConfig.broadcast.scheduledTime - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''}
+                                                onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, scheduledTime: e.target.value ? new Date(e.target.value).getTime() : null } }))} 
+                                            />
+                                        </div>
+                                        <div>
+                                            <label style={labelStyle}>Modal Expiration (End Time)</label>
+                                            <input 
+                                                type="datetime-local" 
+                                                className="soft-input" 
+                                                style={{ ...inpStyle, height: '42px', borderRadius: '8px', fontSize: '0.75rem' }}
+                                                value={siteConfig.broadcast?.expiresAt ? new Date(siteConfig.broadcast.expiresAt - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''}
+                                                onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, expiresAt: e.target.value ? new Date(e.target.value).getTime() : null } }))} 
+                                            />
+                                        </div>
+                                    </div>
+
                                 </div>
                             </div>
 
-                            <div style={{ marginBottom: '1.5rem' }}>
-                                <label style={labelStyle}>Automation Toggle</label>
-                                <button
-                                    onClick={() => setSiteConfig(p => ({ 
-                                        ...p, 
-                                        broadcast: { 
-                                            ...p.broadcast, 
-                                            active: !p.broadcast?.active,
-                                            id: !p.broadcast?.active ? Date.now().toString() : p.broadcast?.id 
-                                        } 
-                                    }))}
-                                    style={{
-                                        width: '100%', height: '42px',
-                                        background: siteConfig.broadcast?.active ? '#10b981' : '#cbd5e1',
-                                        color: '#fff', fontWeight: '950', fontSize: '0.75rem', borderRadius: '0', border: 'none', cursor: 'pointer',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem'
-                                    }}>
-                                    {siteConfig.broadcast?.active ? <CheckCircle size={14} /> : <Clock size={14} />}
-                                    {siteConfig.broadcast?.active ? 'LIVE & AUTOMATED' : 'DISABLED'}
-                                </button>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.25rem' }}>
+                            {/* Actions Button Grid - Balanced, Intuitive & Symmetrical */}
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem', marginTop: '1.5rem' }}>
                                 <button 
                                     onClick={() => setShowModalPreview(true)}
                                     style={{ 
-                                        height: '54px', background: '#1a1a1a', color: '#fff', fontWeight: '950', borderRadius: '0', border: 'none', cursor: 'pointer',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem', fontSize: '0.8rem'
+                                        height: '46px', background: '#1a1a1a', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', transition: 'transform 0.1s'
                                     }}
                                 >
-                                    <Eye size={18} /> PREVIEW MODAL
+                                    <Eye size={16} /> PREVIEW MODAL
                                 </button>
-                                <div style={{ display: 'grid', gridTemplateRows: '1fr 1fr', gap: '0.5rem' }}>
-                                    <button onClick={() => saveSiteConfig(true)} disabled={saving} style={{ height: '24px', background: '#10b981', color: '#fff', fontWeight: '950', borderRadius: '0', border: 'none', cursor: 'pointer', fontSize: '0.65rem' }}>
-                                        PUBLISH NOW
-                                    </button>
-                                    <button 
-                                        onClick={() => {
-                                            if (!siteConfig.broadcast?.scheduledTime) {
-                                                showToast('Set schedule time first', 'error');
-                                                return;
-                                            }
-                                            saveSiteConfig(false);
-                                        }} 
-                                        disabled={saving} 
-                                        style={{ height: '24px', background: siteConfig.broadcast?.scheduledTime ? '#1e293b' : '#cbd5e1', color: '#fff', fontWeight: '950', borderRadius: '0', border: 'none', cursor: 'pointer', fontSize: '0.65rem' }}
-                                    >
-                                        SCHEDULE MODAL
-                                    </button>
-                                </div>
+                                
+                                <button 
+                                    onClick={handlePushLive} 
+                                    disabled={saving} 
+                                    style={{ 
+                                        height: '46px', background: '#10b981', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(16,185,129,0.2)', transition: 'transform 0.1s'
+                                    }}
+                                >
+                                    <Send size={16} /> PUSH LIVE NOW
+                                </button>
+
+                                <button 
+                                    onClick={handleScheduleLaunch} 
+                                    disabled={saving} 
+                                    style={{ 
+                                        height: '46px', background: '#4f46e5', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(79,70,229,0.2)', transition: 'transform 0.1s'
+                                    }}
+                                >
+                                    <Clock size={16} /> SCHEDULE LAUNCH
+                                </button>
+
+                                <button 
+                                    onClick={handleClearGlobalModal}
+                                    disabled={saving}
+                                    style={{ 
+                                        height: '46px', background: '#ef4444', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(239,68,68,0.2)', transition: 'transform 0.1s'
+                                    }}
+                                >
+                                    <Trash2 size={16} /> REMOVE / DISABLE
+                                </button>
                             </div>
                         </div>
 
@@ -3871,10 +3995,12 @@ const AdminPanel = () => {
         />
 
         {/* Live Modal Preview Overlay */}
-        <BroadcastModal 
-            previewData={showModalPreview ? siteConfig.broadcast : null} 
-            onPreviewClose={() => setShowModalPreview(false)} 
-        />
+        {showModalPreview && (
+            <BroadcastModal 
+                previewData={siteConfig.broadcast} 
+                onPreviewClose={() => setShowModalPreview(false)} 
+            />
+        )}
     </div>
     );
 };

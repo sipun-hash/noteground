@@ -33,6 +33,11 @@ const BroadcastModal = ({ previewData = null, onPreviewClose = null }) => {
                 return;
             }
 
+            // Expiration Check: Do not show if expiration time has passed
+            if (broadcast.expiresAt && Date.now() > broadcast.expiresAt) {
+                return;
+            }
+
             const dismissedId = localStorage.getItem('dismissed_broadcast');
             const sessionDismissedId = sessionStorage.getItem('dismissed_broadcast_session');
             
@@ -61,7 +66,8 @@ const BroadcastModal = ({ previewData = null, onPreviewClose = null }) => {
         }
     };
 
-    if (!broadcast || (!previewData && !broadcast.active)) return null;
+    const isExpired = broadcast?.expiresAt && Date.now() > broadcast.expiresAt;
+    if (!broadcast || (!previewData && (!broadcast.active || isExpired))) return null;
 
     return (
         <AnimatePresence mode="wait">
