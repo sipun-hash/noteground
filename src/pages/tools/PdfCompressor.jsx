@@ -40,6 +40,7 @@ const PdfCompressor = () => {
     const [loadingStatus, setLoadingStatus] = useState('');
     const [success, setSuccess] = useState(null);
     const [error, setError] = useState(null);
+    const [currentStep, setCurrentStep] = useState('metadata'); // 'metadata' | 'compressing' | 'finalizing'
 
     const fileInputRef = useRef(null);
     const pdfDocRef = useRef(null);
@@ -63,6 +64,7 @@ const PdfCompressor = () => {
         setProcessing(true);
         setLoading(true);
         setUploadProgress(0);
+        setCurrentStep('metadata');
         setLoadingStatus('Reading PDF metadata...');
 
         if (optimizedUrl) URL.revokeObjectURL(optimizedUrl);
@@ -99,7 +101,7 @@ const PdfCompressor = () => {
                 
                 await page.render({ canvasContext: context, viewport }).promise;
                 thumbs.push(canvas.toDataURL('image/jpeg', 0.8));
-                setUploadProgress(Math.round((i / pagesToRender) * 20));
+                setUploadProgress(Math.round((i / pagesToRender) * 10)); // Scale to max 10% for metadata step
             }
             setThumbnails(thumbs);
 
@@ -122,7 +124,8 @@ const PdfCompressor = () => {
     const triggerCompression = async (pdfDocObj = null, origSize = originalSize) => {
         setProcessing(true);
         setLoading(true);
-        setUploadProgress(15);
+        setUploadProgress(10);
+        setCurrentStep('compressing');
         setLoadingStatus('Analyzing document structure...');
         setError(null);
 
@@ -144,7 +147,13 @@ const PdfCompressor = () => {
                 finalScale = manualScale / 100;
                 finalQuality = manualQuality / 100;
                 
-                const compiledBlob = await compressPdfPages(pdfjsDoc, finalScale, finalQuality);
+                const compiledBlob = await compressPdfPages(pdfjsDoc, finalScale, finalQuality, 1, 10, 95);
+                
+                setCurrentStep('finalizing');
+                setLoadingStatus('Finalizing optimized file...');
+                setUploadProgress(100);
+                await new Promise(resolve => setTimeout(resolve, 650));
+
                 if (optimizedUrl) URL.revokeObjectURL(optimizedUrl);
                 setOptimizedUrl(URL.createObjectURL(compiledBlob));
                 setOptimizedSize(compiledBlob.size);
@@ -156,6 +165,11 @@ const PdfCompressor = () => {
 
                 // If target is larger than original, just return the original file to prevent size inflation
                 if (targetBytes >= origSize) {
+                    setCurrentStep('finalizing');
+                    setLoadingStatus('Finalizing optimized file...');
+                    setUploadProgress(100);
+                    await new Promise(resolve => setTimeout(resolve, 650));
+
                     if (optimizedUrl) URL.revokeObjectURL(optimizedUrl);
                     setOptimizedUrl(URL.createObjectURL(file));
                     setOptimizedSize(origSize);
@@ -167,14 +181,14 @@ const PdfCompressor = () => {
                 }
 
                 // Optimization passes (balancing visual sharpness vs weight)
-                let bestBlob = await compressPdfPages(pdfjsDoc, 1.0, 0.95);
+                let bestBlob = await compressPdfPages(pdfjsDoc, 1.0, 0.95, 1, 10, 50);
                 let bestScale = 1.0;
                 let bestQuality = 0.95;
 
                 if (bestBlob.size > targetBytes) {
                     const testScale = 1.0;
                     const testQuality = 0.85;
-                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality);
+                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality, 2, 50, 70);
                     if (passBlob.size < bestBlob.size) {
                         bestBlob = passBlob; bestScale = testScale; bestQuality = testQuality;
                     }
@@ -183,7 +197,7 @@ const PdfCompressor = () => {
                 if (bestBlob.size > targetBytes) {
                     const testScale = 0.9;
                     const testQuality = 0.75;
-                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality);
+                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality, 3, 70, 85);
                     if (passBlob.size < bestBlob.size) {
                         bestBlob = passBlob; bestScale = testScale; bestQuality = testQuality;
                     }
@@ -192,7 +206,7 @@ const PdfCompressor = () => {
                 if (bestBlob.size > targetBytes) {
                     const testScale = 0.75;
                     const testQuality = 0.65;
-                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality);
+                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality, 4, 85, 93);
                     if (passBlob.size < bestBlob.size) {
                         bestBlob = passBlob; bestScale = testScale; bestQuality = testQuality;
                     }
@@ -201,11 +215,16 @@ const PdfCompressor = () => {
                 if (bestBlob.size > targetBytes) {
                     const testScale = 0.6;
                     const testQuality = 0.50;
-                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality);
+                    const passBlob = await compressPdfPages(pdfjsDoc, testScale, testQuality, 5, 93, 98);
                     if (passBlob.size < bestBlob.size) {
                         bestBlob = passBlob; bestScale = testScale; bestQuality = testQuality;
                     }
                 }
+
+                setCurrentStep('finalizing');
+                setLoadingStatus('Finalizing optimized file...');
+                setUploadProgress(100);
+                await new Promise(resolve => setTimeout(resolve, 650));
 
                 if (bestBlob.size > origSize) {
                     // Fallback: If rasterization drastically inflated the file size (e.g. pure text pdf), revert to original
@@ -231,12 +250,32 @@ const PdfCompressor = () => {
         }
     };
 
+    const getPassStatusMessage = (passNum, page, total) => {
+        if (mode === 'manual') {
+            return `Compressing page ${page} of ${total}...`;
+        }
+        switch (passNum) {
+            case 1:
+                return `Compressing page ${page} of ${total}...`;
+            case 2:
+                return `Refining image quality and details...`;
+            case 3:
+                return `Scaling document layers...`;
+            case 4:
+                return `Optimizing file weight...`;
+            case 5:
+                return `Applying maximum size reduction...`;
+            default:
+                return `Compressing page ${page} of ${total}...`;
+        }
+    };
+
     // Helper to render PDF pages to optimized JPEG blobs and bundle back to a fresh PDF-Lib document
-    const compressPdfPages = async (pdfjsDoc, scale, quality) => {
+    const compressPdfPages = async (pdfjsDoc, scale, quality, passNumber = 1, startProgress = 10, endProgress = 90) => {
         const outPdfDoc = await PDFDocument.create();
         
         for (let i = 1; i <= pdfjsDoc.numPages; i++) {
-            setLoadingStatus(`Compressing page ${i} of ${pdfjsDoc.numPages}...`);
+            setLoadingStatus(getPassStatusMessage(passNumber, i, pdfjsDoc.numPages));
             const page = await pdfjsDoc.getPage(i);
             const originalViewport = page.getViewport({ scale: 1.0 });
             const viewport = page.getViewport({ scale: scale * 1.5 }); // High definition canvas render baseline
@@ -266,9 +305,12 @@ const PdfCompressor = () => {
                 height: originalViewport.height
             });
 
-            setUploadProgress(Math.round((i / pdfjsDoc.numPages) * 100));
+            const pageProgress = i / pdfjsDoc.numPages;
+            const overallProgress = startProgress + Math.round(pageProgress * (endProgress - startProgress));
+            setUploadProgress(overallProgress);
         }
         
+        setLoadingStatus("Compiling compressed document structures...");
         const pdfBytes = await outPdfDoc.save();
         return new Blob([pdfBytes], { type: 'application/pdf' });
     };
@@ -299,6 +341,8 @@ const PdfCompressor = () => {
         setError(null);
         setSuccess(null);
         pdfDocRef.current = null;
+        setCurrentStep('metadata');
+        setUploadProgress(0);
     };
 
     const formatBytes = (bytes) => {
@@ -643,15 +687,25 @@ const PdfCompressor = () => {
                                 </div>
 
                                 <div className="progress-steps-list">
-                                    <div className={`step-item ${uploadProgress > 0 ? 'completed' : 'active'}`}>
-                                        <span className="step-bullet">{uploadProgress > 0 ? '✓' : '●'}</span>
+                                    <div className={`step-item ${
+                                        (currentStep === 'compressing' || currentStep === 'finalizing') ? 'completed' : 'active'
+                                    }`}>
+                                        <span className="step-bullet">
+                                            {(currentStep === 'compressing' || currentStep === 'finalizing') ? '✓' : '●'}
+                                        </span>
                                         <span className="step-text">Reading PDF metadata</span>
                                     </div>
-                                    <div className={`step-item ${uploadProgress >= 100 ? 'completed' : (uploadProgress > 0 ? 'active' : 'pending')}`}>
-                                        <span className="step-bullet">{uploadProgress >= 100 ? '✓' : (uploadProgress > 0 ? '↻' : '●')}</span>
+                                    <div className={`step-item ${
+                                        currentStep === 'finalizing' ? 'completed' : (currentStep === 'compressing' ? 'active' : 'pending')
+                                    }`}>
+                                        <span className="step-bullet">
+                                            {currentStep === 'finalizing' ? '✓' : (currentStep === 'compressing' ? '↻' : '●')}
+                                        </span>
                                         <span className="step-text">Compressing PDF pages</span>
                                     </div>
-                                    <div className={`step-item ${uploadProgress >= 100 ? 'active' : 'pending'}`}>
+                                    <div className={`step-item ${
+                                        currentStep === 'finalizing' ? 'active' : 'pending'
+                                    }`}>
                                         <span className="step-bullet">●</span>
                                         <span className="step-text">Finalizing optimized file</span>
                                     </div>
