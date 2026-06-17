@@ -130,6 +130,9 @@ export function handleRewriter(response, metadata, requestUrl) {
   const escapedDesc = metadata.desc.replace(/"/g, '&quot;');
   const escapedOgImage = metadata.ogImage.replace(/"/g, '&quot;');
 
+  // Clean canonical URL (no query params or hash)
+  const cleanCanonical = new URL(requestUrl).origin + new URL(requestUrl).pathname;
+
   // Use HTMLRewriter to rewrite metadata tags on-the-fly
   const rewriter = new HTMLRewriter()
     .on('title', {
@@ -140,6 +143,11 @@ export function handleRewriter(response, metadata, requestUrl) {
     .on('meta[name="description"]', {
       element(el) {
         el.setAttribute('content', escapedDesc);
+      }
+    })
+    .on('link[rel="canonical"]', {
+      element(el) {
+        el.setAttribute('href', cleanCanonical);
       }
     })
     .on('meta[property="og:title"]', {
@@ -154,7 +162,7 @@ export function handleRewriter(response, metadata, requestUrl) {
     })
     .on('meta[property="og:url"]', {
       element(el) {
-        el.setAttribute('content', requestUrl);
+        el.setAttribute('content', cleanCanonical);
       }
     })
     .on('head', {
