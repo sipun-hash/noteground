@@ -2,11 +2,11 @@ import SEO from '../components/SEO';
 import React, { useEffect, useState, useMemo } from 'react';
 
 import { useAuth } from '../context/AuthContext';
-import { collection, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc, setDoc } from 'firebase/firestore';
+import { collection, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc, setDoc, increment } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { uploadToCloudinary } from '../services/cloudinary';
 import { db } from '../services/firebase';
-import { User, Trash2, Download, Clock, BookOpenCheck, Edit3, Camera, Award, ShieldCheck, MapPin, GraduationCap, Bookmark, Bell, Sparkles, Zap, AlertTriangle, Star, Flag, CheckCircle, Eye, Loader2, ChevronRight, Search, ChevronLeft, UploadCloud, FileText, X, Archive, MoreVertical, BarChart3, ArrowRight, LogOut, Quote, Shield } from 'lucide-react';
+import { User, Trash2, Download, Clock, BookOpenCheck, Edit3, Camera, Award, ShieldCheck, MapPin, GraduationCap, Bookmark, Bell, Sparkles, Zap, AlertTriangle, Star, Flag, CheckCircle, Eye, Loader2, ChevronRight, Search, ChevronLeft, UploadCloud, FileText, X, Archive, MoreVertical, BarChart3, ArrowRight, LogOut, Quote, Shield, Target } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { UniqueLoader, ConfirmModal, AlertModal } from '../components/Feedback';
@@ -35,7 +35,13 @@ const Profile = () => {
     const [showManageAccount, setShowManageAccount] = useState(false);
     const [searchParams, setSearchParams] = useSearchParams();
     const location = useLocation();
-    const [activeTab, setActiveTab] = useState(location.hash ? location.hash.substring(1) : 'my_notes');
+    const [activeTab, setActiveTab] = useState(() => {
+        const initialTab = location.hash ? location.hash.substring(1) : 'my_notes';
+        if (initialTab === 'bounties' && typeof window !== 'undefined' && window.innerWidth <= 768) {
+            return 'my_notes';
+        }
+        return initialTab;
+    });
     const [activeMenuId, setActiveMenuId] = useState(null);
 
     // Close menu when clicking outside
@@ -48,11 +54,15 @@ const Profile = () => {
     useEffect(() => {
         if (location.hash) {
             const tabId = location.hash.substring(1);
-            if (['my_notes', 'saved', 'history', 'recent', 'recommended', 'reports'].includes(tabId)) {
-                setActiveTab(tabId);
+            if (['my_notes', 'saved', 'history', 'bounties', 'recent', 'recommended', 'reports'].includes(tabId)) {
+                if (tabId === 'bounties' && window.innerWidth <= 768) {
+                    navigate('/bounties');
+                } else {
+                    setActiveTab(tabId);
+                }
             }
         }
-    }, [location.hash]);
+    }, [location.hash, navigate]);
 
     const [editNoteForm, setEditNoteForm, clearNoteDraft] = usePersistentState('draft_edit_note', { title: '', subject: '', description: '' });
     const [savingNote, setSavingNote] = useState(false);
@@ -61,6 +71,8 @@ const Profile = () => {
     const [reportToWithdraw, setReportToWithdraw] = useState(null);
     const [reportToResolve, setReportToResolve] = useState(null);
     const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'success' });
+    const [userBounties, setUserBounties] = useState([]);
+    const [bountyToCancel, setBountyToCancel] = useState(null);
 
     // Profile Customization
     const [isEditing, setIsEditing] = useState(false);
@@ -132,13 +144,24 @@ const Profile = () => {
                 const snapNotes = await getDocs(qNotes);
                 setAllNotes(snapNotes.docs.map(d => ({ id: d.id, ...d.data() })));
 
-                const [snapSubmitted, snapAgainstMe] = await Promise.all([
+                const [snapSubmitted, snapAgainstMe, snapBountiesRequested, snapBountiesFulfilled] = await Promise.all([
                     getDocs(query(collection(db, 'reports'), where('reporterId', '==', currentUser.uid))),
-                    getDocs(query(collection(db, 'reports'), where('uploaderId', '==', currentUser.uid)))
+                    getDocs(query(collection(db, 'reports'), where('uploaderId', '==', currentUser.uid))),
+                    getDocs(query(collection(db, 'requests'), where('requestedBy', '==', currentUser.uid))),
+                    getDocs(query(collection(db, 'requests'), where('fulfilledBy', '==', currentUser.uid)))
                 ]);
 
                 setUserReports(snapSubmitted.docs.map(d => ({ id: d.id, ...d.data() })));
                 setReportsAgainstMe(snapAgainstMe.docs.map(d => ({ id: d.id, ...d.data() })));
+
+                const requestedList = snapBountiesRequested.docs.map(d => ({ id: d.id, ...d.data(), role: 'requester' }));
+                const fulfilledList = snapBountiesFulfilled.docs.map(d => ({ id: d.id, ...d.data(), role: 'fulfiller' }));
+                const combinedBounties = [...requestedList, ...fulfilledList].sort((a, b) => {
+                    const dateA = a.createdAt?.toDate ? a.createdAt.toDate() : new Date(a.createdAt || 0);
+                    const dateB = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt || 0);
+                    return dateB - dateA;
+                });
+                setUserBounties(combinedBounties);
             } catch (err) {
                 console.error("Error loading profile data:", err);
             } finally {
@@ -318,6 +341,7 @@ const Profile = () => {
             case 'my_notes': return userNotes;
             case 'saved': return savedNotes;
             case 'history': return downloadedNotes;
+            case 'bounties': return userBounties;
             case 'recent': return recentNotes;
             case 'recommended': return recommendedNotes;
             case 'reports': return { submitted: userReports, received: reportsAgainstMe };
@@ -475,6 +499,41 @@ const Profile = () => {
             setAlertConfig({ isOpen: true, title: 'Resolution Failed', message: 'Failed to delete note. Please try again later.', type: 'error' });
         }
         finally { closeModals(); }
+    };
+
+    const handleCancelBounty = async (bounty) => {
+        if (!bounty || !currentUser) return;
+        if (bounty.requestedBy !== currentUser.uid) return;
+        
+        setLoading(true);
+        try {
+            // Refund the credits
+            const userRef = doc(db, 'users', currentUser.uid);
+            await updateDoc(userRef, {
+                credits: increment(bounty.bountyAmount)
+            });
+
+            // Delete the request document
+            await deleteDoc(doc(db, 'requests', bounty.id));
+            
+            setUserBounties(p => p.filter(b => b.id !== bounty.id));
+            setAlertConfig({
+                isOpen: true,
+                title: 'Bounty Cancelled',
+                message: `Successfully cancelled the bounty request and refunded +${bounty.bountyAmount} credits to your account.`,
+                type: 'success'
+            });
+        } catch (err) {
+            console.error("Error canceling bounty:", err);
+            setAlertConfig({
+                isOpen: true,
+                title: 'Cancellation Failed',
+                message: 'Failed to cancel the bounty. Please try again later.',
+                type: 'error'
+            });
+        } finally {
+            setLoading(false);
+        }
     };
 
     const totalDownloads = userNotes.reduce((a, n) => a + (n.downloadCount || 0), 0);
@@ -735,13 +794,20 @@ const Profile = () => {
                                 { id: 'my_notes', label: 'My Notes', icon: BookOpenCheck },
                                 { id: 'saved', label: 'Saved', icon: Bookmark },
                                 { id: 'history', label: 'Downloads', icon: Download },
+                                { id: 'bounties', label: 'Bounties', icon: Target },
                                 { id: 'recent', label: 'Recent', icon: Clock },
                                 { id: 'recommended', label: 'Recommended', icon: Award },
                                 { id: 'reports', label: 'Reports', icon: Flag }
                             ].map(t => (
                                 <button 
                                     key={t.id} 
-                                    onClick={() => setActiveTab(t.id)} 
+                                    onClick={() => {
+                                        if (t.id === 'bounties' && window.innerWidth <= 768) {
+                                            navigate('/bounties');
+                                        } else {
+                                            setActiveTab(t.id);
+                                        }
+                                    }} 
                                     className={`profile-tab-btn ${activeTab === t.id ? 'active' : 'inactive'}`}
                                 >
                                     <t.icon size={14} /> {t.label}
@@ -752,8 +818,94 @@ const Profile = () => {
 
 
                     <div className="notes-grid">
-                        {/* Special View for Reports */}
-                        {activeTab === 'reports' ? (
+                        {activeTab === 'bounties' ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', gridColumn: '1/-1' }}>
+                                <div>
+                                    <h3 style={{ fontSize: '0.9rem', fontWeight: '900', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
+                                        <Target size={18} /> My Note Bounties
+                                    </h3>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1.25rem' }}>
+                                        {userBounties.length > 0 ? userBounties.map(bounty => (
+                                            <div key={bounty.id} className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', position: 'relative', overflow: 'hidden' }}>
+                                                {/* Card Top */}
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                                                    <span style={{
+                                                        background: bounty.role === 'requester' ? 'rgba(99, 102, 241, 0.08)' : 'rgba(16, 185, 129, 0.08)',
+                                                        color: bounty.role === 'requester' ? 'var(--primary)' : '#10b981',
+                                                        fontSize: '0.62rem', fontWeight: '900', padding: '2px 8px', borderRadius: '50px',
+                                                        textTransform: 'uppercase', letterSpacing: '0.5px'
+                                                    }}>
+                                                        {bounty.role === 'requester' ? 'Requested' : 'Fulfilled By Me'}
+                                                    </span>
+                                                    <span style={{
+                                                        display: 'flex', alignItems: 'center', gap: '3px',
+                                                        background: 'rgba(245, 158, 11, 0.1)', color: '#d97706', fontSize: '0.68rem', fontWeight: '900',
+                                                        padding: '2px 8px', borderRadius: '50px'
+                                                    }}>
+                                                        💰 {bounty.bountyAmount} Credits
+                                                    </span>
+                                                </div>
+
+                                                {/* Card Title & Desc */}
+                                                <div style={{ flex: 1 }}>
+                                                    <h4 style={{ fontSize: '0.85rem', fontWeight: '900', color: 'var(--text-main)', margin: '0 0 4px 0', lineHeight: 1.3 }}>
+                                                        {bounty.title}
+                                                    </h4>
+                                                    <span style={{ fontSize: '0.55rem', background: 'var(--bg-main)', padding: '2px 8px', borderRadius: '50px', textTransform: 'uppercase', fontWeight: '900', color: 'var(--text-muted)', border: '1px solid rgba(0,0,0,0.04)' }}>
+                                                        {bounty.subject}
+                                                    </span>
+                                                    <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '8px 0 0 0', lineHeight: 1.4, fontWeight: '700' }}>
+                                                        {bounty.description}
+                                                    </p>
+                                                </div>
+
+                                                {/* Card Footer */}
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid rgba(0,0,0,0.04)', paddingTop: '0.75rem', marginTop: '0.5rem' }}>
+                                                    <span style={{ fontSize: '0.62rem', color: 'var(--text-muted)', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                                        <Clock size={11} /> {bounty.createdAt?.toDate ? bounty.createdAt.toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Just now'}
+                                                    </span>
+                                                    <div>
+                                                        {bounty.fulfilled ? (
+                                                            <button 
+                                                                onClick={() => navigate(bounty.noteSlug ? `/notes/${bounty.noteSlug}` : `/note/${bounty.noteId}`)}
+                                                                className="btn-pill btn-dark" 
+                                                                style={{ padding: '0.35rem 0.85rem', fontSize: '0.65rem', fontWeight: '900' }}
+                                                            >
+                                                                View Note
+                                                            </button>
+                                                        ) : (
+                                                            bounty.role === 'requester' ? (
+                                                                <button 
+                                                                    onClick={() => setBountyToCancel(bounty)}
+                                                                    style={{ 
+                                                                        padding: '0.35rem 0.85rem', borderRadius: '50px', 
+                                                                        background: '#fee2e2', color: '#ef4444', 
+                                                                        fontSize: '0.65rem', fontWeight: '900', border: 'none', cursor: 'pointer' 
+                                                                    }}
+                                                                >
+                                                                    Cancel Bounty
+                                                                </button>
+                                                            ) : (
+                                                                <span style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--text-muted)' }}>Open</span>
+                                                            )
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )) : (
+                                            <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '3rem 1rem', background: 'white', borderRadius: '24px', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+                                                <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontWeight: '700', margin: 0 }}>
+                                                    No bounties found. Need a note? Stake some credits and request it!
+                                                </p>
+                                                <button onClick={() => navigate('/bounties')} className="btn-pill btn-dark" style={{ alignSelf: 'center', padding: '0.6rem 1.2rem', fontSize: '0.75rem' }}>
+                                                    Visit Bounties Board
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        ) : activeTab === 'reports' ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', gridColumn: '1/-1' }}>
                                 {/* Reports Submitted by me */}
                                 <div>
@@ -1906,6 +2058,19 @@ const Profile = () => {
                 message={alertConfig.message}
                 type={alertConfig.type}
                 onConfirm={() => setAlertConfig({ ...alertConfig, isOpen: false })}
+            />
+            <ConfirmModal
+                isOpen={!!bountyToCancel}
+                title="Cancel Bounty Request?"
+                message={`Are you sure you want to cancel the bounty "${bountyToCancel?.title}"? You will be refunded ${bountyToCancel?.bountyAmount} credits immediately.`}
+                onConfirm={() => {
+                    handleCancelBounty(bountyToCancel);
+                    setBountyToCancel(null);
+                }}
+                onCancel={() => setBountyToCancel(null)}
+                confirmText="Cancel Bounty"
+                cancelText="Keep Bounty"
+                type="warning"
             />
             <DeleteAccountModal
                 isOpen={showDeleteModal}
