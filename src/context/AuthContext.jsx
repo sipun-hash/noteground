@@ -12,7 +12,7 @@ import {
     GoogleAuthProvider
 } from 'firebase/auth';
 import { auth, googleProvider, db } from '../services/firebase';
-import { doc, getDoc, setDoc, serverTimestamp, onSnapshot, collection, query, where, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp, onSnapshot, collection, query, where, deleteDoc, getDocs } from 'firebase/firestore';
 
 const AuthContext = createContext();
 
@@ -121,27 +121,51 @@ export const AuthProvider = ({ children }) => {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             setCurrentUser(user);
             if (user) {
-                unsubDoc = onSnapshot(doc(db, 'users', user.uid), (snap) => {
+                unsubDoc = onSnapshot(doc(db, 'users', user.uid), async (snap) => {
                     if (snap.exists()) {
                         const data = snap.data();
                         let realCredits = data.credits;
+                        let needsSync = false;
+                        const updates = {};
 
-                        // Auto-Heal script: if their DB dropped to negative because of the legacy increment(-1) undefined bug
+                        // Clamp negative credits to 0 instead of using broken recalculation formulas
                         if (realCredits !== undefined && realCredits < 0) {
-                            realCredits = 5 - (data.downloadHistory?.length || 0) + ((data.uploadCount || 0) * 5);
-                            if (realCredits < 0) realCredits = 0;
-                            // Silently heal their literal database row
-                            setDoc(doc(db, 'users', user.uid), { credits: realCredits }, { merge: true }).catch(() => { });
+                            realCredits = 0;
+                            updates.credits = 0;
+                            needsSync = true;
                         } else {
                             realCredits = Math.max(0, realCredits ?? 5);
                         }
 
-                        // Auto-Heal: Sync photoURL from Auth to DB if missing
-                        if (user.photoURL && !data.photoURL) {
-                            setDoc(doc(db, 'users', user.uid), { photoURL: user.photoURL }, { merge: true }).catch(() => { });
+                        // Auto-Heal: Sync uploadCount from DB notes if missing (for legacy users)
+                        if (data.uploadCount === undefined) {
+                            try {
+                                const qNotes = query(collection(db, 'notes'), where('uploadedBy', '==', user.uid));
+                                const snapNotes = await getDocs(qNotes);
+                                updates.uploadCount = snapNotes.size;
+                                needsSync = true;
+                            } catch (e) {
+                                console.warn("Failed to auto-sync uploadCount:", e);
+                            }
                         }
 
-                        setUserProfile({ ...data, credits: realCredits });
+                        // Auto-Heal: Sync downloadHistory if missing
+                        if (data.downloadHistory === undefined) {
+                            updates.downloadHistory = [];
+                            needsSync = true;
+                        }
+
+                        // Auto-Heal: Sync photoURL from Auth to DB if missing
+                        if (user.photoURL && !data.photoURL) {
+                            updates.photoURL = user.photoURL;
+                            needsSync = true;
+                        }
+
+                        if (needsSync) {
+                            setDoc(doc(db, 'users', user.uid), updates, { merge: true }).catch(() => { });
+                        }
+
+                        setUserProfile({ ...data, ...updates, credits: realCredits });
                     } else {
                         setUserProfile({ credits: 5 });
                         setDoc(doc(db, 'users', user.uid), {

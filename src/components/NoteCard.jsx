@@ -40,7 +40,7 @@ const NoteCard = ({ note, compact = false }) => {
             await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) });
             await setDoc(doc(db, 'users', currentUser.uid), {
                 downloadHistory: arrayUnion(note.id),
-                credits: credits - cost
+                credits: increment(-cost)
             }, { merge: true });
         } catch { }
         downloadFile(note.fileURL, note.title);
