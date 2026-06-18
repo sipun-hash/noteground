@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, ShieldCheck, Zap, LogOut, Trash2, User, Mail, Shield, AlertTriangle } from 'lucide-react';
+import { ChevronLeft, ShieldCheck, Zap, LogOut, Trash2, User, Mail, Shield, AlertTriangle, FileText } from 'lucide-react';
 import { ConfirmModal, AlertModal } from '../components/Feedback';
 import DeleteAccountModal from '../components/DeleteAccountModal';
 
@@ -167,6 +167,24 @@ const Settings = () => {
                     label="Log Out" 
                     sublabel="End your current active session"
                     color="#dc2626"
+                />
+            </Section>
+
+            {/* Guidelines & Policies */}
+            <Section title="Guidelines & Policies" icon={ShieldCheck} color="#059669">
+                <ActionButton 
+                    onClick={() => navigate('/guidelines')}
+                    icon={Shield} 
+                    label="Community Guidelines" 
+                    sublabel="Read our platform code of conduct"
+                    color="#059669"
+                />
+                <ActionButton 
+                    onClick={() => navigate('/privacy')}
+                    icon={FileText} 
+                    label="Privacy Policy" 
+                    sublabel="Understand how we protect your data"
+                    color="#3b82f6"
                 />
             </Section>
 
