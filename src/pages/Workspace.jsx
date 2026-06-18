@@ -41,7 +41,7 @@ const Workspace = () => {
             bg: 'rgba(16, 185, 129, 1)',
             category: 'Utility',
             status: 'Free',
-            url: 'https://makemyphotoo.netlify.app/',
+            url: 'https://passport-photo-maker.noteground.in/',
             features: ['Auto alignment', 'Instant sizing']
         },
         {

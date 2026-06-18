@@ -38,7 +38,7 @@ const WorkspacePromo = () => {
             color: '#10b981',
             bg: 'rgba(16, 185, 129, 0.1)',
             tag: 'Utility',
-            url: 'https://makemyphotoo.netlify.app/'
+            url: 'https://passport-photo-maker.noteground.in/'
         },
         {
             id: 'pdf-merge',
