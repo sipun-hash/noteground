@@ -22,6 +22,7 @@ const SEO = ({ title, description, image }) => {
             
             {/* Open Graph / Facebook */}
             <meta property="og:type" content="website" />
+            <meta property="og:url" content={canonicalUrl} />
             <meta property="og:title" content={fullTitle} />
             <meta property="og:description" content={desc} />
             <meta property="og:site_name" content={SITE_NAME} />

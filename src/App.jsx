@@ -24,6 +24,7 @@ import Support from './pages/Support';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import Guidelines from './pages/Guidelines';
 import Suspended from './pages/Suspended';
+import NotFound from './pages/NotFound';
 import Activity from './pages/Activity';
 import Settings from './pages/Settings';
 import Workspace from './pages/Workspace';
@@ -226,18 +227,13 @@ function LogicWrapper({ children }) {
   const isActualAdmin = currentUser?.email === ADMIN_EMAIL;
 
   React.useEffect(() => {
-    if (config?.metaDescription) {
-      const meta = document.querySelector('meta[name="description"]');
-      if (meta) meta.setAttribute('content', config.metaDescription);
-      else {
-        const newMeta = document.createElement('meta');
-        newMeta.name = 'description';
-        newMeta.content = config.metaDescription;
-        document.head.appendChild(newMeta);
-      }
-    }
-    if (config?.siteName) {
-      document.title = config.siteName;
+    // Apply CSS variables only — title and meta description are managed
+    // per-page by react-helmet-async via the <SEO> component.
+    if (config?.primaryColor) document.documentElement.style.setProperty('--primary', config.primaryColor);
+    if (config?.accentColor) document.documentElement.style.setProperty('--primary-accent', config.accentColor);
+    if (config?.bgColor) {
+      document.documentElement.style.setProperty('--bg-main', config.bgColor);
+      document.documentElement.style.setProperty('--surface', config.bgColor);
     }
   }, [config]);
 
@@ -246,6 +242,15 @@ function LogicWrapper({ children }) {
     return (
       <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-main)' }}>
         <UniqueLoader label="Securing session..." />
+      </div>
+    );
+  }
+
+  // Global Config Loader: Prevents race conditions with guest access guards
+  if (!config?.configLoaded) {
+    return (
+      <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-main)' }}>
+        <UniqueLoader label="Syncing config..." />
       </div>
     );
   }
@@ -408,7 +413,7 @@ function App() {
               <Route path="/workspace/pdf-unlock" element={<ToolErrorBoundary><PdfUnlock /></ToolErrorBoundary>} />
               <Route path="/workspace/pdf-protect" element={<ToolErrorBoundary><PdfProtect /></ToolErrorBoundary>} />
               <Route path="/workspace/pdf-watermark" element={<ToolErrorBoundary><PdfWatermark /></ToolErrorBoundary>} />
-              <Route path="*" element={<Navigate to="/" />} />
+               <Route path="*" element={<NotFound />} />
             </Routes>
 
             {/* Spacer for mobile bottom nav */}

@@ -4,7 +4,7 @@ import { collection, query, orderBy, limit, onSnapshot, updateDoc, doc, incremen
 import { db } from '../services/firebase';
 import { Download, Clock, Search, CheckCircle2, Flame, Star, Sparkles, SlidersHorizontal, X, Briefcase, FileText, Scan, ArrowRight, Scissors, FileImage, ChevronLeft, ChevronRight, FileUser, Camera, Combine, ArrowUpDown, Image as ImageIcon, LayoutGrid, Unlock, Lock, Type, Award, Coins } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useConfig } from '../context/ConfigContext';
 import { useAuth } from '../context/AuthContext';
 import { UniqueLoader, ConfirmModal } from '../components/Feedback';
@@ -285,23 +285,11 @@ const WorkspacePromo = () => {
                     ref={scrollRef}
                     className="workspace-promo-grid"
                 >
-                    {promoTools.map((tool, idx) => (
-                        <motion.div
-                            key={idx}
-                                whileHover={{ y: -2, scale: 1.02 }}
-                                transition={{ duration: 0.2, ease: 'easeOut' }}
-                            onClick={() => {
-                                    if (tool.url) {
-                                        window.open(tool.url, '_blank', 'noopener,noreferrer');
-                                    } else {
-                                        navigate(`/workspace/${tool.id}`);
-                                    }
-                            }}
-                            className="workspace-promo-card"
-                                style={{
-                                    borderTop: `3px solid ${tool.color}`
-                                }}
-                            >
+                    {promoTools.map((tool, idx) => {
+                        const isExternal = !!tool.url;
+
+                        const cardInner = (
+                            <>
                                 {/* Tag badge */}
                                 <span style={{
                                     position: 'absolute',
@@ -333,7 +321,7 @@ const WorkspacePromo = () => {
                                     marginTop: '0.25rem'
                                 }}>
                                     <tool.icon size={16} />
-                            </div>
+                                </div>
 
                                 <h4 style={{
                                     fontSize: '0.78rem',
@@ -345,8 +333,45 @@ const WorkspacePromo = () => {
                                 }}>
                                     {tool.title}
                                 </h4>
-                        </motion.div>
-                    ))}
+                            </>
+                        );
+
+                        const sharedProps = {
+                            whileHover: { y: -2, scale: 1.02 },
+                            transition: { duration: 0.2, ease: 'easeOut' },
+                            className: 'workspace-promo-card',
+                            style: { borderTop: `3px solid ${tool.color}` }
+                        };
+
+                        // External tools: real <a> with target=_blank
+                        if (isExternal) {
+                            return (
+                                <motion.a
+                                    key={idx}
+                                    href={tool.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    {...sharedProps}
+                                    style={{ ...sharedProps.style, textDecoration: 'none', color: 'inherit' }}
+                                >
+                                    {cardInner}
+                                </motion.a>
+                            );
+                        }
+
+                        // Internal tools: <a href> for crawlability + SPA navigate() to avoid full reload
+                        return (
+                            <motion.a
+                                key={idx}
+                                href={`/workspace/${tool.id}`}
+                                onClick={(e) => { e.preventDefault(); navigate(`/workspace/${tool.id}`); }}
+                                {...sharedProps}
+                                style={{ ...sharedProps.style, textDecoration: 'none', color: 'inherit' }}
+                            >
+                                {cardInner}
+                            </motion.a>
+                        );
+                    })}
                 </div>
                 </div>
             </div>

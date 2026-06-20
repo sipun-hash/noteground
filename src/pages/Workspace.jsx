@@ -7,7 +7,7 @@ import {
     Briefcase, Image as ImageIcon, FileText, GraduationCap,
     Clock, Plus, CheckCircle2, CopyPlus, Scissors, ArrowUpDown, FileImage, Combine, Unlock, Lock, Type
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 
 const Workspace = () => {
     
@@ -255,78 +255,107 @@ const Workspace = () => {
                 animate="visible"
                 className="workspace-tools-grid"
             >
-                {filteredTools.map((tool) => (
-                    <motion.div
-                        key={tool.id}
-                        variants={itemVariants}
-                        whileHover={{ y: -4, transition: { duration: 0.2 } }}
-                        className="soft-card"
-                        style={{
-                            '--brand-color': tool.bg
-                        }}
-                        onClick={() => {
-                            if (tool.status === 'Coming Soon') return;
-                            if (tool.url) {
-                                window.open(tool.url, '_blank', 'noopener,noreferrer');
-                            } else {
-                                navigate(`/workspace/${tool.id}`);
-                            }
-                        }}
-                    >
-                        {/* Status Badge */}
-                        <div style={{
-                            position: 'absolute',
-                            top: '0.85rem',
-                            right: '0.85rem',
-                            fontSize: '0.6rem',
-                            fontWeight: '800',
-                            padding: '2px 8px',
-                            borderRadius: '50px',
-                            background: tool.status === 'Coming Soon' ? '#f3f4f6' : tool.status === 'New' ? '#ecfdf5' : 'rgba(0,0,0,0.03)',
-                            color: tool.status === 'Coming Soon' ? '#9ca3af' : tool.status === 'New' ? '#10b981' : 'var(--text-muted)',
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.5px'
-                        }}>
-                            {tool.status}
-                        </div>
+                {filteredTools.map((tool) => {
+                    const isComingSoon = tool.status === 'Coming Soon';
+                    const isExternal = !!tool.url;
 
-                        {/* Icon Box */}
-                        <div className="soft-card-icon-box" style={{ background: tool.bg, color: tool.color }}>
-                            <tool.icon size={18} />
-                        </div>
-
-                        <div>
-                            <h3 className="soft-card-title">
-                                {tool.title}
-                            </h3>
-                            <p className="soft-card-desc">
-                                {tool.description}
-                            </p>
-
-                            {/* Micro-Features */}
-                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '0.45rem' }}>
-                                {tool.features && tool.features.map((feat, fIdx) => (
-                                    <span key={fIdx} className="soft-card-feature-pill">
-                                        {feat}
-                                    </span>
-                                ))}
+                    // Shared card inner content
+                    const cardInner = (
+                        <>
+                            {/* Status Badge */}
+                            <div style={{
+                                position: 'absolute',
+                                top: '0.85rem',
+                                right: '0.85rem',
+                                fontSize: '0.6rem',
+                                fontWeight: '800',
+                                padding: '2px 8px',
+                                borderRadius: '50px',
+                                background: tool.status === 'Coming Soon' ? '#f3f4f6' : tool.status === 'New' ? '#ecfdf5' : 'rgba(0,0,0,0.03)',
+                                color: tool.status === 'Coming Soon' ? '#9ca3af' : tool.status === 'New' ? '#10b981' : 'var(--text-muted)',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.5px'
+                            }}>
+                                {tool.status}
                             </div>
-                        </div>
 
-                        <div className="soft-card-footer">
-                            <span className="soft-card-category">
-                                <span className="soft-card-category-dot" style={{ background: tool.bg }} />
-                                {tool.category}
-                            </span>
-                            <div className="soft-card-action" style={{ color: tool.status === 'Coming Soon' ? '#cbd5e1' : 'var(--text-muted)' }}>
-                                <span style={{ fontSize: '0.7rem', fontWeight: '800' }}>
-                                    {tool.status === 'Coming Soon' ? 'Soon' : 'Open'}
+                            {/* Icon Box */}
+                            <div className="soft-card-icon-box" style={{ background: tool.bg, color: tool.color }}>
+                                <tool.icon size={18} />
+                            </div>
+
+                            <div>
+                                <h3 className="soft-card-title">{tool.title}</h3>
+                                <p className="soft-card-desc">{tool.description}</p>
+
+                                {/* Micro-Features */}
+                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                                    {tool.features && tool.features.map((feat, fIdx) => (
+                                        <span key={fIdx} className="soft-card-feature-pill">{feat}</span>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="soft-card-footer">
+                                <span className="soft-card-category">
+                                    <span className="soft-card-category-dot" style={{ background: tool.bg }} />
+                                    {tool.category}
                                 </span>
-                                <ArrowRight size={12} className="soft-card-arrow" />
+                                <div className="soft-card-action" style={{ color: isComingSoon ? '#cbd5e1' : 'var(--text-muted)' }}>
+                                    <span style={{ fontSize: '0.7rem', fontWeight: '800' }}>
+                                        {isComingSoon ? 'Soon' : 'Open'}
+                                    </span>
+                                    <ArrowRight size={12} className="soft-card-arrow" />
+                                </div>
                             </div>
-                        </div>
-                    </motion.div>
-                ))}
+                        </>
+                    );
+
+                    const sharedMotionProps = {
+                        variants: itemVariants,
+                        whileHover: !isComingSoon ? { y: -4, transition: { duration: 0.2 } } : {},
+                        className: 'soft-card',
+                        style: { '--brand-color': tool.bg }
+                    };
+
+                    // Coming Soon: not clickable, no href
+                    if (isComingSoon) {
+                        return (
+                            <motion.div key={tool.id} {...sharedMotionProps} style={{ ...sharedMotionProps.style, cursor: 'not-allowed', opacity: 0.7 }}>
+                                {cardInner}
+                            </motion.div>
+                        );
+                    }
+
+                    // External tools (Resume Builder, Passphoto Gen): real <a> with target=_blank
+                    if (isExternal) {
+                        return (
+                            <motion.a
+                                key={tool.id}
+                                href={tool.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                {...sharedMotionProps}
+                                style={{ ...sharedMotionProps.style, textDecoration: 'none', color: 'inherit' }}
+                            >
+                                {cardInner}
+                            </motion.a>
+                        );
+                    }
+
+                    // Internal tools: <a href> for crawlability + SPA navigate() to avoid full reload
+                    return (
+                        <motion.a
+                            key={tool.id}
+                            href={`/workspace/${tool.id}`}
+                            onClick={(e) => { e.preventDefault(); navigate(`/workspace/${tool.id}`); }}
+                            {...sharedMotionProps}
+                            style={{ ...sharedMotionProps.style, textDecoration: 'none', color: 'inherit' }}
+                        >
+                            {cardInner}
+                        </motion.a>
+                    );
+                })}
             </motion.div>
 
             {/* ── Empty State ── */}
@@ -467,7 +496,7 @@ const Workspace = () => {
                     .soft-card {
                         padding: 0.85rem !important;
                         border-radius: 0 !important;
-                        gap: 0.6rem !important;
+                          gap: 0.6rem !important;
                     }
                     .soft-card-icon-box {
                         width: 32px !important;

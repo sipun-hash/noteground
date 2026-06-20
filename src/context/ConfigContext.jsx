@@ -31,6 +31,7 @@ export const ConfigProvider = ({ children }) => {
         supportEmail: 'support@noteground.in',
         githubRepo: 'https://github.com/mrsipun',
         platformVersion: '2.5.0-PRO',
+        configLoaded: false,
         broadcast: {
             id: '',
             title: '',
@@ -43,13 +44,28 @@ export const ConfigProvider = ({ children }) => {
     });
 
     useEffect(() => {
+        // Safety timeout: if Firebase hasn't responded in 2s, unblock the UI
+        // using the safe built-in defaults (allowGuest: true, maintenanceMode: false).
+        // This prevents Googlebot and slow connections from being stuck on a spinner.
+        const fallbackTimer = setTimeout(() => {
+            setConfig(p => {
+                if (!p.configLoaded) {
+                    console.warn('[Config] Firebase timeout — rendering with defaults.');
+                    return { ...p, configLoaded: true };
+                }
+                return p;
+            });
+        }, 2000);
+
         const unsub = onSnapshot(doc(db, 'config', 'site'), (snap) => {
+            clearTimeout(fallbackTimer);
             if (snap.exists()) {
                 const data = snap.data();
                 setConfig(p => ({
                     ...p,
                     ...data,
-                    broadcast: data.broadcast || p.broadcast
+                    broadcast: data.broadcast || p.broadcast,
+                    configLoaded: true
                 }));
 
                 // Apply CSS variables globally when config changes
@@ -59,11 +75,25 @@ export const ConfigProvider = ({ children }) => {
                     document.documentElement.style.setProperty('--bg-main', data.bgColor);
                     document.documentElement.style.setProperty('--surface', data.bgColor);
                 }
+            } else {
+                setConfig(p => ({
+                    ...p,
+                    configLoaded: true
+                }));
             }
         }, (error) => {
+            clearTimeout(fallbackTimer);
             console.warn("Config fetch failed (likely permissions):", error);
+            setConfig(p => ({
+                ...p,
+                configLoaded: true
+            }));
         });
-        return unsub;
+
+        return () => {
+            clearTimeout(fallbackTimer);
+            unsub();
+        };
     }, []);
 
     return (

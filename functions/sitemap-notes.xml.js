@@ -1,4 +1,4 @@
-/**
+ /**
  * functions/sitemap-notes.xml.js
  * Cloudflare Pages Function
  *
@@ -17,21 +17,28 @@ async function fetchPublishedNotes() {
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}` +
     `/databases/(default)/documents/notes` +
-    `?pageSize=1000&fields=documents.name,documents.fields.updatedAt,documents.fields.createdAt,documents.fields.slug`;
+    `?pageSize=1000&fields=documents.name,documents.fields.updatedAt,documents.fields.createdAt,documents.fields.slug,documents.fields.archived`;
 
   const res = await fetch(endpoint);
   if (!res.ok) throw new Error(`Firestore REST error: ${res.status}`);
   const data = await res.json();
 
-  return (data.documents || []).map((d) => {
-    const id   = d.name.split('/').pop();
-    const slug = d.fields?.slug?.stringValue || id;
-    const raw  =
-      d.fields?.updatedAt?.timestampValue ||
-      d.fields?.createdAt?.timestampValue ||
-      new Date().toISOString();
-    return { slug, lastmod: raw.split('T')[0] };
-  });
+  return (data.documents || [])
+    .filter((d) => {
+      // Exclude archived notes — they show "Not found" to users and cause soft 404s
+      const isArchived = d.fields?.archived?.booleanValue === true;
+      // Exclude notes without a slug — they are legacy/incomplete records
+      const hasSlug = !!d.fields?.slug?.stringValue;
+      return !isArchived && hasSlug;
+    })
+    .map((d) => {
+      const slug = d.fields.slug.stringValue;
+      const raw =
+        d.fields?.updatedAt?.timestampValue ||
+        d.fields?.createdAt?.timestampValue ||
+        new Date().toISOString();
+      return { slug, lastmod: raw.split('T')[0] };
+    });
 }
 
 // ── XML builder ───────────────────────────────────────────────────────────────

@@ -34,7 +34,6 @@ const STATIC_PAGES = [
   { path: '/workspace/micro-pdf',      changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/img-compressor', changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/pdf-compressor', changefreq: 'monthly', priority: '0.7' },
-  { path: '/workspace/doc-to-pdf',     changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/pdf-unlock',     changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/pdf-protect',    changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/pdf-watermark',  changefreq: 'monthly', priority: '0.7' },
@@ -78,7 +77,7 @@ const publicDir = resolve(__dirname, '../public');
 mkdirSync(publicDir, { recursive: true });
 
 writeFileSync(resolve(publicDir, 'sitemap-static.xml'), sitemapXML.trimStart());
-writeFileSync(resolve(publicDir, 'sitemap-index.xml'), sitemapIndex.trimStart());
+writeFileSync(resolve(publicDir, 'sitemap.xml'), sitemapIndex.trimStart());
 
 console.log('✅ sitemap-static.xml generated (' + STATIC_PAGES.length + ' URLs)');
-console.log('✅ sitemap-index.xml generated');
+console.log('✅ sitemap.xml generated');

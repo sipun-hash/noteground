@@ -3,7 +3,7 @@ import { updateDoc, doc, increment, setDoc, arrayUnion } from 'firebase/firestor
 import { db } from '../services/firebase';
 import { Download, Clock, Star, Flame, Search } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useConfig } from '../context/ConfigContext';
 import { useAuth } from '../context/AuthContext';
 import { ConfirmModal } from './Feedback';
@@ -46,8 +46,12 @@ const NoteCard = ({ note, compact = false }) => {
         downloadFile(note.fileURL, note.title);
     };
 
+    const noteHref = note.slug ? `/notes/${note.slug}` : `/note/${note.id}`;
+
     return (
-        <motion.div
+        <motion.a
+            href={noteHref}
+            onClick={(e) => { e.preventDefault(); navigate(noteHref); }}
             layout
             initial={{ opacity: 0, scale: 0.85, y: 30 }}
             whileInView={{ opacity: 1, scale: 1, y: 0 }}
@@ -58,9 +62,8 @@ const NoteCard = ({ note, compact = false }) => {
             }}
             whileHover={{ y: -8, transition: { duration: 0.2 } }}
             whileTap={{ scale: 0.96 }}
-            onClick={() => navigate(note.slug ? `/notes/${note.slug}` : `/note/${note.id}`)}
             className="soft-card"
-            style={{ cursor: 'pointer', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
+            style={{ cursor: 'pointer', overflow: 'hidden', display: 'flex', flexDirection: 'column', textDecoration: 'none', color: 'inherit' }}
         >
             {/* Thumbnail */}
             <div className="recessed-container" style={{
@@ -217,7 +220,7 @@ const NoteCard = ({ note, compact = false }) => {
                 onCancel={() => setShowCreditsModal(false)}
                 type="warning"
             />
-        </motion.div>
+        </motion.a>
     );
 };
 

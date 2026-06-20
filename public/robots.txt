@@ -1,9 +1,25 @@
 User-agent: *
 Allow: /
 
-# Block admin and dashboard routes
+# Block admin routes
 Disallow: /admin
+Disallow: /admin/
 Disallow: /dashboard
+
+# Block legacy note ID route (redirects to /notes/:slug — causes redirect signal in GSC)
+Disallow: /note/
+
+# Block private/auth-required routes (save crawl budget for real content)
+Disallow: /login
+Disallow: /signup
+Disallow: /profile
+Disallow: /upload
+Disallow: /notifications
+Disallow: /messages
+Disallow: /chat/
+Disallow: /credits
+Disallow: /activity
+Disallow: /settings
 
 # Sitemaps
 Sitemap: https://noteground.in/sitemap.xml
