@@ -6,9 +6,15 @@ import { Search as SearchIcon, ArrowLeft, Clock, X, TrendingUp, SlidersHorizonta
 import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { UniqueLoader, ConfirmModal } from '../components/Feedback';
+import { ConfirmModal } from '../components/Feedback';
+import { NoteCardSkeleton } from '../components/Skeleton';
 import NoteCard from '../components/NoteCard';
+import CantFindNoteCard from '../components/CantFindNoteCard';
 import RotatingPlaceholder from '../components/RotatingPlaceholder';
+import { useDebounce } from '../hooks/useDebounce';
+import { cacheService } from '../services/cacheService';
+import { useNotesCache } from '../context/NotesContext';
+import { matchesSearchQuery } from '../utils/pdfMetadata';
 
 
 const DEFAULT_SUBJECTS = ['data structures', 'engineering math', 'physics', 'web development', 'machine learning', 'database', 'operating systems', 'networks', 'programming'];
@@ -17,6 +23,7 @@ const SearchPage = () => {
     
     const navigate = useNavigate();
     const { currentUser } = useAuth();
+    const notesCache = useNotesCache();
     const [displayedNotes, setDisplayedNotes] = useState([]);
     const [lastDoc, setLastDoc] = useState(null);
     const [hasMore, setHasMore] = useState(true);
@@ -28,6 +35,11 @@ const SearchPage = () => {
     const [search, setSearch] = useState(initialSearch);
     const [filterOption, setFilterOption] = useState('newest');
     const [showFilter, setShowFilter] = useState(false);
+
+    // Debounced values for performance
+    const debouncedSearchUrl = useDebounce(search, 400);
+    const debouncedSearchLog = useDebounce(search, 1400);
+    const debouncedSearchSuggestions = useDebounce(search, 200);
 
     const [searchItems, setSearchItems] = useState([
         "Engineering Math",
@@ -94,24 +106,22 @@ const SearchPage = () => {
         }
     }, []);
 
+    // Sync URL with search query using debounce
     useEffect(() => {
-        const delayDebounceFn = setTimeout(() => {
-            if (search.trim()) {
-                setSearchParams({ q: search.trim() }, { replace: true });
-            } else {
-                setSearchParams({}, { replace: true });
-            }
-        }, 500);
+        if (debouncedSearchUrl.trim()) {
+            setSearchParams({ q: debouncedSearchUrl.trim() }, { replace: true });
+        } else {
+            setSearchParams({}, { replace: true });
+        }
+    }, [debouncedSearchUrl, setSearchParams]);
 
-        return () => clearTimeout(delayDebounceFn);
-    }, [search, setSearchParams]);
-
+    // Log search telemetry with debounce
     useEffect(() => {
-        if (!search.trim() || search.trim().length < 3) return;
-        const delayDebounceFn = setTimeout(async () => {
+        if (!debouncedSearchLog.trim() || debouncedSearchLog.trim().length < 3) return;
+        const logSearch = async () => {
             try {
                 await addDoc(collection(db, 'searchLogs'), {
-                    query: search.trim(),
+                    query: debouncedSearchLog.trim(),
                     timestamp: serverTimestamp(),
                     userEmail: currentUser?.email || 'Anonymous',
                     userId: currentUser?.uid || 'anonymous'
@@ -119,10 +129,9 @@ const SearchPage = () => {
             } catch (error) {
                 console.error("Failed to log search", error);
             }
-        }, 1500);
-
-        return () => clearTimeout(delayDebounceFn);
-    }, [search, currentUser]);
+        };
+        logSearch();
+    }, [debouncedSearchLog, currentUser]);
 
     const fetchSearchNotes = async (isLoadMore = false) => {
         const term = search.trim();
@@ -135,9 +144,21 @@ const SearchPage = () => {
             return;
         }
 
+        const cacheKey = `search:${term.toLowerCase()}:${filterOption}`;
+
         if (isLoadMore) {
             setLoadingMore(true);
         } else {
+            // Check cache for instant load
+            const cached = cacheService.get(cacheKey);
+            if (cached) {
+                setDisplayedNotes(cached.notes);
+                setLastDoc(cached.lastDoc);
+                setHasMore(cached.hasMore);
+                setLoading(false);
+                return;
+            }
+
             setLoading(true);
             setDisplayedNotes([]);
             setLastDoc(null);
@@ -186,10 +207,7 @@ const SearchPage = () => {
                     .filter(n => n.archived !== true);
 
                 const queryStr = term.toLowerCase();
-                const matches = docs.filter(n =>
-                    n.title?.toLowerCase().includes(queryStr) ||
-                    n.subject?.toLowerCase().includes(queryStr)
-                );
+                const matches = docs.filter(n => matchesSearchQuery(n, queryStr));
 
                 accumulatedMatches = [...accumulatedMatches, ...matches];
                 currentLastDoc = snap.docs[snap.docs.length - 1];
@@ -220,6 +238,22 @@ const SearchPage = () => {
             setHasMore(currentHasMore);
             if (isLoadMore && accumulatedMatches.length > 0) {
                 setVisibleCount(prev => prev + 12);
+            }
+
+            // Cache the initial search result
+            if (!isLoadMore) {
+                cacheService.set(cacheKey, {
+                    notes: accumulatedMatches,
+                    lastDoc: currentLastDoc,
+                    hasMore: currentHasMore
+                }, 3 * 60 * 1000);
+            }
+
+            // Index loaded notes into single-note cache for instant detail viewing
+            if (notesCache?.setCachedNote) {
+                accumulatedMatches.forEach(note => {
+                    if (note?.id) notesCache.setCachedNote(note.id, note);
+                });
             }
         } catch (err) {
             console.error("Search fetch failed:", err);
@@ -267,6 +301,10 @@ const SearchPage = () => {
                             id: d.id,
                             title: data.title || '',
                             subject: data.subject || '',
+                            description: data.description || '',
+                            headings: data.headings || [],
+                            keywords: data.keywords || [],
+                            searchIndexText: data.searchIndexText || '',
                             slug: data.slug || '',
                             archived: data.archived || false
                         };
@@ -281,22 +319,15 @@ const SearchPage = () => {
     }, []);
 
     useEffect(() => {
-        if (!search.trim() || search.trim() === submittedSearch) {
+        if (!debouncedSearchSuggestions.trim() || debouncedSearchSuggestions.trim() === submittedSearch) {
             setSuggestions([]);
             return;
         }
 
-        const delayDebounceFn = setTimeout(() => {
-            const queryStr = search.trim().toLowerCase();
-            const filteredSuggestions = suggestionPool.filter(n =>
-                n.title?.toLowerCase().includes(queryStr) ||
-                n.subject?.toLowerCase().includes(queryStr)
-            );
-            setSuggestions(filteredSuggestions.slice(0, 10));
-        }, 200);
-
-        return () => clearTimeout(delayDebounceFn);
-    }, [search, submittedSearch, suggestionPool]);
+        const queryStr = debouncedSearchSuggestions.trim().toLowerCase();
+        const filteredSuggestions = suggestionPool.filter(n => matchesSearchQuery(n, queryStr));
+        setSuggestions(filteredSuggestions.slice(0, 10));
+    }, [debouncedSearchSuggestions, submittedSearch, suggestionPool]);
 
     const displaySubjects = DEFAULT_SUBJECTS;
 
@@ -807,20 +838,44 @@ const SearchPage = () => {
                     )}
                     <AnimatePresence>
                         {loading ? (
-                            <div style={{ padding: '3rem 0', display: 'flex', justifyContent: 'center' }}>
-                                <UniqueLoader label="Searching..." />
+                            <div className="notes-grid" style={{ padding: 0 }}>
+                                {[...Array(6)].map((_, i) => (
+                                    <NoteCardSkeleton key={i} compact={true} />
+                                ))}
                             </div>
                         ) : displayedNotes.length > 0 ? (
                             <motion.div
                                 initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                                 className="notes-grid" style={{ padding: 0 }}
                             >
-                                {displayedNotes.map((note, index) => {
-                                    if (index === displayedNotes.length - 1) {
-                                        return <div ref={lastNoteElementRef} key={note.id}><NoteCard note={note} compact={true} /></div>
-                                    }
-                                    return <NoteCard key={note.id} note={note} compact={true} />
+                                {displayedNotes.map((note, index, arr) => {
+                                    const isLast = index === displayedNotes.length - 1;
+                                    const showBountyCard = index === 3 || (index > 3 && (index - 3) % 16 === 0);
+
+                                    return (
+                                        <React.Fragment key={note.id}>
+                                            {isLast ? (
+                                                <div ref={lastNoteElementRef}><NoteCard note={note} compact={true} /></div>
+                                            ) : (
+                                                <NoteCard note={note} compact={true} />
+                                            )}
+                                            {showBountyCard && (
+                                                <CantFindNoteCard
+                                                    key={`bounty-card-${note.id}`}
+                                                    compact={true}
+                                                    searchQuery={submittedSearch || search}
+                                                />
+                                            )}
+                                        </React.Fragment>
+                                    );
                                 })}
+                                {displayedNotes.length > 0 && displayedNotes.length < 4 && (
+                                    <CantFindNoteCard
+                                        key="bounty-card-end"
+                                        compact={true}
+                                        searchQuery={submittedSearch || search}
+                                    />
+                                )}
                                 {/* Visual indicator for loading more if needed */}
                                 {loadingMore && (
                                     <div style={{ gridColumn: '1/-1', padding: '2rem 1rem 4rem', display: 'flex', justifyContent: 'center' }}>

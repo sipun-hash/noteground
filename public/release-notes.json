@@ -1,0 +1,26 @@
+{
+  "version": "2.4",
+  "title": "What's new",
+  "points": [
+    {
+      "id": "fast-load",
+      "title": "Faster mobile page loads",
+      "description": "Heavy PDF libraries now load only when opening a workspace tool."
+    },
+    {
+      "id": "pdf-chain",
+      "title": "Direct tool-to-tool handoff",
+      "description": "Pass finished PDFs between Viewer, Compressor, Watermark, Protect, and Unlock without re-uploading."
+    },
+    {
+      "id": "quick-annotate",
+      "title": "Highlights & margin notes export",
+      "description": "Mark up PDFs in the viewer and flatten annotations into your saved file."
+    },
+    {
+      "id": "offline-pwa",
+      "title": "Offline library & manual updates",
+      "description": "Read pinned notes offline and apply app updates only when you choose."
+    }
+  ]
+}

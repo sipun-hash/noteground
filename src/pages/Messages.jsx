@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../services/firebase';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, getDocs } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MessageSquare, ChevronRight, Search, ChevronLeft, Inbox } from 'lucide-react';
 import Avatar from '../components/Avatar';
 import { usePersistentState } from '../hooks/usePersistentState';
-import { UniqueLoader } from '../components/Feedback';
+import { MessagesSkeleton, ChatRoomSkeleton } from '../components/Skeleton';
+import SEO from '../components/SEO';
 
 const SOFT_UI = {
     bg: '#f0f2f5',
@@ -27,21 +28,50 @@ const Messages = () => {
     const [activeFilter, setActiveFilter] = useState('all');
     const navigate = useNavigate();
 
+    // For desktop device, hide message page and redirect directly to chat (since chat page already has the sidebar chat list)
     useEffect(() => {
-        const uSub = onSnapshot(collection(db, 'users'), snap => {
-            const map = {};
-            snap.docs.forEach(d => { map[d.id] = d.data(); });
-            setUsersMap(map);
-        }, (err) => console.warn("Messages users fetch failed:", err));
-        return () => uSub();
-    }, []);
-
-    // Redirect to first chatroom on desktop devices
-    useEffect(() => {
-        if (window.innerWidth > 991 && rooms.length > 0 && !loading) {
+        if (window.innerWidth > 991 && !loading && rooms.length > 0) {
             navigate(`/chat/${rooms[0].id}`, { replace: true });
         }
     }, [rooms, loading, navigate]);
+
+    // Fetch participant user profiles scoped strictly to the current user's chat rooms
+    useEffect(() => {
+        if (!rooms.length || !currentUser) return;
+        const missingUserIds = Array.from(new Set(
+            rooms.map(r => r.members?.find(id => id !== currentUser.uid)).filter(id => id && !usersMap[id])
+        ));
+
+        if (missingUserIds.length === 0) return;
+
+        const fetchParticipantProfiles = async () => {
+            for (let i = 0; i < missingUserIds.length; i += 10) {
+                const batch = missingUserIds.slice(i, i + 10);
+                try {
+                    const q = query(collection(db, 'users'), where('userId', 'in', batch));
+                    const snap = await getDocs(q);
+                    const newMap = {};
+                    snap.docs.forEach(d => { newMap[d.id] = d.data(); });
+                    setUsersMap(prev => ({ ...prev, ...newMap }));
+                } catch (e) {
+                    console.warn("Failed to fetch participant profile batch:", e);
+                }
+            }
+        };
+
+        fetchParticipantProfiles();
+    }, [rooms, currentUser]);
+
+    const handleBack = () => {
+        const lastPage = sessionStorage.getItem('last_app_page');
+        if (lastPage && lastPage !== '/messages' && !lastPage.startsWith('/chat/')) {
+            navigate(lastPage);
+        } else if (window.history.state && window.history.state.idx > 0) {
+            navigate(-1);
+        } else {
+            navigate('/');
+        }
+    };
 
     useEffect(() => {
         if (!currentUser) return;
@@ -111,20 +141,19 @@ const Messages = () => {
     };
 
     if (loading) {
-        return (
-            <div className="container" style={{ paddingTop: '5rem', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-                <UniqueLoader label="Loading conversations..." />
-            </div>
-        );
+        return window.innerWidth > 991 ? <ChatRoomSkeleton /> : <MessagesSkeleton />;
     }
 
     return (
         <div className="messages-wrapper">
+            <SEO title="My Messages – Noteground" description="Access your direct messages with classmates, discuss study guides, and organize group projects on Noteground." />
             <style>{`
                 .messages-wrapper {
-                    max-width: 750px;
-                    margin: 0 auto;
-                    padding: 0 1rem 5rem;
+                    width: 100%;
+                    max-width: 100%;
+                    margin: 0;
+                    padding: 0 2rem 5rem;
+                    box-sizing: border-box;
                 }
                 .page-header-container {
                     position: sticky;
@@ -136,14 +165,14 @@ const Messages = () => {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    margin-bottom: 1.25rem;
+                    margin: 0 -2rem 1.25rem -2rem;
                     border-bottom: 1px solid rgba(0,0,0,0.06);
-                    padding-top: 1.5rem;
-                    padding-bottom: 0.75rem;
+                    padding: 1.25rem 2rem 0.85rem 2rem;
                 }
                 .messages-search-container {
                     position: relative;
                     margin-bottom: 0.75rem;
+                    width: 100%;
                 }
                 .page-header-left {
                     display: flex;
@@ -199,24 +228,28 @@ const Messages = () => {
                     display: flex;
                     flex-direction: column;
                     gap: 1rem;
+                    width: 100%;
                 }
                 .messages-list-wrapper {
                     display: flex;
                     flex-direction: column;
                     gap: 0.65rem;
+                    width: 100%;
                 }
                 .message-chat-item {
                     display: flex;
                     align-items: center;
                     gap: 1.25rem;
-                    padding: 0.85rem 1.25rem;
+                    padding: 0.95rem 1.35rem;
                     background: ${SOFT_UI.card};
                     box-shadow: ${SOFT_UI.shadowDark}, ${SOFT_UI.shadowLight};
                     border: 1px solid rgba(255,255,255,0.8);
-                    border-radius: 0px;
+                    border-radius: 16px;
                     cursor: pointer;
                     transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
                     --avatar-size: 52px;
+                    width: 100%;
+                    box-sizing: border-box;
                 }
                 .message-chat-item:hover {
                     transform: translateY(-2px);
@@ -316,9 +349,8 @@ const Messages = () => {
                         backdrop-filter: blur(12px);
                         -webkit-backdrop-filter: blur(12px);
                         z-index: 10;
-                        margin-bottom: 0px;
-                        padding-top: 0.75rem;
-                        padding-bottom: 0.5rem;
+                        margin: 0 -0.5rem 0.5rem -0.5rem;
+                        padding: 0.75rem 0.5rem 0.5rem;
                         border-bottom: none;
                     }
                     .messages-search-container {
@@ -334,6 +366,7 @@ const Messages = () => {
                     .message-chat-item {
                         padding: 0.75rem 0.75rem 0.75rem 0.65rem;
                         gap: 0.75rem;
+                        border-radius: 12px;
                         --avatar-size: 42px;
                     }
                     .filter-chips-container {
@@ -350,7 +383,7 @@ const Messages = () => {
             {/* Header */}
             <div className="page-header-container">
                 <div className="page-header-left">
-                    <button onClick={() => navigate(-1)} className="header-back-btn">
+                    <button onClick={handleBack} className="header-back-btn">
                         <ChevronLeft size={20} strokeWidth={2.5} />
                     </button>
                     <h1 className="header-page-title">Messages</h1>
@@ -374,7 +407,7 @@ const Messages = () => {
                         className="soft-input"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
-                        style={{ paddingLeft: '3.2rem', borderRadius: '0px' }}
+                        style={{ paddingLeft: '3.2rem', borderRadius: '14px', width: '100%', boxSizing: 'border-box' }}
                     />
                 </div>
 
@@ -467,12 +500,12 @@ const Messages = () => {
                                 );
                             })
                         ) : (
-                            <div style={{ padding: '4rem 1rem', textAlign: 'center', background: SOFT_UI.card, boxShadow: SOFT_UI.shadowDark, border: '1px solid rgba(255,255,255,0.8)' }}>
+                            <div style={{ width: '100%', boxSizing: 'border-box', padding: '4.5rem 1.5rem', textAlign: 'center', background: SOFT_UI.card, boxShadow: `${SOFT_UI.shadowDark}, ${SOFT_UI.shadowLight}`, border: '1px solid rgba(255,255,255,0.8)', borderRadius: '20px' }}>
                                 <div style={{ width: '64px', height: '64px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem' }}>
                                     <MessageSquare size={32} color="var(--text-muted)" opacity={0.3} />
                                 </div>
                                 <h3 style={{ fontWeight: '800', marginBottom: '0.5rem', color: 'var(--text-main)' }}>No messages found</h3>
-                                <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', maxWidth: '280px', margin: '0 auto' }}>
+                                <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', maxWidth: '320px', margin: '0 auto' }}>
                                     {searchTerm ? 'Try searching for a different user name.' : "Start a conversation by clicking 'Chat with Uploader' on any note."}
                                 </p>
                             </div>

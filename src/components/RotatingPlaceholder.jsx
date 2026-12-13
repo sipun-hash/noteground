@@ -18,6 +18,7 @@ const RotatingPlaceholder = ({ prefix = "Search for", items = [], active = true,
 
     return (
         <div 
+            className="rotating-placeholder-container"
             style={{
                 position: 'absolute',
                 left: left,

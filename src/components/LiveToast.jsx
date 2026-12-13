@@ -81,7 +81,7 @@ const LiveToast = () => {
             const rawTime = newest.time ?? newest.createdAt;
             const notifTime = typeof rawTime === 'number'
                 ? rawTime
-                : (rawTime?.toMillis?.() ?? rawTime?.seconds * 1000 ?? 0);
+                : (rawTime?.toMillis?.() ?? (rawTime?.seconds ? rawTime.seconds * 1000 : 0));
             const now = Date.now();
 
             if (now - notifTime < 60000) {

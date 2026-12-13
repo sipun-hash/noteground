@@ -2,13 +2,12 @@ import SEO from '../components/SEO';
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, ShieldCheck, Zap, LogOut, Trash2, User, Mail, Shield, AlertTriangle, FileText } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { ChevronLeft, ChevronRight, ShieldCheck, Zap, LogOut, Trash2, User, Mail, Shield, AlertTriangle, FileText, Edit3, HelpCircle, Smartphone, Download, PlusSquare } from 'lucide-react';
 import { ConfirmModal, AlertModal } from '../components/Feedback';
 import DeleteAccountModal from '../components/DeleteAccountModal';
 
 const Settings = () => {
-    
     const { currentUser, userProfile, logout, loginWithGoogle, deleteUserAccount } = useAuth();
     const navigate = useNavigate();
     
@@ -31,7 +30,7 @@ const Settings = () => {
         }
     };
 
-    const handleDeleteAccount = async (password = null) => {
+    const handleDeleteAccount = async (password = null, meta = {}) => {
         try {
             await deleteUserAccount(password);
             setShowDeleteModal(false);
@@ -41,168 +40,526 @@ const Settings = () => {
         }
     };
 
-    const Section = ({ title, icon: Icon, children, color = 'var(--primary)' }) => (
-        <motion.div 
-            initial={{ opacity: 0, y: 15 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="soft-card" 
-            style={{ padding: '1.15rem', marginBottom: '1.15rem' }}
-        >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '1.15rem' }}>
-                <div style={{ 
-                    background: `${color}12`, 
-                    width: '30px', height: '30px', 
-                    borderRadius: '10px', 
-                    display: 'flex', alignItems: 'center', justifyContent: 'center' 
-                }}>
-                    <Icon size={14} color={color} strokeWidth={2.5} />
-                </div>
-                <h2 style={{ fontSize: '0.75rem', fontWeight: '950', margin: 0, color: 'var(--text-main)', textTransform: 'uppercase', letterSpacing: '0.8px' }}>{title}</h2>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {children}
-            </div>
-        </motion.div>
-    );
-
-    const ActionButton = ({ onClick, icon: Icon, label, sublabel, color = 'var(--text-main)', danger = false }) => (
-        <button 
-            onClick={onClick}
-            style={{
-                width: '100%',
-                padding: '0.75rem',
-                borderRadius: '14px',
-                background: 'var(--bg-main)',
-                border: '1px solid rgba(0,0,0,0.02)',
-                boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                cursor: 'pointer',
-                textAlign: 'left',
-                transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)'
-            }}
-            onMouseOver={e => {
-                e.currentTarget.style.transform = 'translateY(-1.5px)';
-                e.currentTarget.style.boxShadow = '0 8px 16px rgba(0,0,0,0.04)';
-            }}
-            onMouseOut={e => {
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.boxShadow = 'var(--shadow-dark), var(--shadow-light)';
-            }}
-        >
-            <div style={{ 
-                width: '32px', height: '32px', borderRadius: '10px', 
-                background: danger ? 'rgba(220, 38, 38, 0.08)' : 'rgba(0,0,0,0.02)', 
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: danger ? '#fa5252' : color,
-                flexShrink: 0
-            }}>
-                <Icon size={16} strokeWidth={2.5} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: '0.78rem', fontWeight: '900', color: danger ? '#fa5252' : 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</div>
-                {sublabel && <div style={{ fontSize: '0.6rem', fontWeight: '700', color: 'var(--text-muted)', marginTop: '1px', opacity: 0.7, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sublabel}</div>}
-            </div>
-            <div style={{ color: 'var(--text-muted)', opacity: 0.2, flexShrink: 0 }}>
-                <ChevronLeft style={{ transform: 'rotate(180deg)' }} size={12} strokeWidth={3} />
-            </div>
-        </button>
-    );
-
     return (
-        <div className="container" style={{ maxWidth: '500px', margin: '1.5rem auto', paddingBottom: '3rem' }}>
-            <SEO title="Settings – Manage Your Account" description="Manage your Noteground account settings. Switch accounts, update security preferences, or permanently delete your account and all associated data from the platform." />
-            {/* Header */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBottom: '2rem' }}>
-                <button 
-                    onClick={() => navigate('/profile')}
-                    style={{ 
-                        width: '34px', height: '34px', borderRadius: '50%', 
-                        background: 'var(--bg-main)', border: 'none', 
-                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        cursor: 'pointer', color: 'var(--text-main)'
-                    }}
-                >
-                    <ChevronLeft size={16} strokeWidth={3} />
-                </button>
-                <div>
-                    <h1 style={{ fontSize: '1.15rem', fontWeight: '1000', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.5px' }}>Settings</h1>
-                    <p style={{ fontSize: '0.65rem', fontWeight: '900', color: 'var(--text-muted)', margin: 0, textTransform: 'uppercase', letterSpacing: '0.8px', opacity: 0.7 }}>Account & Security</p>
-                </div>
-            </div>
+        <div style={{ minHeight: '100vh', background: '#f8f9fa', paddingBottom: '40px', fontFamily: "'Outfit', sans-serif" }}>
+            <SEO title="Settings" description="Manage your Noteground account preferences and active sessions." />
+            
+            <style>{`
+                .settings-content-wrapper {
+                    max-width: 1200px;
+                    margin: 20px auto 0;
+                    padding: 0 20px;
+                }
 
-            {/* Account Info Section */}
-            <Section title="Account Info" icon={User} color="#6366f1">
+                .settings-card {
+                    background: #ffffff;
+                    border-radius: 16px;
+                    padding: 1.5rem 1.75rem;
+                    border: 1px solid rgba(255, 255, 255, 0.9);
+                    box-shadow: 8px 8px 24px #e2e5ea, -8px -8px 24px #ffffff;
+                    transition: all 0.3s ease;
+                    width: 100%;
+                }
+
+                .settings-action-item {
+                    width: 100%;
+                    padding: 10px 12px;
+                    border-radius: 10px;
+                    background: transparent;
+                    border: 1px solid transparent;
+                    display: flex;
+                    align-items: center;
+                    gap: 12px;
+                    cursor: pointer;
+                    text-align: left;
+                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+                    font-family: 'Outfit', sans-serif;
+                }
+
+                .settings-action-item:hover {
+                    background: #f8fafc;
+                    border-color: rgba(0, 0, 0, 0.04);
+                    transform: translateY(-1px);
+                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.04);
+                }
+
+                .settings-action-item:active {
+                    transform: translateY(0) scale(0.99);
+                }
+
+                .settings-group-title {
+                    font-size: 0.72rem;
+                    font-weight: 600;
+                    color: var(--text-muted);
+                    text-transform: uppercase;
+                    letter-spacing: 0.6px;
+                    margin: 0 0 8px 4px;
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                }
+
+                .settings-divider {
+                    height: 1px;
+                    background: rgba(0, 0, 0, 0.06);
+                    margin: 14px 0;
+                }
+                
+                /* Desktop 2-column layout */
+                @media (min-width: 961px) {
+                    .settings-desktop-grid {
+                        display: grid;
+                        grid-template-columns: 310px 1fr;
+                        gap: 24px;
+                        align-items: start;
+                    }
+                    .mobile-only-profile {
+                        display: none !important;
+                    }
+                    .desktop-only-profile {
+                        display: block !important;
+                    }
+                }
+
+                /* Mobile single-container layout */
+                @media (max-width: 960px) {
+                    .settings-content-wrapper {
+                        margin: 10px auto 0;
+                        padding: 0 12px;
+                    }
+                    .settings-desktop-grid {
+                        display: block !important;
+                    }
+                    .desktop-only-profile {
+                        display: none !important;
+                    }
+                    .mobile-only-profile {
+                        display: block !important;
+                    }
+                    .settings-card {
+                        padding: 1.25rem 1rem;
+                        border-radius: 16px;
+                        box-shadow: 4px 4px 16px #e6e9ef, -4px -4px 16px #ffffff;
+                    }
+                    .settings-bottom-danger {
+                        margin-top: 0 !important;
+                    }
+                }
+            `}</style>
+
+            {/* Sticky Full-Width Header */}
+            <div style={{ 
+                position: 'sticky', 
+                top: 0, 
+                zIndex: 100, 
+                background: 'rgba(255, 255, 255, 0.85)', 
+                backdropFilter: 'blur(20px)', 
+                WebkitBackdropFilter: 'blur(20px)', 
+                borderBottom: '1px solid rgba(0, 0, 0, 0.06)' 
+            }}>
                 <div style={{ 
-                    padding: '0.85rem', borderRadius: '16px', 
-                    background: 'var(--bg-main)', border: '1.2px dashed rgba(0,0,0,0.04)',
-                    display: 'flex', alignItems: 'center', gap: '12px'
+                    maxWidth: '1200px', 
+                    margin: '0 auto', 
+                    padding: '12px 18px', 
+                    display: 'flex', 
+                    alignItems: 'center', 
+                    gap: '10px' 
                 }}>
-                    <div style={{ width: '36px', height: '36px', borderRadius: '50%', overflow: 'hidden', border: '1.5px solid var(--bg-main)', boxShadow: 'var(--shadow-dark)', flexShrink: 0 }}>
-                        <img src={currentUser?.photoURL} alt={currentUser?.displayName ? `${currentUser.displayName}'s profile photo` : "User profile photo"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                    </div>
-                    <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '0.82rem', fontWeight: '950', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{currentUser?.displayName || 'User'}</div>
-                        <div style={{ fontSize: '0.62rem', fontWeight: '700', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px', opacity: 0.8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            <Mail size={10} /> {currentUser?.email}
-                        </div>
-                    </div>
+                    <motion.button 
+                        whileHover={{ x: -2 }}
+                        whileTap={{ scale: 0.9 }}
+                        onClick={() => navigate('/profile')}
+                        style={{ 
+                            background: 'none', 
+                            border: 'none', 
+                            padding: '4px', 
+                            cursor: 'pointer', 
+                            color: 'var(--text-main)',
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            justifyContent: 'center',
+                            flexShrink: 0
+                        }}
+                        title="Back to Profile"
+                        aria-label="Back to Profile"
+                    >
+                        <ChevronLeft size={22} strokeWidth={2.4} />
+                    </motion.button>
+                    <h1 style={{ fontSize: '1.05rem', fontWeight: '600', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.2px' }}>
+                        Settings
+                    </h1>
                 </div>
-            </Section>
-
-            {/* Session Management */}
-            <Section title="Session" icon={Shield} color="#10b981">
-                <ActionButton 
-                    onClick={handleSwitchAccount}
-                    icon={Zap} 
-                    label="Switch Account" 
-                    sublabel="Sign in with a different Google account"
-                    color="#f59e0b"
-                />
-                <ActionButton 
-                    onClick={() => setShowLogoutModal(true)}
-                    icon={LogOut} 
-                    label="Log Out" 
-                    sublabel="End your current active session"
-                    color="#dc2626"
-                />
-            </Section>
-
-            {/* Guidelines & Policies */}
-            <Section title="Guidelines & Policies" icon={ShieldCheck} color="#059669">
-                <ActionButton 
-                    onClick={() => navigate('/guidelines')}
-                    icon={Shield} 
-                    label="Community Guidelines" 
-                    sublabel="Read our platform code of conduct"
-                    color="#059669"
-                />
-                <ActionButton 
-                    onClick={() => navigate('/privacy')}
-                    icon={FileText} 
-                    label="Privacy Policy" 
-                    sublabel="Understand how we protect your data"
-                    color="#3b82f6"
-                />
-            </Section>
-
-            {/* Danger Zone */}
-            <Section title="Danger Zone" icon={AlertTriangle} color="#dc2626">
-                <ActionButton 
-                    onClick={() => setShowDeleteModal(true)}
-                    icon={Trash2} 
-                    label="Delete Account" 
-                    sublabel="Permanently remove your account and all data"
-                    danger
-                />
-            </Section>
-
-            <div style={{ textAlign: 'center', marginTop: '2rem', opacity: 0.4 }}>
-                <p style={{ fontSize: '0.6rem', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '2px' }}>Noteground v2.0 • {new Date().getFullYear()}</p>
             </div>
 
+            {/* Content Area */}
+            <div className="settings-content-wrapper">
+                <div className="settings-desktop-grid">
+                    
+                    {/* ── DESKTOP ONLY: Left Profile Card ── */}
+                    <div className="desktop-only-profile">
+                        <motion.div 
+                            initial={{ opacity: 0, y: 12 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            className="settings-card"
+                            style={{ textAlign: 'center', padding: '1.75rem 1.5rem' }}
+                        >
+                            <div style={{ 
+                                width: '64px', height: '64px', borderRadius: '50%', 
+                                overflow: 'hidden', border: '3px solid #ffffff', 
+                                boxShadow: 'inset 3px 3px 6px #dee0e3, inset -3px -3px 6px #ffffff, 0 4px 12px rgba(0,0,0,0.06)',
+                                margin: '0 auto 12px', background: '#f1f3f5',
+                                display: 'flex', alignItems: 'center', justifyContent: 'center'
+                            }}>
+                                {currentUser?.photoURL ? (
+                                    <img src={currentUser.photoURL} alt={currentUser?.displayName || "User avatar"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
+                                ) : (
+                                    <User size={28} color="var(--text-muted)" strokeWidth={1.5} />
+                                )}
+                            </div>
+
+                            <h2 style={{ fontSize: '1rem', fontWeight: '600', color: 'var(--text-main)', margin: '0 0 3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {currentUser?.displayName || 'Student'}
+                            </h2>
+                            <p style={{ fontSize: '0.76rem', fontWeight: '450', color: 'var(--text-muted)', margin: '0 0 12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
+                                <Mail size={12} />
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{currentUser?.email}</span>
+                            </p>
+
+                            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '16px' }}>
+                                <span style={{ 
+                                    background: 'rgba(99, 102, 241, 0.08)', 
+                                    color: 'var(--primary-accent)', 
+                                    fontSize: '0.7rem', 
+                                    fontWeight: '550', 
+                                    padding: '4px 12px', 
+                                    borderRadius: '20px',
+                                    border: '1px solid rgba(99, 102, 241, 0.15)'
+                                }}>
+                                    Verified Student
+                                </span>
+                            </div>
+
+                            <motion.button 
+                                whileHover={{ y: -1, boxShadow: '3px 3px 8px rgba(0,0,0,0.06), -2px -2px 6px #ffffff' }}
+                                whileTap={{ y: 1, scale: 0.98 }}
+                                onClick={() => { window.location.href = '/profile?modal=edit_profile'; }}
+                                style={{ 
+                                    width: '100%',
+                                    background: '#ffffff', 
+                                    border: '1px solid rgba(0, 0, 0, 0.08)', 
+                                    color: 'var(--text-main)', 
+                                    fontSize: '0.8rem', 
+                                    fontWeight: '550', 
+                                    cursor: 'pointer',
+                                    padding: '9px 14px', 
+                                    borderRadius: '10px',
+                                    boxShadow: '2px 2px 5px rgba(0, 0, 0, 0.03), -2px -2px 5px #ffffff, inset 0 1px 0 rgba(255, 255, 255, 0.8)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '6px',
+                                    transition: 'all 0.2s ease'
+                                }}
+                            >
+                                <Edit3 size={14} color="var(--primary-accent)" />
+                                <span>Edit Profile</span>
+                            </motion.button>
+                        </motion.div>
+                    </div>
+
+                    {/* ── MAIN CARD: On mobile, this is the ONLY container with everything inside ── */}
+                    <motion.div 
+                        initial={{ opacity: 0, y: 12 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="settings-card"
+                    >
+                        {/* ── MOBILE ONLY: Profile Header Row at Top of Single Container ── */}
+                        <div className="mobile-only-profile">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                                    <div style={{ 
+                                        width: '44px', height: '44px', borderRadius: '50%', 
+                                        overflow: 'hidden', border: '2px solid #ffffff', 
+                                        boxShadow: 'inset 2px 2px 4px #dee0e3, inset -2px -2px 4px #ffffff, 0 2px 8px rgba(0,0,0,0.06)',
+                                        flexShrink: 0, background: '#f1f3f5',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center'
+                                    }}>
+                                        {currentUser?.photoURL ? (
+                                            <img src={currentUser.photoURL} alt={currentUser?.displayName || "User avatar"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
+                                        ) : (
+                                            <User size={22} color="var(--text-muted)" strokeWidth={1.5} />
+                                        )}
+                                    </div>
+                                    <div style={{ minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.92rem', fontWeight: '600', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                            {currentUser?.displayName || 'Student'}
+                                        </div>
+                                        <div style={{ fontSize: '0.74rem', fontWeight: '450', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: '2px' }}>
+                                            <Mail size={11} />
+                                            <span>{currentUser?.email}</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <button
+                                    onClick={() => { window.location.href = '/profile?modal=edit_profile'; }}
+                                    style={{
+                                        background: 'rgba(99, 102, 241, 0.08)',
+                                        border: '1px solid rgba(99, 102, 241, 0.15)',
+                                        color: 'var(--primary-accent)',
+                                        fontSize: '0.72rem',
+                                        fontWeight: '550',
+                                        padding: '5px 12px',
+                                        borderRadius: '20px',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        flexShrink: 0
+                                    }}
+                                >
+                                    <Edit3 size={12} />
+                                    <span>Edit</span>
+                                </button>
+                            </div>
+
+                            <div className="settings-divider" />
+                        </div>
+
+                        {/* ── Section 1: Session & Security ── */}
+                        <div>
+                            <div className="settings-group-title">
+                                <Shield size={13} color="#10b981" strokeWidth={2.2} />
+                                <span>Session & Security</span>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <button 
+                                    onClick={handleSwitchAccount}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <Zap size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Switch Account</div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Sign in with a different Google account</div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+
+                                <button 
+                                    onClick={() => setShowLogoutModal(true)}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(239, 68, 68, 0.08)', color: '#ef4444',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <LogOut size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: '#ef4444' }}>Log Out</div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>End your current active session</div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="settings-divider" />
+
+                        {/* ── Section: App & Shortcuts ── */}
+                        <div>
+                            <div className="settings-group-title">
+                                <Smartphone size={13} color="#6366f1" strokeWidth={2.2} />
+                                <span>App & Shortcuts</span>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <button 
+                                    onClick={() => {
+                                        if (window.__openPwaInstallPrompt) {
+                                            window.__openPwaInstallPrompt('install');
+                                        } else {
+                                            alert("To install: tap your browser's menu (three dots or Share button) and choose 'Install app' or 'Add to Home screen'.");
+                                        }
+                                    }}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(99, 102, 241, 0.1)', color: '#6366f1',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <Download size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <span>Install App</span>
+                                            <span style={{ fontSize: '0.62rem', background: '#e0e7ff', color: '#4f46e5', padding: '1px 6px', borderRadius: '50px', fontWeight: '700' }}>PWA</span>
+                                        </div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>
+                                            Standalone app with offline caching and full screen
+                                        </div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+
+                                <button 
+                                    onClick={() => {
+                                        if (window.__openPwaInstallPrompt) {
+                                            window.__openPwaInstallPrompt('shortcut');
+                                        } else {
+                                            alert("To add shortcut: tap your browser's menu (three dots or Share button) and choose 'Add to Home screen'.");
+                                        }
+                                    }}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(16, 185, 129, 0.1)', color: '#10b981',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <PlusSquare size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <span>Add to Home Screen Shortcut</span>
+                                            <span style={{ fontSize: '0.62rem', background: '#dcfce7', color: '#16a34a', padding: '1px 6px', borderRadius: '50px', fontWeight: '700' }}>SHORTCUT</span>
+                                        </div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>
+                                            Quick 1-tap launcher shortcut with high-res logo
+                                        </div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="settings-divider" />
+
+                        {/* ── Section 2: Platform & Legal ── */}
+                        <div>
+                            <div className="settings-group-title">
+                                <FileText size={13} color="var(--primary-accent)" strokeWidth={2.2} />
+                                <span>Platform & Legal</span>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <button 
+                                    onClick={() => navigate('/guidelines')}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(16, 185, 129, 0.1)', color: '#10b981',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <ShieldCheck size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Community Guidelines</div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Read our student code of conduct & note rules</div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+
+                                <button 
+                                    onClick={() => navigate('/privacy')}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(59, 130, 246, 0.1)', color: '#3b82f6',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <FileText size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Privacy Policy</div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Learn how your notes & data are secured</div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+
+                                <button 
+                                    onClick={() => navigate('/support')}
+                                    className="settings-action-item"
+                                >
+                                    <div style={{ 
+                                        width: '32px', height: '32px', borderRadius: '8px', 
+                                        background: 'rgba(99, 102, 241, 0.08)', color: 'var(--primary-accent)',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        flexShrink: 0
+                                    }}>
+                                        <HelpCircle size={16} strokeWidth={2.2} />
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Help & Support Desk</div>
+                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Need assistance or have questions? Contact us</div>
+                                    </div>
+                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* ── Section 3: Bottom Danger Zone (Delete Account placed at bottom of page) ── */}
+                        <div className="settings-bottom-danger">
+                            <div className="settings-divider" />
+                            
+                            <div className="settings-group-title" style={{ color: '#ef4444' }}>
+                                <AlertTriangle size={13} color="#ef4444" strokeWidth={2.2} />
+                                <span>Danger Zone</span>
+                            </div>
+
+                            <button 
+                                onClick={() => setShowDeleteModal(true)}
+                                className="settings-action-item"
+                                style={{
+                                    border: '1px solid rgba(239, 68, 68, 0.14)',
+                                    background: 'rgba(239, 68, 68, 0.02)',
+                                    borderRadius: '10px'
+                                }}
+                                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.06)'; }}
+                                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.02)'; }}
+                            >
+                                <div style={{ 
+                                    width: '32px', height: '32px', borderRadius: '8px', 
+                                    background: 'rgba(239, 68, 68, 0.08)', color: '#ef4444',
+                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                    flexShrink: 0
+                                }}>
+                                    <Trash2 size={16} strokeWidth={2.2} />
+                                </div>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ fontSize: '0.86rem', fontWeight: '500', color: '#ef4444' }}>Delete Account</div>
+                                    <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Permanently erase your account & contributions</div>
+                                </div>
+                                <ChevronRight size={15} color="#ef4444" style={{ opacity: 0.6, flexShrink: 0 }} />
+                            </button>
+                        </div>
+                    </motion.div>
+                </div>
+
+                {/* Subtle Version Footer */}
+                <div style={{ textAlign: 'center', marginTop: '1.5rem', opacity: 0.4 }}>
+                    <p style={{ fontSize: '0.68rem', fontWeight: '400', color: 'var(--text-muted)' }}>Noteground • Academic Sharing Platform • {new Date().getFullYear()}</p>
+                </div>
+            </div>
+
+            {/* Modals */}
             <ConfirmModal
                 isOpen={showLogoutModal}
                 title="Log Out?"

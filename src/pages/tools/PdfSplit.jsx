@@ -13,6 +13,8 @@ import { useNavigate } from 'react-router-dom';
 import { PDFDocument, degrees } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import JSZip from 'jszip';
+import { throttle } from '../../utils/throttle';
+import { useDebouncedCallback } from '../../hooks/useDebouncedCallback';
 
 // Set up PDF.js worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
@@ -341,7 +343,7 @@ const PdfSplit = () => {
         pressTimerRef.current = setTimeout(() => { setDragEnabledIdx(idx); }, 300);
     };
 
-    const handleMouseMove = (e) => {
+    const handleMouseMoveRaw = (e) => {
         if (dragEnabledIdx === null && pressTimerRef.current) {
             const clientX = e.clientX || (e.touches && e.touches[0] && e.touches[0].clientX) || 0;
             const clientY = e.clientY || (e.touches && e.touches[0] && e.touches[0].clientY) || 0;
@@ -351,6 +353,8 @@ const PdfSplit = () => {
             if (distance > 10) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
         }
     };
+
+    const handleMouseMove = useMemo(() => throttle(handleMouseMoveRaw, 20), [dragEnabledIdx]);
 
     const handleMouseUp = () => {
         if (pressTimerRef.current) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
@@ -533,11 +537,15 @@ const PdfSplit = () => {
         });
     };
 
+    const debouncedParseRange = useDebouncedCallback((val, total) => {
+        const parsed = parseRange(val, total);
+        setSelectedPages(parsed);
+    }, 180);
+
     const handleRangeInputChange = (e) => {
         const val = e.target.value;
         setRangeInput(val);
-        const parsed = parseRange(val, pages.length);
-        setSelectedPages(parsed);
+        debouncedParseRange(val, pages.length);
     };
 
     const selectAll = () => {
@@ -765,6 +773,7 @@ const PdfSplit = () => {
 
     return (
         <main className="container pop-in pdf-split-container" style={{ paddingBottom: '4rem' }}>
+            <SEO title="Split PDF Pages Online for Free – PDF Splitter" description="Split PDF pages online for free. Extract pages from PDF files or split a PDF into multiple documents quickly and securely in your browser. Free tools by Noteground." />
             <div className="compact-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'transparent', border: 'none', boxShadow: 'none', padding: '0.25rem 0', marginBottom: '1.25rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <button onClick={() => navigate('/workspace')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', background: '#f1f5f9', border: 'none', borderRadius: '50%', cursor: 'pointer', transition: 'all 0.2s' }} className="btn-back-compact" title="Back">

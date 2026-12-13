@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { db } from '../services/firebase';
 import {
@@ -10,8 +10,10 @@ import { useAuth } from '../context/AuthContext';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Send, ChevronLeft, User, MessageCircle, Clock, Info, Trash2, X, CheckCircle2, Layers, Search, MessageSquare, Inbox } from 'lucide-react';
 import Avatar from '../components/Avatar';
-import { AlertModal, ConfirmModal, UniqueLoader } from '../components/Feedback';
+import { AlertModal, ConfirmModal } from '../components/Feedback';
+import { ChatRoomSkeleton } from '../components/Skeleton';
 import { usePersistentState } from '../hooks/usePersistentState';
+import SEO from '../components/SEO';
 
 const ChatRoom = () => {
     const { roomId } = useParams();
@@ -26,6 +28,10 @@ const ChatRoom = () => {
     const [viewportTop, setViewportTop] = useState('0px');
     const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'success' });
     const messagesEndRef = useRef(null);
+    const messagesScrollRef = useRef(null);
+    const isInitialRoomLoad = useRef(true);
+    const prevRoomIdRef = useRef(roomId);
+    const prevMsgCountRef = useRef(0);
     const navigate = useNavigate();
     const location = useLocation();
     const queryParams = new URLSearchParams(location.search);
@@ -48,15 +54,32 @@ const ChatRoom = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [activeFilter, setActiveFilter] = useState('all');
 
-    // Fetch users for sidebar mapping
+    // Fetch participant user profiles scoped strictly to current user's active chat rooms
     useEffect(() => {
-        const uSub = onSnapshot(collection(db, 'users'), snap => {
-            const map = {};
-            snap.docs.forEach(d => { map[d.id] = d.data(); });
-            setUsersMap(map);
-        }, (err) => console.warn("ChatRoom sidebar users fetch failed:", err));
-        return () => uSub();
-    }, []);
+        if (!rooms.length || !currentUser) return;
+        const missingUserIds = Array.from(new Set(
+            rooms.map(r => r.members?.find(id => id !== currentUser.uid)).filter(id => id && !usersMap[id])
+        ));
+
+        if (missingUserIds.length === 0) return;
+
+        const fetchParticipantProfiles = async () => {
+            for (let i = 0; i < missingUserIds.length; i += 10) {
+                const batch = missingUserIds.slice(i, i + 10);
+                try {
+                    const q = query(collection(db, 'users'), where('userId', 'in', batch));
+                    const snap = await getDocs(q);
+                    const newMap = {};
+                    snap.docs.forEach(d => { newMap[d.id] = d.data(); });
+                    setUsersMap(prev => ({ ...prev, ...newMap }));
+                } catch (e) {
+                    console.warn("Failed to fetch sidebar participant profiles:", e);
+                }
+            }
+        };
+
+        fetchParticipantProfiles();
+    }, [rooms, currentUser]);
 
     // Fetch rooms for sidebar list
     useEffect(() => {
@@ -132,14 +155,86 @@ const ChatRoom = () => {
         }
     }, [newMessage]);
 
-    // Scroll to bottom
-    const scrollToBottom = () => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const handleBack = () => {
+        const isDesktop = window.innerWidth > 991;
+        if (isDesktop) {
+            // On desktop, the messages page is hidden because the chat sidebar already contains the full chat list.
+            // Exiting the chat should always return to the previous main app page (e.g. Home or Note details).
+            const lastPage = sessionStorage.getItem('last_app_page');
+            if (lastPage && lastPage !== '/messages' && !lastPage.startsWith('/chat/')) {
+                navigate(lastPage);
+            } else if (window.history.state && window.history.state.idx > 0) {
+                navigate(-1);
+            } else {
+                navigate('/');
+            }
+            return;
+        }
+
+        // On mobile: return to messages list or previous route
+        if (window.history.state && window.history.state.idx > 0) {
+            navigate(-1);
+        } else {
+            const lastPage = sessionStorage.getItem('last_app_page');
+            if (lastPage && lastPage !== '/messages' && !lastPage.startsWith('/chat/')) {
+                navigate(lastPage, { replace: true });
+            } else {
+                navigate('/messages', { replace: true });
+            }
+        }
     };
 
+    // Reset room state immediately on chat switch
     useEffect(() => {
-        scrollToBottom();
-    }, [messages]);
+        if (prevRoomIdRef.current !== roomId) {
+            prevRoomIdRef.current = roomId;
+            isInitialRoomLoad.current = true;
+            setMessages([]);
+            setSelectedMsgs([]);
+            prevMsgCountRef.current = 0;
+
+            // Optimistically update other user info if available in usersMap
+            const otherUserId = roomId?.split('_').find(id => id !== currentUser?.uid);
+            if (otherUserId && usersMap[otherUserId]) {
+                setOtherUser(usersMap[otherUserId]);
+            }
+        }
+    }, [roomId, currentUser, usersMap]);
+
+    // Instant jump to bottom on room switch/initial load; smooth scroll ONLY on new message
+    useLayoutEffect(() => {
+        const scrollEl = messagesScrollRef.current;
+        if (!scrollEl) return;
+
+        if (isInitialRoomLoad.current) {
+            // Direct jump to bottom with zero smooth animation
+            scrollEl.scrollTop = scrollEl.scrollHeight;
+
+            if (messages.length > 0) {
+                requestAnimationFrame(() => {
+                    if (messagesScrollRef.current) {
+                        messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
+                    }
+                });
+                isInitialRoomLoad.current = false;
+            }
+        } else {
+            // Only auto-scroll when a new message is appended
+            if (messages.length > prevMsgCountRef.current) {
+                const lastMsg = messages[messages.length - 1];
+                const isMe = lastMsg?.senderId === currentUser?.uid;
+                const isNearBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 250;
+
+                if (isMe || isNearBottom) {
+                    scrollEl.scrollTo({
+                        top: scrollEl.scrollHeight,
+                        behavior: 'smooth'
+                    });
+                }
+            }
+        }
+        prevMsgCountRef.current = messages.length;
+    }, [messages, currentUser]);
 
     // Mark messages as read and setup room
     useEffect(() => {
@@ -152,8 +247,23 @@ const ChatRoom = () => {
                 const roomRef = doc(db, 'chatRooms', roomId);
                 const roomSnap = await getDoc(roomRef);
 
+                // Security check: verify current user is authorized to view this room
+                if (roomSnap.exists()) {
+                    const roomData = roomSnap.data();
+                    if (!roomData.members?.includes(currentUser.uid)) {
+                        console.warn("Unauthorized access attempt to chat room:", roomId);
+                        if (isMounted) navigate('/messages', { replace: true });
+                        return;
+                    }
+                }
+
                 // Fetch other user profile
                 const otherUserId = roomId.split('_').find(id => id !== currentUser.uid);
+                if (!otherUserId && !targetUid) {
+                    console.warn("Invalid chat room participants:", roomId);
+                    if (isMounted) navigate('/messages', { replace: true });
+                    return;
+                }
                 if (otherUserId) {
                     const userSnap = await getDoc(doc(db, 'users', otherUserId));
                     if (userSnap.exists()) {
@@ -495,15 +605,12 @@ const ChatRoom = () => {
     }, [currentUser, roomId]);
 
     if (loading || !isRoomReady) {
-        return (
-            <div className="container" style={{ paddingTop: '5rem', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-                <UniqueLoader label="Entering chat room..." />
-            </div>
-        );
+        return <ChatRoomSkeleton />;
     }
 
     return (
         <div className="chat-room-container">
+            <SEO title={otherUser?.name ? `Chat with ${otherUser.name} – Noteground` : "Study Chat Room – Noteground"} description="Chat and share study resources, questions, and course materials with classmates in real-time on Noteground." />
             <style>{`
                 .chat-room-container {
                     position: fixed;
@@ -574,22 +681,21 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-title {
-                    font-size: 1.15rem;
-                    font-weight: 800;
+                    font-size: 1.1rem;
+                    font-weight: 650;
                     color: #0f172a;
                     margin: 0;
-                    letter-spacing: -0.02em;
+                    letter-spacing: -0.01em;
                 }
 
                 .sidebar-count-pill {
                     font-size: 0.7rem;
-                    font-weight: 800;
-                    background: rgba(244, 63, 94, 0.05);
+                    font-weight: 550;
+                    background: #f1f5f9;
                     padding: 3px 10px;
                     border-radius: 20px;
-                    color: #f43f5e;
-                    border: 1px solid rgba(244, 63, 94, 0.12);
-                    box-shadow: inset 1px 1px 2px rgba(244, 63, 94, 0.05);
+                    color: #475569;
+                    border: 1px solid #e2e8f0;
                 }
 
                 .sidebar-search-container {
@@ -600,21 +706,21 @@ const ChatRoom = () => {
                 .sidebar-search-input {
                     width: 100%;
                     padding: 0.55rem 1rem 0.55rem 2.2rem;
-                    border-radius: 8px;
-                    border: 1px solid #cbd5e1;
+                    border-radius: 10px;
+                    border: 1px solid #e2e8f0;
                     background: #f8fafc;
                     font-size: 0.85rem;
-                    font-weight: 500;
+                    font-weight: 450;
                     outline: none;
                     transition: all 0.2s ease;
-                    box-shadow: inset 2px 2px 5px rgba(0, 0, 0, 0.05), inset -2px -2px 5px rgba(255, 255, 255, 0.7);
+                    box-shadow: inset 1px 1px 3px rgba(0, 0, 0, 0.04);
                     color: #0f172a;
                 }
 
                 .sidebar-search-input:focus {
-                    border-color: #f43f5e;
+                    border-color: #6366f1;
                     background: white;
-                    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.1), inset 1px 1.5px 3px rgba(0, 0, 0, 0.03);
+                    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1), inset 1px 1px 2px rgba(0, 0, 0, 0.02);
                 }
 
                 .sidebar-search-icon {
@@ -622,7 +728,7 @@ const ChatRoom = () => {
                     left: 1.85rem;
                     top: 50%;
                     transform: translateY(-50%);
-                    color: #64748b;
+                    color: #94a3b8;
                 }
 
                 .sidebar-filter-chips {
@@ -633,24 +739,24 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-chip-btn {
-                    padding: 0.4rem 0.8rem;
+                    padding: 0.35rem 0.75rem;
                     border-radius: 50px;
-                    border: 1px solid #cbd5e1;
+                    border: 1px solid #e2e8f0;
                     background: #ffffff;
                     font-size: 0.72rem;
-                    font-weight: 800;
-                    color: #475569;
+                    font-weight: 550;
+                    color: #64748b;
                     cursor: pointer;
                     display: flex;
                     align-items: center;
                     gap: 4px;
                     transition: all 0.2s ease;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.03), inset 0 1px 0 rgba(255,255,255,1);
+                    box-shadow: 0 1px 2px rgba(0,0,0,0.02);
                 }
 
                 .sidebar-chip-btn:hover {
                     background: #f8fafc;
-                    border-color: #94a3b8;
+                    border-color: #cbd5e1;
                     color: #0f172a;
                 }
 
@@ -658,7 +764,7 @@ const ChatRoom = () => {
                     background: #0f172a !important;
                     color: white !important;
                     border-color: #0f172a !important;
-                    box-shadow: inset 0 2px 4px rgba(0,0,0,0.2) !important;
+                    box-shadow: 0 1px 3px rgba(0,0,0,0.1) !important;
                 }
 
                 .sidebar-rooms-list {
@@ -674,23 +780,23 @@ const ChatRoom = () => {
                     display: flex;
                     align-items: center;
                     gap: 0.85rem;
-                    padding: 0.75rem;
-                    border-radius: 8px;
+                    padding: 0.75rem 0.85rem;
+                    border-radius: 12px;
                     cursor: pointer;
-                    transition: all 0.2s ease;
+                    transition: all 0.18s ease;
                     background: transparent;
                     border: 1px solid transparent;
                 }
 
                 .sidebar-room-item:hover {
                     background: #f8fafc;
-                    border-color: #e2e8f0;
+                    border-color: #f1f5f9;
                 }
 
                 .sidebar-room-item-active {
-                    background: #ffffff !important;
+                    background: #f1f5f9 !important;
                     border-color: #e2e8f0 !important;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.04), inset 3px 0 0 #f43f5e;
+                    box-shadow: 0 1px 3px rgba(0,0,0,0.03) !important;
                 }
 
                 .sidebar-room-details {
@@ -706,8 +812,8 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-room-name {
-                    font-weight: 800;
-                    font-size: 0.85rem;
+                    font-weight: 600;
+                    font-size: 0.86rem;
                     color: #0f172a;
                     white-space: nowrap;
                     overflow: hidden;
@@ -717,7 +823,7 @@ const ChatRoom = () => {
                 .sidebar-room-time {
                     font-size: 0.65rem;
                     color: #94a3b8;
-                    font-weight: 600;
+                    font-weight: 450;
                 }
 
                 .sidebar-room-sub {
@@ -729,6 +835,7 @@ const ChatRoom = () => {
                 .sidebar-room-last {
                     font-size: 0.72rem;
                     color: #64748b;
+                    font-weight: 400;
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
@@ -737,32 +844,32 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-room-last-unread {
-                    font-weight: 700;
+                    font-weight: 550;
                     color: #0f172a;
                 }
 
                 .sidebar-unread-badge {
-                    background: #f43f5e;
+                    background: #0f172a;
                     color: white;
                     border-radius: 50px;
                     padding: 2px 6px;
                     font-size: 0.62rem;
-                    font-weight: 900;
+                    font-weight: 650;
                     min-width: 16px;
                     text-align: center;
-                    box-shadow: 0 2px 4px rgba(244, 63, 94, 0.2);
                 }
 
                 /* Chat Right Main Header */
                 .chat-main-header {
-                    height: 60px;
-                    padding: 0 1.25rem;
+                    height: 62px;
+                    padding: 0 1.5rem;
                     display: flex;
                     align-items: center;
-                    gap: 0.75rem;
-                    border-bottom: 1px solid rgba(0,0,0,0.05);
-                    background: rgba(255, 255, 255, 0.85);
-                    backdrop-filter: blur(10px);
+                    gap: 0.85rem;
+                    border-bottom: 1px solid rgba(0,0,0,0.06);
+                    background: rgba(255, 255, 255, 0.9);
+                    backdrop-filter: blur(12px);
+                    -webkit-backdrop-filter: blur(12px);
                     flex-shrink: 0;
                     width: 100%;
                     max-width: 100%;
@@ -798,8 +905,8 @@ const ChatRoom = () => {
                 }
 
                 .chat-header-user-info h2 {
-                    font-size: 0.95rem;
-                    font-weight: 800;
+                    font-size: 0.96rem;
+                    font-weight: 600;
                     color: #0f172a;
                     margin: 0 0 0.1rem 0;
                     white-space: nowrap;
@@ -808,8 +915,8 @@ const ChatRoom = () => {
                 }
 
                 .chat-header-user-info span {
-                    font-size: 0.65rem;
-                    font-weight: 800;
+                    font-size: 0.68rem;
+                    font-weight: 500;
                 }
 
                 .chat-header-user-info span.online {
@@ -828,21 +935,20 @@ const ChatRoom = () => {
                 }
 
                 .selected-msgs-count {
-                    background: #f43f5e;
+                    background: #0f172a;
                     color: white;
                     padding: 2px 10px;
                     border-radius: 12px;
-                    font-size: 0.85rem;
-                    font-weight: 900;
-                    box-shadow: 0 2px 4px rgba(244, 63, 94, 0.2);
+                    font-size: 0.8rem;
+                    font-weight: 600;
                 }
 
                 .btn-select-all {
-                    background: rgba(244, 63, 94, 0.08);
-                    border: 1px solid rgba(244, 63, 94, 0.2);
-                    color: #f43f5e;
+                    background: #f1f5f9;
+                    border: 1px solid #cbd5e1;
+                    color: #475569;
                     font-size: 0.7rem;
-                    font-weight: 900;
+                    font-weight: 600;
                     cursor: pointer;
                     padding: 6px 12px;
                     border-radius: 50px;
@@ -852,35 +958,30 @@ const ChatRoom = () => {
                     transition: all 0.2s ease;
                     text-transform: uppercase;
                     letter-spacing: 0.5px;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.02);
                 }
 
                 .btn-select-all:hover {
-                    background: #f43f5e;
-                    color: white;
-                    border-color: #f43f5e;
-                    box-shadow: 0 2px 6px rgba(244, 63, 94, 0.15);
+                    background: #e2e8f0;
+                    color: #0f172a;
                 }
 
                 .btn-multi-delete {
-                    padding: 0.5rem 1rem;
+                    padding: 0.45rem 0.9rem;
                     border-radius: 50px;
                     background: #ef4444;
                     color: white;
                     border: none;
-                    font-weight: 800;
-                    font-size: 0.8rem;
+                    font-weight: 600;
+                    font-size: 0.78rem;
                     display: flex;
                     align-items: center;
                     gap: 6px;
                     cursor: pointer;
-                    box-shadow: 0 4px 12px rgba(239, 68, 68, 0.25), inset 0 1px 0 rgba(255,255,255,0.2);
                     transition: all 0.2s ease;
                 }
 
                 .btn-multi-delete:hover {
                     background: #dc2626;
-                    box-shadow: 0 6px 14px rgba(239, 68, 68, 0.35), inset 0 1px 0 rgba(255,255,255,0.25);
                 }
 
                 /* Messages Area */
@@ -896,17 +997,18 @@ const ChatRoom = () => {
                     position: absolute;
                     inset: 0;
                     overflow-y: auto;
-                    padding: 1.25rem;
+                    padding: 1.25rem 1.5rem;
                     display: flex;
                     flex-direction: column;
                     gap: 0.75rem;
                     touch-action: pan-y;
+                    scroll-behavior: auto !important;
                 }
 
                 .chat-encryption-badge {
                     text-align: center;
                     padding: 0.5rem 0;
-                    opacity: 0.7;
+                    opacity: 0.85;
                 }
 
                 .encryption-pill {
@@ -914,17 +1016,17 @@ const ChatRoom = () => {
                     align-items: center;
                     gap: 6px;
                     background: #ffffff;
-                    border: 1px solid rgba(0, 0, 0, 0.05);
-                    padding: 0.4rem 0.8rem;
+                    border: 1px solid #e2e8f0;
+                    padding: 0.35rem 0.85rem;
                     border-radius: 50px;
-                    font-size: 0.7rem;
+                    font-size: 0.72rem;
                     color: #64748b;
-                    font-weight: 800;
-                    box-shadow: inset 1px 1px 3px rgba(0,0,0,0.02), 0 1px 2px rgba(0,0,0,0.03);
+                    font-weight: 450;
+                    box-shadow: 0 1px 2px rgba(0,0,0,0.03);
                 }
 
                 .message-bubble-wrapper {
-                    max-width: 85%;
+                    max-width: 75%;
                     display: flex;
                     flex-direction: column;
                     position: relative;
@@ -941,35 +1043,35 @@ const ChatRoom = () => {
                 }
 
                 .message-bubble {
-                    padding: 0.75rem 1rem;
-                    font-size: 0.875rem;
-                    font-weight: 500;
-                    line-height: 1.4;
+                    padding: 0.7rem 1rem;
+                    font-size: 0.88rem;
+                    font-weight: 400;
+                    line-height: 1.45;
                     word-break: break-word;
                     transition: all 0.2s ease;
                     position: relative;
                 }
 
                 .message-bubble.me {
-                    border-radius: 20px 20px 4px 20px;
+                    border-radius: 18px 18px 4px 18px;
                     background: #0f172a;
                     color: white;
-                    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.12), inset 0 2px 4px rgba(255, 255, 255, 0.15);
+                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
                 }
 
                 .message-bubble.them {
-                    border-radius: 20px 20px 20px 4px;
-                    background: white;
+                    border-radius: 18px 18px 18px 4px;
+                    background: #ffffff;
                     color: #0f172a;
                     border: 1px solid #e2e8f0;
-                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.02), inset 0 1px 2px rgba(255, 255, 255, 0.9);
+                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
                 }
 
                 .message-bubble.selected {
-                    background: rgba(244, 63, 94, 0.05) !important;
-                    color: #f43f5e !important;
-                    border: 1px solid #f43f5e !important;
-                    box-shadow: 0 0 0 2px #f43f5e, inset 0 1px 2px rgba(244, 63, 94, 0.05) !important;
+                    background: rgba(99, 102, 241, 0.08) !important;
+                    color: #4f46e5 !important;
+                    border: 1px solid #6366f1 !important;
+                    box-shadow: 0 0 0 2px #6366f1 !important;
                 }
 
                 .message-check-icon {
@@ -977,7 +1079,7 @@ const ChatRoom = () => {
                     top: -8px;
                     background: white;
                     border-radius: 50%;
-                    color: #f43f5e;
+                    color: #6366f1;
                     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
                 }
 
@@ -990,78 +1092,80 @@ const ChatRoom = () => {
                 }
 
                 .message-time {
-                    font-size: 0.6rem;
+                    font-size: 0.65rem;
                     color: #94a3b8;
-                    margin-top: 3px;
-                    font-weight: 700;
+                    margin-top: 4px;
+                    font-weight: 450;
                 }
 
                 /* Input footer */
                 .chat-input-footer {
-                    padding: 0.75rem 1rem;
-                    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
-                    background: rgba(255, 255, 255, 0.85);
+                    padding: 0.85rem 1.25rem;
+                    padding-bottom: calc(0.85rem + env(safe-area-inset-bottom));
+                    background: rgba(255, 255, 255, 0.9);
                     backdrop-filter: blur(15px);
+                    -webkit-backdrop-filter: blur(15px);
                     flex-shrink: 0;
-                    border-top: 1px solid rgba(0,0,0,0.05);
+                    border-top: 1px solid rgba(0,0,0,0.06);
                     width: 100%;
                     max-width: 100%;
                     z-index: 20;
                 }
 
                 .chat-textarea {
-                    padding: 10px 1rem !important;
-                    padding-right: 1rem !important;
+                    padding: 11px 1.25rem !important;
                     min-height: 44px !important;
                     max-height: 120px !important;
                     font-size: 0.9rem !important;
+                    font-weight: 400 !important;
                     width: 100% !important;
-                    border: none !important;
+                    border: 1px solid #e2e8f0 !important;
+                    border-radius: 22px !important;
                     outline: none !important;
                     resize: none !important;
                     overflow: hidden !important;
-                    background: #f1f5f9 !important;
-                    box-shadow: inset 2px 3px 6px rgba(0, 0, 0, 0.06), inset -1px -1px 3px rgba(255,255,255,0.7) !important;
+                    background: #f8fafc !important;
+                    box-shadow: inset 1px 1px 3px rgba(0, 0, 0, 0.04) !important;
                     color: #0f172a !important;
-                    transition: border-radius 0.2s ease, background-color 0.2s ease !important;
+                    transition: all 0.2s ease !important;
                     display: block !important;
                     line-height: 1.4 !important;
                 }
 
                 .chat-textarea:focus {
                     background: white !important;
-                    box-shadow: inset 1.5px 2px 4px rgba(0, 0, 0, 0.04), 0 0 0 2.5px rgba(15, 23, 42, 0.08) !important;
+                    border-color: #cbd5e1 !important;
+                    box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.02), 0 0 0 3px rgba(15, 23, 42, 0.05) !important;
                 }
 
                 .btn-send-message {
-                    width: 44px;
-                    height: 44px;
+                    width: 42px;
+                    height: 42px;
                     border-radius: 50%;
-                    background: #f43f5e;
+                    background: #0f172a;
                     color: #fff;
                     border: none;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    box-shadow: 0 4px 10px rgba(244, 63, 94, 0.3), inset 0 2px 4px rgba(255, 255, 255, 0.2);
+                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
                     transition: all 0.2s ease;
                     flex-shrink: 0;
                 }
 
                 .btn-send-message:hover:not(:disabled) {
-                    background: #e11d48;
+                    background: #1e293b;
                     transform: translateY(-1px);
-                    box-shadow: 0 6px 14px rgba(244, 63, 94, 0.4), inset 0 2px 4px rgba(255, 255, 255, 0.25);
+                    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
                 }
 
                 .btn-send-message:active:not(:disabled) {
                     transform: translateY(1px);
-                    box-shadow: 0 2px 6px rgba(244, 63, 94, 0.25);
                 }
 
                 .btn-send-message:disabled {
-                    opacity: 0.4;
+                    opacity: 0.35;
                     cursor: not-allowed;
                     background: #cbd5e1;
                     box-shadow: none;
@@ -1085,11 +1189,11 @@ const ChatRoom = () => {
                 <div className="sidebar-header">
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
                         <button 
-                            onClick={() => navigate('/')} 
+                            onClick={handleBack} 
                             className="sidebar-back-btn"
-                            title="Back to Home"
+                            title="Back"
                         >
-                            <ChevronLeft size={20} strokeWidth={2.5} />
+                            <ChevronLeft size={18} strokeWidth={2} />
                         </button>
                         <h2 className="sidebar-title">Chats</h2>
                     </div>
@@ -1136,7 +1240,11 @@ const ChatRoom = () => {
                         return (
                             <div 
                                 key={room.id}
-                                onClick={() => navigate(`/chat/${room.id}`)}
+                                onClick={() => {
+                                    if (room.id !== roomId) {
+                                        navigate(`/chat/${room.id}`, { replace: true });
+                                    }
+                                }}
                                 className={`sidebar-room-item ${isActive ? 'sidebar-room-item-active' : ''}`}
                             >
                                 <Avatar 
@@ -1178,7 +1286,7 @@ const ChatRoom = () => {
                             <X size={20} />
                         </button>
                     ) : (
-                        <button onClick={() => navigate('/messages')} className="chat-room-back-btn chat-header-btn">
+                        <button onClick={handleBack} className="chat-room-back-btn chat-header-btn" title="Back">
                             <ChevronLeft size={20} />
                         </button>
                     )}
@@ -1223,7 +1331,7 @@ const ChatRoom = () => {
 
                 {/* Messages Area - Fills the middle and scrolls */}
                 <div className="chat-messages-container">
-                    <div className="chat-messages-scroll custom-scrollbar">
+                    <div ref={messagesScrollRef} className="chat-messages-scroll custom-scrollbar" style={{ scrollBehavior: 'auto' }}>
                         <div className="chat-encryption-badge">
                             <div className="encryption-pill">
                                 <Info size={12} /> Messages are end-to-end encrypted
@@ -1237,8 +1345,8 @@ const ChatRoom = () => {
                                 return (
                                     <motion.div
                                         key={msg.id}
-                                        layout
-                                        initial={{ opacity: 0, scale: 0.9, y: 10 }}
+                                        layout={!isInitialRoomLoad.current}
+                                        initial={isInitialRoomLoad.current ? false : { opacity: 0, scale: 0.9, y: 10 }}
                                         animate={{
                                             opacity: 1,
                                             scale: isSelected ? 0.98 : 1,

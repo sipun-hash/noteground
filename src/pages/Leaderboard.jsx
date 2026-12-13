@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { UniqueLoader } from '../components/Feedback';
 import VerifiedBadge from '../components/VerifiedBadge';
+import { cacheService } from '../services/cacheService';
 
 const DropdownItem = ({ label, isActive, onClick }) => (
     <motion.div
@@ -59,9 +60,15 @@ const Leaderboard = () => {
     
     const { currentUser, userProfile } = useAuth();
     const navigate = useNavigate();
-    const [rawUsers, setRawUsers] = useState([]);
-    const [rawNotes, setRawNotes] = useState([]);
-    const [loading, setLoading] = useState(true);
+
+    // In-memory cache for instant return
+    const cachedUsers = cacheService.get('leaderboard:users') || [];
+    const cachedNotes = cacheService.get('leaderboard:notes') || [];
+    const hasWarmCache = cachedUsers.length > 0 && cachedNotes.length > 0;
+
+    const [rawUsers, setRawUsers] = useState(cachedUsers);
+    const [rawNotes, setRawNotes] = useState(cachedNotes);
+    const [loading, setLoading] = useState(!hasWarmCache);
     const [timeFilter, setTimeFilter] = useState('all'); // all, month
     const [subjectFilter, setSubjectFilter] = useState('all');
     const [isSubjectDropdownOpen, setIsSubjectDropdownOpen] = useState(false);
@@ -69,10 +76,15 @@ const Leaderboard = () => {
 
     useEffect(() => {
         const uSub = onSnapshot(collection(db, 'users'), snap => {
-            setRawUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+            const users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            setRawUsers(users);
+            cacheService.set('leaderboard:users', users, 3 * 60 * 1000);
         }, (err) => console.warn("Leaderboard users fetch failed:", err));
+
         const nSub = onSnapshot(collection(db, 'notes'), snap => {
-            setRawNotes(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+            const notes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            setRawNotes(notes);
+            cacheService.set('leaderboard:notes', notes, 3 * 60 * 1000);
             setLoading(false);
         }, (err) => {
             console.warn("Leaderboard notes fetch failed:", err);

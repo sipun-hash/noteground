@@ -102,7 +102,7 @@ const ReferralBanner = () => {
                                     boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
                                     display: 'flex'
                                 }}>
-                                    <img src="https://upload.wikimedia.org/wikipedia/en/4/41/Flag_of_India.svg" alt="India Flag" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                    <img src="https://upload.wikimedia.org/wikipedia/en/4/41/Flag_of_India.svg" alt="India Flag" style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
                                 </div>
                             </div>
                             <p className="version-tag">v1.2.4</p>
@@ -145,6 +145,7 @@ const ReferralBanner = () => {
                                 filter: 'grayscale(0.1) brightness(1.05)',
                                 transform: 'translateZ(0)' // GPU acceleration
                             }}
+                            loading="lazy"
                         />
                     </motion.div>
                 </div>

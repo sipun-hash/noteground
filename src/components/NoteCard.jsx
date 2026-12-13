@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { ConfirmModal } from './Feedback';
 import VerifiedBadge from './VerifiedBadge';
 import { downloadFile } from '../services/download';
+import { buildPreDownloadSpecs } from '../utils/pdfMetadata';
 
 const NoteCard = ({ note, compact = false }) => {
     const navigate = useNavigate();
@@ -21,6 +22,8 @@ const NoteCard = ({ note, compact = false }) => {
     const thumb = (url) => url
         ? url.replace('.pdf', '.jpg').replace('/upload/', '/upload/w_500,h_500,c_limit,pg_1,q_auto,f_auto/')
         : null;
+
+    const specs = buildPreDownloadSpecs(note);
 
     const ratingValues = note.ratings ? Object.values(note.ratings) : [];
     const avgRating = ratingValues.length ? (ratingValues.reduce((a, b) => a + b, 0) / ratingValues.length).toFixed(1) : 0;
@@ -118,7 +121,7 @@ const NoteCard = ({ note, compact = false }) => {
                     <span style={{
                         background: 'var(--primary)', color: '#fff',
                         padding: '0.2rem 0.6rem', borderRadius: '50px',
-                        fontSize: '0.52rem', fontWeight: '900', letterSpacing: '0.5px',
+                        fontSize: '0.52rem', fontWeight: '700', letterSpacing: '0.5px',
                         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                         maxWidth: '120px', display: 'inline-block'
                     }}>
@@ -150,7 +153,7 @@ const NoteCard = ({ note, compact = false }) => {
                 {/* Title: Pushes footer down but stays consistent */}
                 <h3 style={{
                     fontSize: compact ? '0.8rem' : '0.9rem',
-                    fontWeight: '800', lineHeight: 1.3,
+                    fontWeight: '600', lineHeight: 1.3,
                     minHeight: '2.6em', // Reserve space for 2 lines
                     display: '-webkit-box', WebkitLineClamp: 2,
                     WebkitBoxOrient: 'vertical', overflow: 'hidden',
@@ -158,6 +161,20 @@ const NoteCard = ({ note, compact = false }) => {
                 }}>
                     {note.title}
                 </h3>
+
+                {specs.summaryLine && (
+                    <div style={{
+                        fontSize: '0.62rem',
+                        fontWeight: 700,
+                        color: specs.clarityMode === 'searchable' ? '#047857' : specs.clarityMode === 'scanned' ? '#b45309' : 'var(--text-muted)',
+                        marginTop: '0.2rem',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis'
+                    }}>
+                        {specs.summaryLine}
+                    </div>
+                )}
 
                 {/* Footer: Date & Download - Pinned to bottom */}
                 <div style={{
@@ -169,11 +186,11 @@ const NoteCard = ({ note, compact = false }) => {
                     borderTop: '1px solid rgba(0,0,0,0.03)' // Subtle separator for card balance
                 }}>
                     <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                        <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '3px' }}>
                             <Clock size={11} /> {note.createdAt?.toDate ? note.createdAt.toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Just now'}
                         </span>
                         {avgRating > 0 && (
-                            <span style={{ fontSize: '0.65rem', color: '#f59e0b', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '3px' }} title="Average Rating">
+                            <span style={{ fontSize: '0.65rem', color: '#f59e0b', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '3px' }} title="Average Rating">
                                 <Star size={11} fill="currentColor" /> {avgRating}
                             </span>
                         )}

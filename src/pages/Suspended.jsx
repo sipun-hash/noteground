@@ -42,7 +42,6 @@ const Suspended = () => {
             flexDirection: 'column', 
             alignItems: 'center', 
             justifyContent: 'center', 
-            minHeight: '100vh', 
             minHeight: '100dvh',
             background: 'var(--bg-main)', 
             textAlign: 'center', 

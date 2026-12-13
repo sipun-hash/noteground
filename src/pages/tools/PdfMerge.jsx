@@ -63,7 +63,6 @@ const SortableFileItem = ({ file, index, onRemove }) => {
             {...attributes}
             {...listeners}
         >
-            <SEO title="Merge PDF Files Online for Free" description="Merge PDF Files Online for Free quickly and securely right in your browser. No installation required. Free tools by Noteground." />
             <div className="drag-handle" style={{ cursor: isDragging ? 'grabbing' : 'grab', color: '#94a3b8', padding: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <GripVertical size={18} />
             </div>
@@ -550,6 +549,7 @@ const PdfMerge = () => {
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
 
             setSuccess("PDF files successfully combined!");
             setTimeout(() => setSuccess(null), 3000);
@@ -567,6 +567,7 @@ const PdfMerge = () => {
 
     return (
         <main className="container pop-in pdf-merge-container" style={{ paddingBottom: '8rem' }}>
+            <SEO title="Merge PDF Files Online for Free – PDF Merger" description="Merge PDF Files Online for Free quickly and securely right in your browser. No installation required. Free tools by Noteground." />
             <div className="compact-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'white', border: '1px solid #e2e8f0', borderInlineStart: '4px solid #f43f5e', boxShadow: '0 4px 12px rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <button onClick={() => navigate('/workspace')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', background: '#f1f5f9', border: 'none', borderRadius: '50%', cursor: 'pointer', transition: 'all 0.2s' }} className="btn-back-compact" title="Back">

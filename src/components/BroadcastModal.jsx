@@ -2,19 +2,24 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useConfig } from '../context/ConfigContext';
 import { X, Bell, ExternalLink, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { throttle } from '../utils/throttle';
 
 const BroadcastModal = ({ previewData = null, onPreviewClose = null }) => {
     const config = useConfig();
     const [isVisible, setIsVisible] = useState(false);
+    const [isExpired, setIsExpired] = useState(false);
     
     // Use preview data if provided, otherwise fallback to global config
     const broadcast = previewData || config?.broadcast;
-    const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+    const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 768);
 
     useEffect(() => {
-        const handleResize = () => setIsMobile(window.innerWidth <= 768);
+        const handleResize = throttle(() => setIsMobile(window.innerWidth <= 768), 150);
         window.addEventListener('resize', handleResize);
-        return () => window.removeEventListener('resize', handleResize);
+        return () => {
+            window.removeEventListener('resize', handleResize);
+            handleResize.cancel();
+        };
     }, []);
 
     useEffect(() => {
@@ -24,6 +29,7 @@ const BroadcastModal = ({ previewData = null, onPreviewClose = null }) => {
         if (previewData) {
             // Instant show for preview
             setIsVisible(true);
+            setIsExpired(false);
             return;
         }
 
@@ -35,8 +41,10 @@ const BroadcastModal = ({ previewData = null, onPreviewClose = null }) => {
 
             // Expiration Check: Do not show if expiration time has passed
             if (broadcast.expiresAt && Date.now() > broadcast.expiresAt) {
+                setIsExpired(true);
                 return;
             }
+            setIsExpired(false);
 
             const dismissedId = localStorage.getItem('dismissed_broadcast');
             const sessionDismissedId = sessionStorage.getItem('dismissed_broadcast_session');
@@ -66,7 +74,6 @@ const BroadcastModal = ({ previewData = null, onPreviewClose = null }) => {
         }
     };
 
-    const isExpired = broadcast?.expiresAt && Date.now() > broadcast.expiresAt;
     if (!broadcast || (!previewData && (!broadcast.active || isExpired))) return null;
 
     return (

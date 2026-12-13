@@ -7,15 +7,18 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, Link } from 'react-router-dom';
 import { useConfig } from '../context/ConfigContext';
 import { useAuth } from '../context/AuthContext';
-import { UniqueLoader, ConfirmModal } from '../components/Feedback';
+import { ConfirmModal } from '../components/Feedback';
+import { NoteCardSkeleton } from '../components/Skeleton';
 import FeatureSlider from '../components/FeatureSlider';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { downloadFile } from '../services/download';
 import NoteCard from '../components/NoteCard';
+import CantFindNoteCard from '../components/CantFindNoteCard';
 import ReferralBanner from '../components/ReferralBanner';
 import RotatingPlaceholder from '../components/RotatingPlaceholder';
 import { useNotesCache } from '../context/NotesContext';
-
+import { useDebounce } from '../hooks/useDebounce';
+import { throttle } from '../utils/throttle';
 
 const WorkspacePromo = () => {
     const navigate = useNavigate();
@@ -139,16 +142,51 @@ const WorkspacePromo = () => {
         }
     ];
 
-    const scroll = (direction) => {
-        if (scrollRef.current) {
-            const { scrollLeft, clientWidth } = scrollRef.current;
-            const scrollAmount = clientWidth * 0.7;
-            scrollRef.current.scrollTo({
-                left: direction === 'left' ? scrollLeft - scrollAmount : scrollLeft + scrollAmount,
-                behavior: 'smooth'
-            });
-        }
-    };
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+
+        let animationFrameId;
+        let isPaused = false;
+
+        const handleMouseEnter = () => { isPaused = true; };
+        const handleMouseLeave = () => { isPaused = false; };
+        const handleTouchStart = () => { isPaused = true; };
+        const handleTouchEnd = () => { isPaused = false; };
+
+        const handleScroll = () => {
+            const halfScrollWidth = el.scrollWidth / 2;
+            if (el.scrollLeft >= halfScrollWidth) {
+                el.scrollLeft -= halfScrollWidth;
+            } else if (el.scrollLeft <= 0) {
+                el.scrollLeft += halfScrollWidth;
+            }
+        };
+
+        el.addEventListener('mouseenter', handleMouseEnter);
+        el.addEventListener('mouseleave', handleMouseLeave);
+        el.addEventListener('touchstart', handleTouchStart, { passive: true });
+        el.addEventListener('touchend', handleTouchEnd, { passive: true });
+        el.addEventListener('scroll', handleScroll, { passive: true });
+
+        const step = () => {
+            if (!isPaused) {
+                el.scrollLeft += 0.85; // Butter-smooth autoscroll speed
+            }
+            animationFrameId = requestAnimationFrame(step);
+        };
+
+        animationFrameId = requestAnimationFrame(step);
+
+        return () => {
+            cancelAnimationFrame(animationFrameId);
+            el.removeEventListener('mouseenter', handleMouseEnter);
+            el.removeEventListener('mouseleave', handleMouseLeave);
+            el.removeEventListener('touchstart', handleTouchStart);
+            el.removeEventListener('touchend', handleTouchEnd);
+            el.removeEventListener('scroll', handleScroll);
+        };
+    }, []);
 
     return (
         <section className="workspace-promo-container">
@@ -196,59 +234,11 @@ const WorkspacePromo = () => {
                         }}>
                             Workspace Tools
                         </h3>
-                        </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                        {/* Scroll Chevrons */}
-                        <div style={{ display: 'flex', gap: '0.35rem' }} className="hide-on-mobile">
-                            <button 
-                                onClick={() => scroll('left')}
-                                style={{
-                                    width: '28px',
-                                    height: '28px',
-                                    borderRadius: '50%',
-                                    background: 'white',
-                                    border: '1px solid rgba(0,0,0,0.06)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    color: 'var(--text-main)',
-                                    boxShadow: '0 1px 4px rgba(0,0,0,0.04)',
-                                    transition: 'all 0.2s',
-                                    cursor: 'pointer',
-                                    padding: 0
-                                }}
-                                onMouseOver={(e) => e.currentTarget.style.background = '#f8fafc'}
-                                onMouseOut={(e) => e.currentTarget.style.background = 'white'}
-                            >
-                                <ChevronLeft size={13} />
-                            </button>
-                            <button 
-                                onClick={() => scroll('right')}
-                                style={{
-                                    width: '28px',
-                                    height: '28px',
-                                    borderRadius: '50%',
-                                    background: 'white',
-                                    border: '1px solid rgba(0,0,0,0.06)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    color: 'var(--text-main)',
-                                    boxShadow: '0 1px 4px rgba(0,0,0,0.04)',
-                                    transition: 'all 0.2s',
-                                    cursor: 'pointer',
-                                    padding: 0
-                                }}
-                                onMouseOver={(e) => e.currentTarget.style.background = '#f8fafc'}
-                                onMouseOut={(e) => e.currentTarget.style.background = 'white'}
-                            >
-                                <ChevronRight size={13} />
-                            </button>
                     </div>
 
-                        <button 
-                            onClick={() => navigate('/workspace')}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <Link 
+                            to="/workspace"
                             style={{
                                 display: 'flex',
                                 alignItems: 'center',
@@ -259,6 +249,7 @@ const WorkspacePromo = () => {
                                 borderRadius: '50px',
                                 fontWeight: '800',
                                 fontSize: '0.75rem',
+                                textDecoration: 'none',
                                 boxShadow: '0 4px 12px rgba(99, 102, 241, 0.15)',
                                 transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
                                 cursor: 'pointer',
@@ -273,8 +264,8 @@ const WorkspacePromo = () => {
                                 e.currentTarget.style.boxShadow = '0 4px 12px rgba(99, 102, 241, 0.15)';
                             }}
                         >
-                            Open Workspace <ArrowRight size={12} />
-                        </button>
+                            All Tools <ArrowRight size={13} strokeWidth={2.5} />
+                        </Link>
                     </div>
                 </div>
 
@@ -285,7 +276,7 @@ const WorkspacePromo = () => {
                     ref={scrollRef}
                     className="workspace-promo-grid"
                 >
-                    {promoTools.map((tool, idx) => {
+                    {[...promoTools, ...promoTools].map((tool, idx) => {
                         const isExternal = !!tool.url;
 
                         const cardInner = (
@@ -359,17 +350,16 @@ const WorkspacePromo = () => {
                             );
                         }
 
-                        // Internal tools: <a href> for crawlability + SPA navigate() to avoid full reload
+                        // Internal tools: Direct Link for instant navigation
                         return (
-                            <motion.a
+                            <Link
                                 key={idx}
-                                href={`/workspace/${tool.id}`}
-                                onClick={(e) => { e.preventDefault(); navigate(`/workspace/${tool.id}`); }}
-                                {...sharedProps}
-                                style={{ ...sharedProps.style, textDecoration: 'none', color: 'inherit' }}
+                                to={`/workspace/${tool.id}`}
+                                className="workspace-promo-card"
+                                style={{ ...sharedProps.style, textDecoration: 'none', color: 'inherit', display: 'block' }}
                             >
                                 {cardInner}
-                            </motion.a>
+                            </Link>
                         );
                     })}
                 </div>
@@ -453,23 +443,32 @@ const Home = () => {
         sessionStorage.setItem('home_visibleCount', visibleCount.toString());
     }, [visibleCount]);
 
+    const debouncedLogSearch = useDebounce(search, 1400);
+
+    const throttledLoadMore = useCallback(
+        throttle(() => {
+            loadMoreNotes();
+        }, 300),
+        [lastDoc, loadingMore, hasMore, filterOption]
+    );
+
     const lastNoteElementRef = useCallback(node => {
         if (loading || loadingMore || !hasMore) return;
         if (observer.current) observer.current.disconnect();
         observer.current = new IntersectionObserver(entries => {
             if (entries[0].isIntersecting) {
-                loadMoreNotes();
+                throttledLoadMore();
             }
         });
         if (node) observer.current.observe(node);
-    }, [loading, loadingMore, hasMore]);
+    }, [loading, loadingMore, hasMore, throttledLoadMore]);
 
     useEffect(() => {
-        if (!search.trim() || search.trim().length < 3) return;
-        const delayDebounceFn = setTimeout(async () => {
+        if (!debouncedLogSearch.trim() || debouncedLogSearch.trim().length < 3) return;
+        const logSearch = async () => {
             try {
                 await addDoc(collection(db, 'searchLogs'), {
-                    query: search.trim(),
+                    query: debouncedLogSearch.trim(),
                     timestamp: serverTimestamp(),
                     userEmail: currentUser?.email || 'Anonymous',
                     userId: currentUser?.uid || 'anonymous'
@@ -477,10 +476,9 @@ const Home = () => {
             } catch (error) {
                 console.error("Failed to log search", error);
             }
-        }, 1500);
-
-        return () => clearTimeout(delayDebounceFn);
-    }, [search, currentUser]);
+        };
+        logSearch();
+    }, [debouncedLogSearch, currentUser]);
 
     useEffect(() => {
         // Skip if coming back to the page with a warm cache
@@ -696,71 +694,97 @@ const Home = () => {
 
     return (
         <>
+        <SEO
+            title="Free Academic Notes & Student PDF Workspace"
+            description="Browse thousands of free student-shared academic notes on Noteground. Download verified PDFs for Maths, Physics, Chemistry, Engineering and use free PDF tools."
+            canonicalPath="/"
+            structuredData={{
+                '@context': 'https://schema.org',
+                '@type': 'WebSite',
+                name: 'Noteground',
+                alternateName: ['Noteground Notes', 'noteground.in'],
+                url: 'https://noteground.in/',
+                potentialAction: {
+                    '@type': 'SearchAction',
+                    target: 'https://noteground.in/search?q={search_term_string}',
+                    'query-input': 'required name=search_term_string'
+                }
+            }}
+        />
         <main className="container pop-in" style={{ paddingBottom: '5rem' }}>
             {/* ── Compact Hero ── */}
             <section className="hero-section">
                 <div className="hero-container">
                     <div className="hero-content">
-                        {/* Badge from Image */}
+                        {/* Refined Community Badge */}
                         <motion.div
-                            initial={{ opacity: 0, scale: 0.9 }}
-                            animate={{ opacity: 1, scale: 1 }}
+                            initial={{ opacity: 0, y: -10 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.5, ease: "easeOut" }}
                             className="hero-badge"
                             style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: '10px',
+                                gap: '8px',
                                 background: '#ffffff',
-                                padding: '4px 16px 4px 6px',
+                                padding: '5px 16px 5px 7px',
                                 borderRadius: '100px',
-                                boxShadow: '0 8px 32px rgba(0,0,0,0.04), var(--shadow-inset)',
-                                border: '1px solid #ffffff',
-                                backdropFilter: 'none',
-                                WebkitBackdropFilter: 'none'
+                                boxShadow: '0 4px 16px rgba(15, 23, 42, 0.05), var(--shadow-inset)',
+                                border: '1px solid rgba(255, 255, 255, 0.95)',
+                                marginBottom: '0.85rem'
                             }}
                         >
                             <div style={{
-                                width: '20px',
-                                height: '20px',
+                                width: '22px',
+                                height: '22px',
                                 borderRadius: '50%',
                                 background: '#0f172a',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 color: '#fff',
-                                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.3)'
+                                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.25)'
                             }}>
-                                <Star size={10} fill="currentColor" />
+                                <Star size={11} fill="#fbbf24" stroke="#fbbf24" />
                             </div>
                             <span style={{
                                 color: '#475569',
-                                fontSize: '0.65rem',
-                                fontWeight: '900',
-                                letterSpacing: '1.4px',
+                                fontSize: '0.68rem',
+                                fontWeight: '750',
+                                letterSpacing: '1.2px',
                                 textTransform: 'uppercase'
                             }}>
-                                Community Sharing Platform
+                                Noteground · Community Notes Hub
                             </span>
+                            <span style={{
+                                width: '6px',
+                                height: '6px',
+                                borderRadius: '50%',
+                                background: '#10b981',
+                                boxShadow: '0 0 8px #10b981',
+                                marginLeft: '2px'
+                            }} />
                         </motion.div>
 
+                        {/* Executive Hero Heading */}
                         <motion.h1
-                            initial={{ opacity: 0, y: 20 }}
+                            initial={{ opacity: 0, y: 16 }}
                             animate={{ opacity: 1, y: 0 }}
-                            transition={{ duration: 0.8, ease: "easeOut" }}
+                            transition={{ duration: 0.7, ease: "easeOut" }}
                             className="hero-title"
                             style={{
-                                fontWeight: '950',
-                                letterSpacing: '-0.04em',
-                                lineHeight: 1.02,
+                                fontWeight: '800',
+                                letterSpacing: '-0.035em',
+                                lineHeight: 1.08,
                                 color: '#0f172a',
-                                maxWidth: '1200px',
-                                padding: '0.5rem 0',
-                                filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.03))'
+                                maxWidth: '650px',
+                                padding: '0.2rem 0',
+                                filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.03))'
                             }}
                         >
                             {heroTitle?.split(' ').slice(0, -2).join(' ')} <br />
                             <span style={{
-                                background: 'linear-gradient(135deg, #3b82f6 0%, #06b6d4 100%)',
+                                background: 'linear-gradient(135deg, #2563eb 0%, #06b6d4 100%)',
                                 WebkitBackgroundClip: 'text',
                                 WebkitTextFillColor: 'transparent',
                                 paddingRight: '0.05em'
@@ -769,61 +793,120 @@ const Home = () => {
                             </span>
                         </motion.h1>
 
+                        {/* Refined Subtitle */}
                         <motion.p
                             initial={{ opacity: 0 }}
                             animate={{ opacity: 1 }}
+                            transition={{ duration: 0.8, delay: 0.1 }}
                             className="hero-subtitle"
                             style={{
                                 color: '#64748b',
-                                fontWeight: '600',
-                                lineHeight: '1.6',
-                                maxWidth: '600px',
+                                fontWeight: '500',
+                                lineHeight: '1.65',
+                                maxWidth: '520px',
                                 letterSpacing: '0.01em'
                             }}
                         >
                             {heroSubtitle}
                         </motion.p>
 
+                        {/* Interactive Search Bar */}
                         <div className="search-container">
-                            <div className="premium-border-wrapper" style={{ display: 'flex', position: 'relative' }}>
-                                <Search size={18} color="var(--text-muted)"
-                                    style={{ position: 'absolute', left: '1.5rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', zIndex: 4 }} />
-                                <RotatingPlaceholder items={searchItems} />
+                            <div 
+                                className="premium-border-wrapper" 
+                                onClick={() => navigate('/search')}
+                                style={{ 
+                                    display: 'flex', 
+                                    position: 'relative', 
+                                    alignItems: 'center', 
+                                    cursor: 'pointer' 
+                                }}
+                            >
+                                <Search 
+                                    size={18} 
+                                    color="var(--text-muted)"
+                                    style={{ 
+                                        position: 'absolute', 
+                                        left: '1.35rem', 
+                                        top: '50%', 
+                                        transform: 'translateY(-50%)', 
+                                        pointerEvents: 'none', 
+                                        zIndex: 4 
+                                    }} 
+                                />
+                                <RotatingPlaceholder items={searchItems} left="2.85rem" />
                                 <input
                                     type="text"
-                                    onClick={() => navigate('/search')}
                                     readOnly
                                     className="soft-input"
-                                    style={{ paddingLeft: '2.75rem', paddingRight: '1rem', fontSize: '0.9rem', paddingTop: '0.75rem', paddingBottom: '0.75rem', cursor: 'pointer', flex: 1 }}
+                                    style={{ 
+                                        paddingLeft: '2.85rem', 
+                                        paddingRight: '6.75rem', 
+                                        fontSize: '0.9rem', 
+                                        paddingTop: '0.8rem', 
+                                        paddingBottom: '0.8rem', 
+                                        cursor: 'pointer', 
+                                        flex: 1 
+                                    }}
                                 />
+                                {/* Interactive Search CTA Button */}
+                                <div 
+                                    className="search-cta-btn"
+                                    style={{
+                                        position: 'absolute',
+                                        right: '6px',
+                                        top: '50%',
+                                        transform: 'translateY(-50%)',
+                                        zIndex: 4,
+                                        background: 'linear-gradient(135deg, #2563eb 0%, #0284c7 100%)',
+                                        color: '#ffffff',
+                                        padding: '0.45rem 1rem',
+                                        borderRadius: '50px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: '700',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '5px',
+                                        boxShadow: '0 2px 8px rgba(37, 99, 235, 0.35)',
+                                        pointerEvents: 'none'
+                                    }}
+                                >
+                                    Explore <ArrowRight size={13} strokeWidth={2.5} />
+                                </div>
                             </div>
                         </div>
 
-                        {/* Compact Bounty Request Banner */}
+                    </div>
+
+                    <div className="hero-visual hide-on-mobile">
+                        {showHomeSlider && <FeatureSlider />}
+
+                        {/* Harmonious Bounty Request Banner (Desktop) */}
                         <motion.div 
                             className="hide-on-mobile"
                             onClick={() => navigate('/bounties')}
                             whileHover={{ 
                                 y: -2,
-                                boxShadow: '0 8px 20px rgba(124, 58, 237, 0.1), 0 2px 4px rgba(0, 0, 0, 0.02)',
-                                borderColor: '#d8b4fe'
+                                boxShadow: '0 10px 24px rgba(124, 58, 237, 0.12), 0 2px 6px rgba(0, 0, 0, 0.02)',
+                                borderColor: 'rgba(168, 85, 247, 0.4)'
                             }}
                             style={{
-                                marginTop: '1.25rem',
+                                marginTop: '0.75rem',
                                 width: '100%',
-                                maxWidth: '500px',
-                                background: 'linear-gradient(135deg, #faf5ff 0%, #f3e8ff 100%)',
-                                border: '1px solid #e9d5ff',
-                                borderRadius: '16px',
-                                padding: '0.85rem 1rem',
+                                maxWidth: '580px',
+                                background: 'linear-gradient(135deg, rgba(250, 245, 255, 0.9) 0%, rgba(243, 232, 255, 0.96) 100%)',
+                                backdropFilter: 'blur(8px)',
+                                border: '1px solid rgba(192, 132, 252, 0.35)',
+                                borderRadius: '18px',
+                                padding: '0.75rem 1.15rem',
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '0.75rem',
-                                boxShadow: '0 4px 12px rgba(124, 58, 237, 0.05)',
+                                gap: '0.85rem',
+                                boxShadow: '0 4px 16px rgba(124, 58, 237, 0.06)',
                                 position: 'relative',
                                 overflow: 'hidden',
                                 cursor: 'pointer',
-                                transition: 'border-color 0.25s ease, box-shadow 0.25s ease'
+                                transition: 'all 0.25s ease'
                             }}
                         >
                             {/* Glowing light effect */}
@@ -831,17 +914,17 @@ const Home = () => {
                                 position: 'absolute',
                                 top: '-20px',
                                 right: '-20px',
-                                width: '80px',
-                                height: '80px',
-                                background: 'radial-gradient(circle, rgba(168, 85, 247, 0.15) 0%, transparent 70%)',
+                                width: '90px',
+                                height: '90px',
+                                background: 'radial-gradient(circle, rgba(168, 85, 247, 0.18) 0%, transparent 70%)',
                                 pointerEvents: 'none'
                             }} />
 
                             {/* 3D Inset Icon Container */}
                             <div style={{
-                                width: '38px',
-                                height: '38px',
-                                borderRadius: '10px',
+                                width: '40px',
+                                height: '40px',
+                                borderRadius: '12px',
                                 background: 'var(--bg-main)',
                                 boxShadow: 'var(--shadow-inset)',
                                 border: '1px solid rgba(0, 0, 0, 0.03)',
@@ -852,7 +935,7 @@ const Home = () => {
                                 color: '#7c3aed',
                                 position: 'relative'
                             }}>
-                                <Coins size={18} style={{ margin: 'auto' }} />
+                                <Coins size={19} style={{ margin: 'auto' }} />
                                 {/* Pulsating live dot on the icon */}
                                 <span style={{
                                     position: 'absolute',
@@ -864,15 +947,27 @@ const Home = () => {
                                     background: '#ef4444',
                                     boxShadow: '0 0 0 2px white, 0 0 8px #ef4444'
                                 }} />
-                        </div>
+                            </div>
 
                             {/* Text Info */}
                             <div style={{ flex: 1, textAlign: 'left' }}>
-                                <h4 style={{ fontSize: '0.82rem', fontWeight: '850', color: 'var(--text-main)', margin: '0 0 0.15rem 0', letterSpacing: '-0.2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                <h4 style={{ 
+                                    fontSize: '0.84rem', 
+                                    fontWeight: '750', 
+                                    color: 'var(--text-main)', 
+                                    margin: '0 0 0.15rem 0', 
+                                    letterSpacing: '-0.2px' 
+                                }}>
                                     Can't find a study note?
                                 </h4>
-                                <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '600', margin: 0, lineHeight: 1.35 }}>
-                                    Request files with credits, or earn rewards by uploading what classmates are searching for.
+                                <p style={{ 
+                                    fontSize: '0.72rem', 
+                                    color: 'var(--text-muted)', 
+                                    fontWeight: '500', 
+                                    margin: 0, 
+                                    lineHeight: 1.35 
+                                }}>
+                                    Request files with credits, or earn rewards by uploading what classmates need.
                                 </p>
                             </div>
 
@@ -880,33 +975,32 @@ const Home = () => {
                             <div 
                                 style={{
                                     background: '#ffffff',
-                                    border: '1px solid rgba(124, 58, 237, 0.15)',
+                                    border: '1px solid rgba(124, 58, 237, 0.18)',
                                     borderRadius: '50px',
                                     color: '#7c3aed',
-                                    padding: '0.5rem 0.9rem',
-                                    fontWeight: '900',
+                                    padding: '0.45rem 0.9rem',
+                                    fontWeight: '750',
                                     fontSize: '0.72rem',
                                     display: 'flex',
                                     alignItems: 'center',
                                     gap: '0.3rem',
                                     whiteSpace: 'nowrap',
                                     transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                                    boxShadow: '0 3px 6px rgba(124, 58, 237, 0.08)'
+                                    boxShadow: '0 3px 8px rgba(124, 58, 237, 0.08)'
                                 }}
                             >
                                 Open Board <ArrowRight size={11} strokeWidth={2.5} />
                             </div>
                         </motion.div>
                     </div>
-
-                    <div className="hero-visual">
-                        {showHomeSlider && <FeatureSlider />}
-                    </div>
                 </div>
 
                 <style>{`
                     .hero-section {
+                        position: relative;
                         padding: 2.5rem 0 2rem;
+                        background: radial-gradient(circle at 80% 30%, rgba(59, 130, 246, 0.04) 0%, transparent 60%),
+                                    radial-gradient(circle at 20% 80%, rgba(168, 85, 247, 0.03) 0%, transparent 50%);
                     }
                     .show-on-mobile { display: none !important; }
                     @media (max-width: 768px) {
@@ -919,8 +1013,9 @@ const Home = () => {
                         align-items: center;
                         text-align: center;
                         gap: 2rem;
-                        max-width: 1200px;
+                        max-width: 1240px;
                         margin: 0 auto;
+                        width: 100%;
                     }
                     .hero-content {
                         display: flex;
@@ -929,88 +1024,145 @@ const Home = () => {
                         width: 100%;
                     }
                     .hero-badge {
-                        margin-bottom: 1rem;
+                        margin-bottom: 0.85rem;
                     }
                     .hero-title {
-                        font-size: clamp(2.5rem, 7vw, 3.8rem);
-                        margin-bottom: 1.25rem;
+                        font-size: clamp(2.5rem, 6.5vw, 3.8rem);
+                        margin-bottom: 1rem;
                     }
                     .hero-subtitle {
-                        font-size: 0.95rem;
-                        margin-bottom: 2rem;
+                        font-size: 1rem;
+                        margin-bottom: 1.5rem;
                     }
                     .hero-visual {
                         width: 100%;
-                        max-width: 600px;
+                        max-width: 580px;
+                        display: flex;
+                        flex-direction: column;
+                        align-items: stretch;
                     }
 
                     .search-container {
                         position: relative;
                         width: 100%;
-                        max-width: 600px;
-                        margin: 0.6rem auto 0;
+                        max-width: 520px;
+                        margin: 0.5rem auto 0;
                     }
 
                     @media (min-width: 1024px) {
                         .hero-section {
-                            padding: 4rem 0 3rem;
+                            padding: 3.5rem 0 3rem;
                         }
                         .hero-container {
-                            flex-direction: row;
+                            display: grid;
+                            grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
                             align-items: center;
-                            justify-content: space-between;
                             text-align: left;
-                            gap: 4rem;
+                            gap: 3.5rem;
                         }
                         .hero-content {
                             align-items: flex-start;
-                            flex: 1.2;
+                            width: 100%;
                         }
                         .hero-visual {
-                            flex: 1;
+                            width: 100%;
+                            max-width: 580px;
                             margin-top: 0;
+                            display: flex !important;
+                            flex-direction: column;
+                            align-items: stretch;
                         }
                         .hero-title {
                             text-align: left;
-                            margin-bottom: 1.5rem;
+                            margin-bottom: 1.25rem;
                         }
                         .search-container {
-                            margin: 1.5rem 0 0;
-                            max-width: 500px;
+                            margin: 1.25rem 0 0;
+                            max-width: 520px;
                         }
                     }
 
                     @media (max-width: 768px) {
                         .hero-section {
-                            padding: 1.25rem 0 0.5rem;
+                            padding: 0.85rem 0 0.4rem !important;
                         }
                         .hero-container {
-                            gap: 1rem;
+                            gap: 0.6rem !important;
                         }
                         .hero-badge {
-                            margin-bottom: 0.5rem;
-                            padding: 3px 12px 3px 5px !important;
+                            margin-bottom: 0.35rem !important;
+                            padding: 3px 12px 3px 6px !important;
+                            border-radius: 100px !important;
+                            background: rgba(255, 255, 255, 0.95) !important;
+                            border: 1px solid rgba(99, 102, 241, 0.2) !important;
+                            box-shadow: 0 2px 10px rgba(99, 102, 241, 0.08) !important;
+                        }
+                        .hero-badge span {
+                            font-size: 0.62rem !important;
+                            letter-spacing: 0.8px !important;
+                            color: #475569 !important;
+                            font-weight: 750 !important;
+                        }
+                        .hero-badge div {
+                            width: 19px !important;
+                            height: 19px !important;
+                            background: linear-gradient(135deg, #3b82f6 0%, #6366f1 100%) !important;
+                            box-shadow: 0 2px 6px rgba(59, 130, 246, 0.3) !important;
                         }
                         .hero-title {
-                            font-size: clamp(1.75rem, 8vw, 2.2rem) !important;
-                            margin-bottom: 0.5rem !important;
-                            line-height: 1.1 !important;
+                            font-size: 1.6rem !important;
+                            margin-bottom: 0.25rem !important;
+                            line-height: 1.15 !important;
+                            letter-spacing: -0.035em !important;
                         }
                         .hero-subtitle {
-                            font-size: 0.85rem !important;
-                            margin-bottom: 1rem !important;
+                            font-size: 0.8rem !important;
+                            margin-bottom: 0.75rem !important;
+                            line-height: 1.4 !important;
                             max-width: 320px !important;
+                            color: #64748b !important;
                         }
                         .search-container {
                             max-width: none !important;
-                            margin: 0 -12px 0 !important;
-                            width: calc(100% + 24px) !important;
-                            padding: 0 12px;
+                            margin: 0 !important;
+                            width: 100% !important;
+                            padding: 0 !important;
+                        }
+                        .search-container .premium-border-wrapper {
+                            background: #ffffff !important;
+                            border: 1.5px solid rgba(99, 102, 241, 0.22) !important;
+                            box-shadow: 0 8px 24px -4px rgba(99, 102, 241, 0.12), 0 2px 6px rgba(0, 0, 0, 0.03) !important;
+                            border-radius: 100px !important;
+                            padding: 3px !important;
+                        }
+                        .search-container .premium-border-wrapper::before {
+                            display: none !important;
                         }
                         .soft-input {
                             padding-top: 0.65rem !important;
                             padding-bottom: 0.65rem !important;
-                            font-size: 0.85rem !important;
+                            padding-left: 2.5rem !important;
+                            padding-right: 5.6rem !important;
+                            font-size: 0.84rem !important;
+                            background: transparent !important;
+                            box-shadow: none !important;
+                        }
+                        .rotating-placeholder-container {
+                            left: 2.5rem !important;
+                            font-size: 0.8rem !important;
+                            color: #94a3b8 !important;
+                        }
+                        .search-cta-btn {
+                            padding: 0.38rem 0.85rem !important;
+                            font-size: 0.72rem !important;
+                            font-weight: 750 !important;
+                            border-radius: 50px !important;
+                            right: 5px !important;
+                            background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%) !important;
+                            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35) !important;
+                        }
+                        .hero-visual {
+                            display: none !important;
                         }
                     }
                     .workspace-promo-container {
@@ -1039,12 +1191,12 @@ const Home = () => {
                         flex-wrap: nowrap !important;
                         gap: 1rem !important;
                         overflow-x: auto !important;
-                        scroll-snap-type: x mandatory !important;
                         scrollbar-width: none !important;
                         -webkit-overflow-scrolling: touch !important;
                         padding: 0.35rem 0.15rem 0.75rem !important;
                         margin: 0 !important;
                         width: 100% !important;
+                        touch-action: manipulation !important;
                     }
                     .workspace-promo-grid::-webkit-scrollbar {
                         display: none !important;
@@ -1065,6 +1217,7 @@ const Home = () => {
                         position: relative !important;
                         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
                         box-shadow: 0 4px 10px rgba(0, 0, 0, 0.02), 0 1px 3px rgba(0, 0, 0, 0.01) !important;
+                        touch-action: manipulation !important;
                     }
                     .workspace-promo-card:hover {
                         box-shadow: 0 10px 20px rgba(163, 177, 198, 0.3), 0 4px 8px rgba(163, 177, 198, 0.2) !important;
@@ -1087,46 +1240,73 @@ const Home = () => {
             {/* Recommended Section */}
             <AnimatePresence>
                 {recommendedNotes.length > 0 && !search && (
-                    <section className="recommended-section">
-                        <div className="section-header">
+                    <section className="recommended-section" style={{ marginTop: '0.85rem' }}>
+                        <div className="section-header rec-section-header" style={{ 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            justifyContent: 'space-between',
+                            marginBottom: '0.85rem',
+                            padding: '0 0.15rem'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <div style={{
+                                    width: '26px',
+                                    height: '26px',
+                                    borderRadius: '8px',
+                                    background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.15) 0%, rgba(239, 68, 68, 0.15) 100%)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: '#f59e0b'
+                                }}>
+                                    <Flame size={15} fill="#f59e0b" />
+                                </div>
+                                <h2 style={{ 
+                                    fontSize: '1.05rem', 
+                                    fontWeight: '800', 
+                                    color: '#0f172a', 
+                                    margin: 0, 
+                                    letterSpacing: '-0.3px'
+                                }}>
+                                    Trending Notes
+                                </h2>
+                            </div>
+
                             <motion.div 
                                 className="recommendation-badge" 
                                 style={{ 
-                                    background: 'var(--primary)',
-                                    color: 'white',
-                                    border: 'none',
-                                    boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+                                    background: 'rgba(99, 102, 241, 0.08)',
+                                    color: '#4f46e5',
+                                    border: '1px solid rgba(99, 102, 241, 0.18)',
+                                    boxShadow: 'none',
                                     height: '24px',
                                     overflow: 'hidden',
-                                    padding: '0 12px',
+                                    padding: '0 10px',
                                     display: 'flex',
                                     alignItems: 'center',
                                     borderRadius: '50px',
                                     position: 'relative',
-                                    width: '220px',
-                                    gap: '8px'
+                                    gap: '6px'
                                 }}
                             >
-                                <Sparkles size={14} color="white" fill="white" strokeWidth={1.5} style={{ flexShrink: 0 }} />
+                                <Sparkles size={12} color="#6366f1" fill="#6366f1" strokeWidth={1.5} style={{ flexShrink: 0 }} />
                                 <AnimatePresence mode="wait">
                                     <motion.div
                                         key={recTextIdx}
-                                        initial={{ y: 15, opacity: 0, rotateX: -90 }}
-                                        animate={{ y: 0, opacity: 1, rotateX: 0 }}
-                                        exit={{ y: -15, opacity: 0, rotateX: 90 }}
+                                        initial={{ y: 12, opacity: 0 }}
+                                        animate={{ y: 0, opacity: 1 }}
+                                        exit={{ y: -12, opacity: 0 }}
                                         transition={{ 
-                                            duration: 0.5, 
-                                            ease: [0.23, 1, 0.32, 1] 
+                                            duration: 0.35, 
+                                            ease: "easeOut" 
                                         }}
                                         style={{ 
-                                            fontSize: '0.62rem', 
-                                            fontWeight: '700', 
+                                            fontSize: '0.6rem', 
+                                            fontWeight: '750', 
                                             textTransform: 'uppercase', 
-                                            letterSpacing: '0.8px',
+                                            letterSpacing: '0.5px',
                                             whiteSpace: 'nowrap',
-                                            backfaceVisibility: 'hidden',
-                                            width: '100%',
-                                            textAlign: 'center'
+                                            color: '#4f46e5'
                                         }}
                                     >
                                         {recTexts[recTextIdx]}
@@ -1211,29 +1391,55 @@ const Home = () => {
             <div className="notes-grid">
                 <AnimatePresence>
                     {loading && notes.length === 0 ? (
-                        <div style={{ gridColumn: '1/-1', padding: '5rem 0' }}>
-                            <UniqueLoader label="Fetching notes..." />
-                        </div>
+                        <>
+                            {[...Array(8)].map((_, i) => (
+                                <NoteCardSkeleton key={i} compact={true} />
+                            ))}
+                        </>
                     ) : filtered.length > 0 ? (
                         (() => {
                             const browseNotes = filtered.filter(n => !recommendedNotes.some(r => r.id === n.id) || !!search);
                             if (browseNotes.length === 0 && recommendedNotes.length > 0 && !search) return null;
                             if (browseNotes.length === 0) return (
-                                <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '3rem 1rem' }}>
-            <SEO title="Free Academic Notes – Browse & Download" description="Explore thousands of free student-shared academic notes on Noteground. Download PDFs for Maths, Physics, Chemistry, Engineering and more — all verified and free." />
+                                <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '3rem 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                                     <h2 style={{ fontWeight: '900', fontSize: '1.25rem' }}>No notes found.</h2>
-                                    <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem', fontSize: '0.875rem' }}>Try a different keyword.</p>
+                                    <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem', marginBottom: '1.5rem', fontSize: '0.875rem' }}>Try a different keyword or request this note from classmates.</p>
+                                    <div style={{ width: '100%', maxWidth: '280px' }}>
+                                        <CantFindNoteCard compact={true} searchQuery={search} />
+                                    </div>
                                 </div>
                             );
 
                             return (
                                 <>
                                     {browseNotes.map((note, index, arr) => {
-                                        if (index === arr.length - 1) {
-                                            return <div ref={lastNoteElementRef} key={note.id}><NoteCard note={note} compact={true} /></div>
-                                        }
-                                        return <NoteCard key={note.id} note={note} compact={true} />
+                                        const isLast = index === arr.length - 1;
+                                        const showBountyCard = index === 3 || (index > 3 && (index - 3) % 16 === 0);
+
+                                        return (
+                                            <React.Fragment key={note.id}>
+                                                {isLast ? (
+                                                    <div ref={lastNoteElementRef}><NoteCard note={note} compact={true} /></div>
+                                                ) : (
+                                                    <NoteCard note={note} compact={true} />
+                                                )}
+                                                {showBountyCard && (
+                                                    <CantFindNoteCard
+                                                        key={`bounty-card-${note.id}`}
+                                                        compact={true}
+                                                        searchQuery={search}
+                                                    />
+                                                )}
+                                            </React.Fragment>
+                                        );
                                     })}
+                                    {browseNotes.length > 0 && browseNotes.length < 4 && (
+                                        <CantFindNoteCard
+                                            key="bounty-card-end"
+                                            compact={true}
+                                            searchQuery={search}
+                                        />
+                                    )}
                                     {loadingMore && (
                                         <div style={{ gridColumn: '1/-1', padding: '1.5rem', display: 'flex', justifyContent: 'center' }}>
                                             <div className="dot-pulse"></div>

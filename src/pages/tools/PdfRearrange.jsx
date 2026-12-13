@@ -391,6 +391,7 @@ const PdfRearrange = () => {
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         } catch (err) {
             console.error("Error generating PDF:", err);
             setError("Failed to generate the rearranged PDF.");

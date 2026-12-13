@@ -1,11 +1,13 @@
 import SEO from '../components/SEO';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useConfig } from '../context/ConfigContext';
 import { uploadToCloudinary } from '../services/cloudinary';
 import { generateSlug } from '../utils/slugify';
 import { db } from '../services/firebase';
+import { cacheService } from '../services/cacheService';
+import { useDebounce } from '../hooks/useDebounce';
 import { 
     collection, 
     addDoc, 
@@ -20,7 +22,8 @@ import {
     getDocs, 
     serverTimestamp,
     deleteDoc,
-    limit
+    limit,
+    runTransaction
 } from 'firebase/firestore';
 import { 
     Award, 
@@ -38,12 +41,12 @@ import {
     FileText, 
     Link2, 
     Send, 
-    ArrowRight,
     Sparkles,
     Trash2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { UniqueLoader, ConfirmModal, ButtonLoader } from '../components/Feedback';
+import { ConfirmModal, ButtonLoader } from '../components/Feedback';
+import { CompactNoteItemSkeleton } from '../components/Skeleton';
 
 const Bounties = () => {
     const { currentUser, userProfile } = useAuth();
@@ -59,15 +62,17 @@ const Bounties = () => {
                 title: location.state.prefilledTitle
             }));
             setShowRequestModal(true);
-            // Clean browser history state
-            window.history.replaceState({}, document.title);
+            // Clean browser history state cleanly without breaking React Router
+            window.history.replaceState(null, '', window.location.pathname);
         }
     }, [location.state]);
 
-    // Board states
-    const [requests, setRequests] = useState([]);
-    const [loading, setLoading] = useState(true);
+    // Board states with in-memory caching
+    const cachedRequests = cacheService.get('bounties:requests') || [];
+    const [requests, setRequests] = useState(cachedRequests);
+    const [loading, setLoading] = useState(cachedRequests.length === 0);
     const [searchQuery, setSearchQuery] = useState('');
+    const debouncedSearch = useDebounce(searchQuery, 250);
     const [activeTab, setActiveTab] = useState('active'); // active, fulfilled, mine
     const [selectedRequest, setSelectedRequest] = useState(null);
 
@@ -98,7 +103,7 @@ const Bounties = () => {
     const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = useRef(null);
 
-    // Real-time snapshot listener
+    // Real-time snapshot listener with cache update
     useEffect(() => {
         const q = query(collection(db, 'requests'), orderBy('createdAt', 'desc'));
         const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -107,6 +112,7 @@ const Bounties = () => {
                 ...doc.data()
             }));
             setRequests(list);
+            cacheService.set('bounties:requests', list, 2 * 60 * 1000);
             setLoading(false);
         }, (error) => {
             console.error("Firestore real-time subscription error:", error);
@@ -221,25 +227,39 @@ const Bounties = () => {
         }
     };
 
-    // Handle canceling a request (refunds credits)
+    // Handle canceling a request (refunds credits atomically)
     const handleCancelRequest = async () => {
         if (!selectedRequest || !currentUser) return;
         if (selectedRequest.requestedBy !== currentUser.uid) return;
 
         setLoading(true);
         try {
-            // Refund the credits
+            const reqRef = doc(db, 'requests', selectedRequest.id);
             const userRef = doc(db, 'users', currentUser.uid);
-            await updateDoc(userRef, {
-                credits: increment(selectedRequest.bountyAmount)
+
+            await runTransaction(db, async (transaction) => {
+                const reqDoc = await transaction.get(reqRef);
+                if (!reqDoc.exists()) {
+                    throw new Error("Request no longer exists or has already been canceled.");
+                }
+
+                const reqData = reqDoc.data();
+                if (reqData.fulfilled) {
+                    throw new Error("Cannot cancel a request that has already been fulfilled.");
+                }
+
+                // Atomically refund credits and delete the request
+                transaction.update(userRef, {
+                    credits: increment(reqData.bountyAmount || selectedRequest.bountyAmount || 5)
+                });
+                transaction.delete(reqRef);
             });
 
-            // Delete the request document
-            await deleteDoc(doc(db, 'requests', selectedRequest.id));
             setShowCancelModal(false);
             setSelectedRequest(null);
         } catch (err) {
-            console.error("Error canceling request:", err);
+            console.error("Error canceling request atomically:", err);
+            alert(err.message || "Failed to cancel request. Please try again.");
         } finally {
             setLoading(false);
         }
@@ -414,22 +434,26 @@ const Bounties = () => {
         }
     };
 
-    // Filtered lists
-    const filteredRequests = requests.filter(req => {
-        const matchesSearch = req.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                              req.subject.toLowerCase().includes(searchQuery.toLowerCase());
-        
-        if (!matchesSearch) return false;
+    // Filtered lists with memoization and debounced search
+    const filteredRequests = useMemo(() => {
+        const queryTerm = debouncedSearch.trim().toLowerCase();
+        return requests.filter(req => {
+            const matchesSearch = !queryTerm || 
+                                  req.title?.toLowerCase().includes(queryTerm) || 
+                                  req.subject?.toLowerCase().includes(queryTerm);
+            
+            if (!matchesSearch) return false;
 
-        if (activeTab === 'active') {
-            return !req.fulfilled;
-        } else if (activeTab === 'fulfilled') {
-            return req.fulfilled;
-        } else if (activeTab === 'mine') {
-            return currentUser && req.requestedBy === currentUser.uid;
-        }
-        return true;
-    });
+            if (activeTab === 'active') {
+                return !req.fulfilled;
+            } else if (activeTab === 'fulfilled') {
+                return req.fulfilled;
+            } else if (activeTab === 'mine') {
+                return currentUser && req.requestedBy === currentUser.uid;
+            }
+            return true;
+        });
+    }, [requests, debouncedSearch, activeTab, currentUser]);
 
     const formatTime = (timestamp) => {
         if (!timestamp) return 'Just now';
@@ -1083,10 +1107,25 @@ const Bounties = () => {
                 </div>
             </div>
 
-            {/* Board Bulletin Grid */}
             {loading ? (
-                <div style={{ display: 'flex', justifyContent: 'center', padding: '4rem 0' }}>
-                    <UniqueLoader label="Loading active request queue..." />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '1.25rem' }}>
+                    {[...Array(6)].map((_, i) => (
+                        <div key={i} className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div className="skeleton skeleton-pill" style={{ width: '80px', height: '22px' }} />
+                                <div className="skeleton skeleton-pill" style={{ width: '90px', height: '22px' }} />
+                            </div>
+                            <div className="skeleton skeleton-title" style={{ width: '85%', height: '18px' }} />
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <div className="skeleton skeleton-text" style={{ width: '100%', height: '12px' }} />
+                                <div className="skeleton skeleton-text" style={{ width: '70%', height: '12px' }} />
+                            </div>
+                            <div style={{ marginTop: 'auto', paddingTop: '0.75rem', borderTop: '1px solid rgba(0,0,0,0.04)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div className="skeleton skeleton-text" style={{ width: '60px', height: '10px' }} />
+                                <div className="skeleton skeleton-pill" style={{ width: '85px', height: '28px' }} />
+                            </div>
+                        </div>
+                    ))}
                 </div>
             ) : filteredRequests.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '5rem 2rem', background: 'white', borderRadius: '24px', border: '1px solid rgba(0,0,0,0.03)' }}>
@@ -1115,7 +1154,7 @@ const Bounties = () => {
                                 <div className="bounty-card-footer">
                                     <div className="bounty-card-user">
                                         {req.userPhoto ? (
-                                            <img src={req.userPhoto} alt={req.userName} style={{ width: '22px', height: '22px', borderRadius: '50%', objectFit: 'cover' }} />
+                                            <img src={req.userPhoto} alt={req.userName} style={{ width: '22px', height: '22px', borderRadius: '50%', objectFit: 'cover' }} loading="lazy" />
                                         ) : (
                                             <div className="bounty-card-avatar"><User size={12} /></div>
                                         )}
@@ -1511,9 +1550,7 @@ const Bounties = () => {
                                 ) : (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                                         {loadingNotes ? (
-                                            <div style={{ display: 'flex', justifyContent: 'center', padding: '2rem 0' }}>
-                                                <UniqueLoader label="Fetching your notes..." />
-                                            </div>
+                                            <CompactNoteItemSkeleton />
                                         ) : fulfillNotesList.length === 0 ? (
                                             <div style={{ textAlign: 'center', padding: '1.5rem', background: '#f8fafc', borderRadius: '16px', border: '1px solid rgba(0,0,0,0.03)' }}>
                                                 <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '600' }}>

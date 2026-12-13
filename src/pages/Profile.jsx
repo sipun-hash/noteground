@@ -2,25 +2,37 @@ import SEO from '../components/SEO';
 import React, { useEffect, useState, useMemo } from 'react';
 
 import { useAuth } from '../context/AuthContext';
-import { collection, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc, setDoc, increment } from 'firebase/firestore';
+import { collection, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc, setDoc, increment, arrayUnion } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { uploadToCloudinary } from '../services/cloudinary';
 import { db } from '../services/firebase';
-import { User, Trash2, Download, Clock, BookOpenCheck, Edit3, Camera, Award, ShieldCheck, MapPin, GraduationCap, Bookmark, Bell, Sparkles, Zap, AlertTriangle, Star, Flag, CheckCircle, Eye, Loader2, ChevronRight, Search, ChevronLeft, UploadCloud, FileText, X, Archive, MoreVertical, BarChart3, ArrowRight, LogOut, Quote, Shield, Target } from 'lucide-react';
+import { User, Trash2, Download, Clock, BookOpenCheck, Edit3, Camera, Award, ShieldCheck, MapPin, GraduationCap, Bookmark, Bell, Sparkles, Zap, AlertTriangle, Star, Flag, CheckCircle, Check, Eye, Loader2, ChevronRight, Search, ChevronLeft, UploadCloud, FileText, X, Archive, MoreVertical, BarChart3, ArrowRight, LogOut, Quote, Shield, Target, HardDrive, BookOpen } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import { UniqueLoader, ConfirmModal, AlertModal } from '../components/Feedback';
+import { ConfirmModal, AlertModal } from '../components/Feedback';
+import { NoteCardSkeleton } from '../components/Skeleton';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { downloadFile } from '../services/download';
 import { usePersistentState } from '../hooks/usePersistentState';
 import DeleteAccountModal from '../components/DeleteAccountModal';
+import { deleteNoteWithReconciliation } from '../services/noteActions';
+import { cacheService } from '../services/cacheService';
+import { useNotesCache } from '../context/NotesContext';
+import { useConfig } from '../context/ConfigContext';
+import { listOfflineNotes, removeOfflineNote, clearOfflineLibrary, formatOfflineSize } from '../services/offlineLibrary';
 
 const Profile = () => {
-    
+    const config = useConfig();
     const { currentUser, userProfile, logout, loginWithGoogle, deleteUserAccount } = useAuth();
     const navigate = useNavigate();
-    const [allNotes, setAllNotes] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const notesCache = useNotesCache();
+
+    // In-memory cache lookup for instant profile render
+    const cacheKey = currentUser ? `profile:${currentUser.uid}` : null;
+    const cachedProfileData = cacheKey ? cacheService.get(cacheKey) : null;
+
+    const [allNotes, setAllNotes] = useState(cachedProfileData?.allNotes || []);
+    const [loading, setLoading] = useState(!cachedProfileData);
     const [noteToDelete, setNoteToDelete] = useState(null);
     const [noteToEdit, setNoteToEdit] = useState(null);
     const [editNoteFile, setEditNoteFile] = useState(null);
@@ -54,7 +66,7 @@ const Profile = () => {
     useEffect(() => {
         if (location.hash) {
             const tabId = location.hash.substring(1);
-            if (['my_notes', 'saved', 'history', 'bounties', 'recent', 'recommended', 'reports'].includes(tabId)) {
+            if (['my_notes', 'saved', 'history', 'offline', 'bounties', 'recent', 'recommended', 'reports'].includes(tabId)) {
                 if (tabId === 'bounties' && window.innerWidth <= 768) {
                     navigate('/bounties');
                 } else {
@@ -66,16 +78,20 @@ const Profile = () => {
 
     const [editNoteForm, setEditNoteForm, clearNoteDraft] = usePersistentState('draft_edit_note', { title: '', subject: '', description: '' });
     const [savingNote, setSavingNote] = useState(false);
-    const [userReports, setUserReports] = useState([]);
-    const [reportsAgainstMe, setReportsAgainstMe] = useState([]);
+    const [userReports, setUserReports] = useState(cachedProfileData?.userReports || []);
+    const [reportsAgainstMe, setReportsAgainstMe] = useState(cachedProfileData?.reportsAgainstMe || []);
     const [reportToWithdraw, setReportToWithdraw] = useState(null);
     const [reportToResolve, setReportToResolve] = useState(null);
     const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'success' });
-    const [userBounties, setUserBounties] = useState([]);
+    const [userBounties, setUserBounties] = useState(cachedProfileData?.userBounties || []);
     const [bountyToCancel, setBountyToCancel] = useState(null);
+    const [offlineLibrary, setOfflineLibrary] = useState({ items: [], totalBytes: 0 });
 
-    // Profile Customization
-    const [isEditing, setIsEditing] = useState(false);
+    // Profile Customization — initialize from URL so edit page shows instantly (no flash)
+    const [isEditing, setIsEditing] = useState(() => {
+        const params = new URLSearchParams(window.location.search);
+        return params.get('modal') === 'edit_profile';
+    });
     const [editForm, setEditForm, clearProfileDraft] = usePersistentState('draft_edit_profile', {
         displayName: '',
         bio: '',
@@ -87,17 +103,19 @@ const Profile = () => {
     const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
     // Initialize edit form when userProfile is available
+    const [hasInitializedProfileForm, setHasInitializedProfileForm] = useState(false);
     useEffect(() => {
-        if (userProfile && !isEditing) {
-            setEditForm({
-                displayName: userProfile.name || currentUser?.displayName || '',
-                bio: userProfile.bio || '',
-                college: userProfile.college || '',
-                major: userProfile.major || '',
-                photoURL: userProfile.photoURL || currentUser?.photoURL || ''
-            });
+        if (userProfile && (!hasInitializedProfileForm || !isEditing)) {
+            setEditForm(prev => ({
+                displayName: prev.displayName || userProfile.name || currentUser?.displayName || '',
+                bio: prev.bio || userProfile.bio || '',
+                college: prev.college || userProfile.college || '',
+                major: prev.major || userProfile.major || '',
+                photoURL: prev.photoURL || userProfile.photoURL || currentUser?.photoURL || ''
+            }));
+            setHasInitializedProfileForm(true);
         }
-    }, [userProfile, currentUser, isEditing]);
+    }, [userProfile, currentUser, isEditing, hasInitializedProfileForm]);
 
     const handleProfileSave = async (e) => {
         e.preventDefault();
@@ -110,6 +128,7 @@ const Profile = () => {
                 photoURL: editForm.photoURL, updatedAt: new Date()
             }, { merge: true });
             setIsEditing(false);
+            closeModals();
             clearProfileDraft();
         } catch (err) { console.error(err); }
         finally { setSavingProfile(false); }
@@ -138,11 +157,14 @@ const Profile = () => {
     useEffect(() => {
         const loadInitialData = async () => {
             if (!currentUser) return;
-            setLoading(true);
+            if (!cachedProfileData) {
+                setLoading(true);
+            }
             try {
                 const qNotes = query(collection(db, 'notes'), orderBy('createdAt', 'desc'));
                 const snapNotes = await getDocs(qNotes);
-                setAllNotes(snapNotes.docs.map(d => ({ id: d.id, ...d.data() })));
+                const loadedNotes = snapNotes.docs.map(d => ({ id: d.id, ...d.data() }));
+                setAllNotes(loadedNotes);
 
                 const [snapSubmitted, snapAgainstMe, snapBountiesRequested, snapBountiesFulfilled] = await Promise.all([
                     getDocs(query(collection(db, 'reports'), where('reporterId', '==', currentUser.uid))),
@@ -151,8 +173,10 @@ const Profile = () => {
                     getDocs(query(collection(db, 'requests'), where('fulfilledBy', '==', currentUser.uid)))
                 ]);
 
-                setUserReports(snapSubmitted.docs.map(d => ({ id: d.id, ...d.data() })));
-                setReportsAgainstMe(snapAgainstMe.docs.map(d => ({ id: d.id, ...d.data() })));
+                const reportsSub = snapSubmitted.docs.map(d => ({ id: d.id, ...d.data() }));
+                const reportsAgainst = snapAgainstMe.docs.map(d => ({ id: d.id, ...d.data() }));
+                setUserReports(reportsSub);
+                setReportsAgainstMe(reportsAgainst);
 
                 const requestedList = snapBountiesRequested.docs.map(d => ({ id: d.id, ...d.data(), role: 'requester' }));
                 const fulfilledList = snapBountiesFulfilled.docs.map(d => ({ id: d.id, ...d.data(), role: 'fulfiller' }));
@@ -162,6 +186,16 @@ const Profile = () => {
                     return dateB - dateA;
                 });
                 setUserBounties(combinedBounties);
+
+                // Cache profile data with 2-minute TTL
+                if (cacheKey) {
+                    cacheService.set(cacheKey, {
+                        allNotes: loadedNotes,
+                        userReports: reportsSub,
+                        reportsAgainstMe: reportsAgainst,
+                        userBounties: combinedBounties
+                    }, 2 * 60 * 1000);
+                }
             } catch (err) {
                 console.error("Error loading profile data:", err);
             } finally {
@@ -291,6 +325,29 @@ const Profile = () => {
         };
     }, [noteToDelete, noteToEdit, showLogoutModal, reportToWithdraw, reportToResolve, isEditing]);
 
+    useEffect(() => {
+        let cancelled = false;
+        listOfflineNotes()
+            .then((data) => {
+                if (!cancelled) setOfflineLibrary(data);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [activeTab]);
+
+    const handleRemoveOfflineItem = async (noteId) => {
+        await removeOfflineNote(noteId);
+        const updated = await listOfflineNotes();
+        setOfflineLibrary(updated);
+    };
+
+    const handleClearOfflineItems = async () => {
+        await clearOfflineLibrary();
+        setOfflineLibrary({ items: [], totalBytes: 0 });
+    };
+
     // Computed lists for dashboard
     const userNotes = allNotes.filter(n => n.uploadedBy === currentUser?.uid);
     const savedNotes = allNotes.filter(n => userProfile?.savedNotes?.includes(n.id));
@@ -362,11 +419,29 @@ const Profile = () => {
 
     const handleConfirmDelete = async () => {
         if (!noteToDelete) return;
-        const id = noteToDelete.id;
+        const note = noteToDelete;
+        const id = note.id;
+        const rewardAmount = note.rewardCredits ?? config?.creditsPerUpload ?? 5;
         setNoteToDelete(null);
         closeModals();
-        await deleteDoc(doc(db, 'notes', id));
-        setAllNotes(p => p.filter(n => n.id !== id));
+        try {
+            await deleteNoteWithReconciliation(id, note, { defaultCreditReward: rewardAmount });
+            setAllNotes(p => p.filter(n => n.id !== id));
+            setAlertConfig({
+                isOpen: true,
+                title: 'Note Deleted',
+                message: `"${note.title}" has been permanently removed. ${rewardAmount} download credits were deducted from your balance.`,
+                type: 'info'
+            });
+        } catch (err) {
+            console.error('Failed to delete note:', err);
+            setAlertConfig({
+                isOpen: true,
+                title: 'Error',
+                message: 'Failed to delete note. Please try again.',
+                type: 'error'
+            });
+        }
     };
 
     const handleNoteUpdate = async (e) => {
@@ -489,11 +564,11 @@ const Profile = () => {
         const noteId = reportToResolve.noteId;
         const reportId = reportToResolve.id;
         try {
-            await deleteDoc(doc(db, 'notes', noteId));
+            await deleteNoteWithReconciliation(noteId, null, { defaultCreditReward: config?.creditsPerUpload || 5 });
             await deleteDoc(doc(db, 'reports', reportId));
             setAllNotes(p => p.filter(n => n.id !== noteId));
             setReportsAgainstMe(p => p.filter(r => r.id !== reportId));
-            setAlertConfig({ isOpen: true, title: 'Violation Resolved', message: 'The flagged note has been deleted and the report resolved.', type: 'success' });
+            setAlertConfig({ isOpen: true, title: 'Violation Resolved', message: 'The flagged note has been deleted, credits adjusted, and the report resolved.', type: 'success' });
         } catch (err) {
             console.error(err);
             setAlertConfig({ isOpen: true, title: 'Resolution Failed', message: 'Failed to delete note. Please try again later.', type: 'error' });
@@ -581,7 +656,7 @@ const Profile = () => {
                                     overflow: 'hidden', border: '2px solid black'
                                 }}>
                                     {currentUser?.photoURL ? (
-                                        <img src={currentUser.photoURL} alt={currentUser?.displayName ? `${currentUser.displayName}'s profile picture` : "User profile picture"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                        <img src={currentUser.photoURL} alt={currentUser?.displayName ? `${currentUser.displayName}'s profile picture` : "User profile picture"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
                                     ) : (
                                         <User size={40} color="var(--primary)" strokeWidth={1.5} />
                                     )}
@@ -794,6 +869,7 @@ const Profile = () => {
                                 { id: 'my_notes', label: 'My Notes', icon: BookOpenCheck },
                                 { id: 'saved', label: 'Saved', icon: Bookmark },
                                 { id: 'history', label: 'Downloads', icon: Download },
+                                { id: 'offline', label: 'Offline Library', icon: HardDrive },
                                 { id: 'bounties', label: 'Bounties', icon: Target },
                                 { id: 'recent', label: 'Recent', icon: Clock },
                                 { id: 'recommended', label: 'Recommended', icon: Award },
@@ -905,6 +981,90 @@ const Profile = () => {
                                     </div>
                                 </div>
                             </div>
+                        ) : activeTab === 'offline' ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem', width: '100%', gridColumn: '1/-1' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                                    <div>
+                                        <h3 style={{ fontSize: '0.95rem', fontWeight: '900', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
+                                            <HardDrive size={18} /> Offline Library
+                                        </h3>
+                                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                                            {offlineLibrary.items.length} {offlineLibrary.items.length === 1 ? 'note' : 'notes'} pinned · {formatOfflineSize(offlineLibrary.totalBytes)} stored on device
+                                        </p>
+                                    </div>
+                                    {offlineLibrary.items.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={handleClearOfflineItems}
+                                            className="btn-pill"
+                                            style={{ fontSize: '0.72rem', padding: '0.45rem 0.85rem', color: '#dc2626', background: '#fef2f2', border: '1px solid #fecaca' }}
+                                        >
+                                            <Trash2 size={13} /> Clear All
+                                        </button>
+                                    )}
+                                </div>
+
+                                {offlineLibrary.items.length > 0 ? (
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '1rem' }}>
+                                        {offlineLibrary.items.map((item) => (
+                                            <div key={item.id} className="soft-card" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', justifyContent: 'space-between' }}>
+                                                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
+                                                    {item.thumbnailDataUrl ? (
+                                                        <img
+                                                            src={item.thumbnailDataUrl}
+                                                            alt={`${item.title} cover`}
+                                                            style={{ width: '56px', height: '74px', objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(0,0,0,0.08)', flexShrink: 0, background: '#fff' }}
+                                                        />
+                                                    ) : (
+                                                        <div style={{ width: '56px', height: '74px', borderRadius: '8px', background: 'var(--bg-main)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, color: 'var(--primary)' }}>
+                                                            <FileText size={22} />
+                                                        </div>
+                                                    )}
+                                                    <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                                                        <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--primary)', textTransform: 'uppercase' }}>
+                                                            {item.subject || 'Academic Note'}
+                                                        </span>
+                                                        <h4 style={{ margin: 0, fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-main)', lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                                            {item.title}
+                                                        </h4>
+                                                        <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                                                            {item.pages || 1} pages · {formatOfflineSize(item.sizeBytes)}
+                                                        </span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => navigate(`/workspace/pdf-viewer?offlineId=${encodeURIComponent(item.id)}`)}
+                                                        className="btn-pill btn-dark"
+                                                        style={{ flex: 1, justifyContent: 'center', padding: '0.55rem 0.75rem', fontSize: '0.74rem' }}
+                                                    >
+                                                        <BookOpen size={14} /> Read Offline
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleRemoveOfflineItem(item.id)}
+                                                        className="btn-pill"
+                                                        aria-label={`Remove ${item.title} from offline storage`}
+                                                        style={{ padding: '0.55rem 0.7rem', background: 'var(--bg-main)', color: '#dc2626' }}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <div className="soft-card" style={{ padding: '3rem 1.5rem', textAlign: 'center' }}>
+                                        <HardDrive size={30} color="var(--text-muted)" style={{ margin: '0 auto 0.65rem' }} />
+                                        <h4 style={{ margin: '0 0 0.35rem', fontWeight: 800, fontSize: '0.92rem' }}>No offline notes saved yet</h4>
+                                        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.78rem' }}>
+                                            Open any unlocked or downloaded note and tap <strong>Save for Offline Reading</strong> to access it anytime without internet.
+                                        </p>
+                                    </div>
+                                )}
+                            </div>
                         ) : activeTab === 'reports' ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', gridColumn: '1/-1' }}>
                                 {/* Reports Submitted by me */}
@@ -1014,9 +1174,11 @@ const Profile = () => {
                         ) : (
                             <AnimatePresence mode="wait">
                                 {loading ? (
-                                    <div style={{ gridColumn: '1/-1', padding: '4rem 0' }}>
-                                        <UniqueLoader label="Loading dashboard..." />
-                                    </div>
+                                    <>
+                                        {[...Array(6)].map((_, i) => (
+                                            <NoteCardSkeleton key={i} compact={true} />
+                                        ))}
+                                    </>
                                 ) : currentNotes.length > 0 ? (
                                     <motion.div key="results-grid" style={{ display: 'contents' }}>
                                         {currentNotes.map(note => (
@@ -1234,10 +1396,11 @@ const Profile = () => {
             <ConfirmModal
                 isOpen={!!noteToDelete}
                 title="Delete Note?"
-                message={`Are you sure you want to permanently delete "${noteToDelete?.title}"?`}
-                confirmText="Delete"
+                message={`Are you sure you want to permanently delete "${noteToDelete?.title}"? Note: ${noteToDelete?.rewardCredits ?? config?.creditsPerUpload ?? 5} download credits awarded for this contribution will be deducted from your account balance.`}
+                confirmText="Delete Note"
                 onConfirm={handleConfirmDelete}
                 onCancel={closeModals}
+                type="error"
             />
 
             <ConfirmModal
@@ -1549,6 +1712,7 @@ const Profile = () => {
                                                             onLoad={() => setEditPageLoading(false)}
                                                             onError={() => setEditPageLoading(false)}
                                                             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                                            loading="lazy"
                                                         />
                                                     </motion.div>
                                                 </AnimatePresence>
@@ -1720,45 +1884,42 @@ const Profile = () => {
                         }}
                     >
                         <style>{`
-                            @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&display=swap');
+                            @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap');
                             
                             * { box-sizing: border-box; }
 
                             .profile-edit-card {
                                 background: #ffffff;
-                                border-radius: 0px;
-                                padding: 1.75rem;
-                                border: 2px solid #ffffff;
-                                box-shadow: 10px 10px 20px #e1e3e6, -10px -10px 20px #ffffff;
+                                border-radius: 16px;
+                                padding: 1.5rem 1.75rem;
+                                border: 1px solid rgba(255, 255, 255, 0.9);
+                                box-shadow: 10px 10px 28px #e2e5ea, -10px -10px 28px #ffffff;
                                 transition: all 0.3s ease;
                                 width: 100%;
-                            }
-                            .profile-edit-card:hover {
-                                box-shadow: 12px 12px 24px #dee0e3, -12px -12px 24px #ffffff;
                             }
                             .modern-input {
                                 width: 100%;
                                 background: #f8f9fa;
-                                border-radius: 0px;
-                                padding: 12px 18px;
-                                font-size: 0.88rem;
-                                font-weight: 700;
+                                border-radius: 10px;
+                                padding: 10px 14px;
+                                font-size: 0.86rem;
+                                font-weight: 450;
                                 color: var(--text-main);
                                 outline: none;
-                                border: 1px solid transparent;
-                                box-shadow: inset 3px 3px 6px #dee0e3, inset -3px -3px 6px #ffffff;
-                                transition: all 0.25s ease;
+                                border: 1px solid rgba(0,0,0,0.05);
+                                box-shadow: inset 2px 2px 4px #e5e8ec, inset -2px -2px 4px #ffffff;
+                                transition: all 0.2s ease;
                                 font-family: 'Outfit', sans-serif;
                             }
                             .modern-input:focus {
                                 background: #ffffff;
                                 border-color: var(--primary-accent);
-                                box-shadow: inset 2px 2px 4px #dee0e3, inset -2px -2px 4px #ffffff, 0 0 0 3px rgba(99, 102, 241, 0.15);
+                                box-shadow: inset 1px 1px 3px #dee0e3, inset -1px -1px 3px #ffffff, 0 0 0 3px rgba(99, 102, 241, 0.12);
                             }
                             .modern-input::placeholder {
                                 color: var(--text-muted);
                                 opacity: 0.6;
-                                font-weight: 500;
+                                font-weight: 400;
                             }
                             .orb {
                                 position: absolute;
@@ -1774,279 +1935,218 @@ const Profile = () => {
                                 animation: spin 1s linear infinite;
                             }
                             .main-container {
-                                max-width: 900px;
+                                max-width: 780px;
                                 margin: 20px auto;
-                                padding: 0 16px 80px;
+                                padding: 0 16px 40px;
                             }
-                            .edit-grid {
-                                display: grid;
-                                grid-template-columns: repeat(2, 1fr);
-                                gap: 1.25rem;
-                            }
-                            .edit-section {
-                                margin-bottom: 0;
-                            }
-                            @media (max-width: 900px) {
-                                .edit-grid {
-                                    grid-template-columns: 1fr;
-                                }
-                            }
-                            @media (max-width: 768px) {
+                            @media (max-width: 640px) {
                                 .main-container {
-                                    margin: 15px auto;
-                                    padding: 0 12px 80px;
+                                    margin: 12px auto;
+                                    padding: 0 12px 40px;
                                 }
-                                .identity-row { flex-direction: column !important; text-align: center; gap: 1.5rem !important; }
-                                .profile-edit-card { padding: 20px; border-radius: 0px; }
+                                .identity-row { flex-direction: column !important; text-align: center; gap: 1rem !important; }
+                                .profile-edit-card { padding: 1.25rem; border-radius: 14px; }
+                                .academic-grid { grid-template-columns: 1fr !important; }
                             }
                         `}</style>
 
                         {/* Background Orbs (Neutral) */}
                         <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: -1, pointerEvents: 'none', overflow: 'hidden' }}>
-                            <div className="orb" style={{ width: '30vw', height: '30vw', background: '#e9ecef', top: '-10%', left: '-10%', filter: 'blur(60px)', opacity: 0.5 }} />
-                            <div className="orb" style={{ width: '25vw', height: '25vw', background: '#e0f4ff', bottom: '-5%', right: '-5%', filter: 'blur(60px)', opacity: 0.5 }} />
+                            <div className="orb" style={{ width: '30vw', height: '30vw', background: '#edf2f7', top: '-10%', left: '-10%', filter: 'blur(70px)', opacity: 0.6 }} />
+                            <div className="orb" style={{ width: '25vw', height: '25vw', background: '#e0f2fe', bottom: '-5%', right: '-5%', filter: 'blur(70px)', opacity: 0.5 }} />
                         </div>
 
                         {/* Full Width Sticky Header */}
-                        <div style={{ position: 'sticky', top: '0', zIndex: 110, background: 'rgba(255, 255, 255, 0.8)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
+                        <div style={{ position: 'sticky', top: 0, zIndex: 110, background: 'rgba(255, 255, 255, 0.85)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
                             <div style={{
-                                maxWidth: '900px', margin: '0 auto', padding: '14px 16px',
+                                maxWidth: '780px', margin: '0 auto', padding: '12px 16px',
                                 display: 'flex', justifyContent: 'space-between', alignItems: 'center'
                             }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                    <div style={{ background: 'rgba(99, 102, 241, 0.08)', width: '30px', height: '30px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                        <Edit3 size={14} color="var(--primary)" strokeWidth={2.5} />
+                                    <div style={{ background: 'rgba(99, 102, 241, 0.08)', width: '32px', height: '32px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        <Edit3 size={15} color="var(--primary-accent)" strokeWidth={2} />
                                     </div>
-                                    <h2 style={{ fontSize: '1rem', fontWeight: '1000', color: 'var(--text-main)', margin: 0, letterSpacing: '-0.3px' }}>Edit Profile</h2>
+                                    <h2 style={{ fontSize: '0.98rem', fontWeight: '600', color: 'var(--text-main)', margin: 0, letterSpacing: '-0.2px' }}>Edit Profile</h2>
                                 </div>
-                                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                                    <button 
-                                        onClick={() => setIsEditing(false)} 
+                                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                                    <motion.button 
+                                        whileHover={{ y: -1, boxShadow: '3px 3px 8px rgba(0,0,0,0.06), -2px -2px 6px #ffffff' }}
+                                        whileTap={{ y: 1, scale: 0.98 }}
+                                        onClick={() => { setIsEditing(false); closeModals(); }} 
                                         style={{ 
-                                            background: '#f8f9fa', border: '1px solid #ffffff', 
-                                            color: 'var(--text-muted)', fontSize: '0.78rem', 
-                                            fontWeight: '800', cursor: 'pointer',
-                                            padding: '8px 16px', borderRadius: '0px',
-                                            boxShadow: 'inset 2px 2px 4px #e1e3e6, inset -2px -2px 4px #ffffff',
-                                            transition: 'all 0.2s'
+                                            background: '#ffffff', 
+                                            border: '1px solid rgba(0, 0, 0, 0.08)', 
+                                            color: 'var(--text-muted)', 
+                                            fontSize: '0.8rem', 
+                                            fontWeight: '500', 
+                                            cursor: 'pointer',
+                                            padding: '8px 18px', 
+                                            borderRadius: '10px',
+                                            boxShadow: '2px 2px 5px rgba(0, 0, 0, 0.03), -2px -2px 5px #ffffff, inset 0 1px 0 rgba(255, 255, 255, 0.8)',
+                                            transition: 'all 0.2s ease'
                                         }}
                                         onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-main)'; }}
                                         onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; }}
                                     >
                                         Discard
-                                    </button>
+                                    </motion.button>
                                     <motion.button 
-                                        whileHover={{ y: -2, boxShadow: '6px 6px 12px rgba(99, 102, 241, 0.2), -3px -3px 8px rgba(255,255,255,0.8)' }} 
-                                        whileTap={{ y: 0, scale: 0.97, boxShadow: 'inset 2px 2px 5px rgba(0,0,0,0.2)' }} 
+                                        whileHover={{ y: -1.5, scale: 1.02, boxShadow: '0 6px 18px rgba(99, 102, 241, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.15)' }} 
+                                        whileTap={{ y: 1, scale: 0.98, boxShadow: '0 2px 6px rgba(99, 102, 241, 0.25), inset 0 2px 4px rgba(0, 0, 0, 0.2)' }} 
                                         onClick={handleProfileSave} disabled={savingProfile}
                                         style={{ 
-                                            background: 'var(--primary-accent)', color: '#fff', 
-                                            border: 'none', padding: '10px 20px', borderRadius: '0px',
-                                            fontSize: '0.8rem', fontWeight: '900', cursor: 'pointer',
-                                            boxShadow: '4px 4px 8px rgba(99, 102, 241, 0.15), -4px -4px 8px rgba(255,255,255,0.5)',
-                                            transition: 'all 0.2s ease'
+                                            background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)', 
+                                            color: '#ffffff', 
+                                            border: '1px solid rgba(255, 255, 255, 0.25)', 
+                                            padding: '8px 22px', 
+                                            borderRadius: '10px',
+                                            fontSize: '0.82rem', 
+                                            fontWeight: '600', 
+                                            letterSpacing: '0.2px',
+                                            cursor: savingProfile ? 'not-allowed' : 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '7px',
+                                            boxShadow: '0 4px 14px rgba(99, 102, 241, 0.32), inset 0 1px 1px rgba(255, 255, 255, 0.35), inset 0 -2px 3px rgba(0, 0, 0, 0.12)',
+                                            transition: 'all 0.2s ease',
+                                            opacity: savingProfile ? 0.8 : 1
                                         }}
                                     >
-                                        {savingProfile ? 'Saving...' : 'Save Changes'}
+                                        {savingProfile ? (
+                                            <>
+                                                <Loader2 size={14} className="animate-spin" />
+                                                <span>Saving...</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Check size={15} strokeWidth={2.5} />
+                                                <span>Save Changes</span>
+                                            </>
+                                        )}
                                     </motion.button>
                                 </div>
                             </div>
                         </div>
 
                         <div className="main-container">
-                            <div className="edit-grid">
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                                    {/* Unified Personal Profile Card */}
-                                    <motion.div
-                                        initial={{ y: 15, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
-                                        className="profile-edit-card" style={{ position: 'relative', overflow: 'hidden', borderTop: '5px solid #6366f1' }}
-                                    >
-                                        <div style={{ position: 'absolute', top: '-20px', right: '-20px', width: '80px', height: '80px', background: 'rgba(99, 102, 241, 0.05)', borderRadius: '50%', filter: 'blur(30px)' }} />
-                                        
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '1.5rem' }}>
-                                            <div style={{ background: 'rgba(99, 102, 241, 0.08)', width: '30px', height: '30px', borderRadius: '0px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                <User size={14} color="#6366f1" strokeWidth={2.5} />
-                                            </div>
-                                            <h3 style={{ fontSize: '0.78rem', fontWeight: '950', margin: 0, color: 'var(--text-main)', textTransform: 'uppercase', letterSpacing: '0.8px' }}>Personal Profile</h3>
+                            <motion.div
+                                initial={{ y: 12, opacity: 0 }}
+                                animate={{ y: 0, opacity: 1 }}
+                                className="profile-edit-card"
+                            >
+                                {/* ── Section 1: Avatar & Display Name ── */}
+                                <div className="identity-row" style={{ display: 'flex', gap: '1.25rem', alignItems: 'center' }}>
+                                    <div style={{ position: 'relative', width: '84px', height: '84px', flexShrink: 0, margin: '0 auto' }}>
+                                        <div style={{
+                                            width: '84px', height: '84px',
+                                            borderRadius: '50%',
+                                            background: '#f8f9fa',
+                                            border: '2px solid #ffffff',
+                                            padding: '4px',
+                                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                            overflow: 'hidden',
+                                            boxShadow: 'inset 3px 3px 6px #dee0e3, inset -3px -3px 6px #ffffff'
+                                        }}>
+                                            {uploadingPhoto ? (
+                                                <Loader2 size={24} className="animate-spin" color="var(--primary-accent)" />
+                                            ) : editForm.photoURL ? (
+                                                <img src={editForm.photoURL} alt={`${editForm?.displayName || 'User'}'s profile avatar preview`} style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }} loading="lazy" />
+                                            ) : (
+                                                <User size={34} color="var(--text-muted)" strokeWidth={1.5} />
+                                            )}
                                         </div>
-
-                                        {/* Avatar & Display Name in one row */}
-                                        <div className="identity-row" style={{ display: 'flex', gap: '1.5rem', alignItems: 'center', marginBottom: '1.5rem' }}>
-                                            <div style={{ position: 'relative', width: '90px', height: '90px', flexShrink: 0 }}>
-                                                <div style={{
-                                                    width: '90px', height: '90px',
-                                                    borderRadius: '50%',
-                                                    background: '#f8f9fa',
-                                                    border: '2px solid #ffffff',
-                                                    padding: '6px',
-                                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                    overflow: 'hidden',
-                                                    boxShadow: 'inset 3px 3px 6px #dee0e3, inset -3px -3px 6px #ffffff'
-                                                }}>
-                                                    {uploadingPhoto ? (
-                                                        <Loader2 size={28} className="animate-spin" color="var(--primary-accent)" />
-                                                    ) : editForm.photoURL ? (
-                                                        <img src={editForm.photoURL} alt={`${editForm?.displayName || 'User'}'s profile avatar preview`} style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }} />
-                                                    ) : (
-                                                        <User size={36} color="var(--text-muted)" />
-                                                    )}
-                                                </div>
-                                                <motion.label
-                                                    whileHover={{ scale: 1.1, rotate: 5, boxShadow: '2px 2px 4px rgba(0,0,0,0.2)' }} whileTap={{ scale: 0.9 }}
-                                                    style={{
-                                                        position: 'absolute', bottom: '0px', right: '0px', background: 'var(--text-main)', color: '#fff',
-                                                        width: '28px', height: '28px', borderRadius: '100px', display: 'flex',
-                                                        alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-                                                        boxShadow: '4px 4px 8px rgba(0,0,0,0.15), -2px -2px 4px rgba(255,255,255,0.5)', border: '2px solid #fff',
-                                                        opacity: uploadingPhoto ? 0.5 : 1, pointerEvents: uploadingPhoto ? 'none' : 'auto',
-                                                        zIndex: 2
-                                                    }}
-                                                >
-                                                    {uploadingPhoto ? <Loader2 size={10} className="animate-spin" /> : <Camera size={12} />}
-                                                    <input type="file" accept="image/*" onChange={handleAvatarChange} style={{ display: 'none' }} disabled={uploadingPhoto} />
-                                                </motion.label>
-                                            </div>
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <div style={{ marginBottom: '10px' }}>
-                                                    <label style={{ fontSize: '0.6rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', display: 'block', marginBottom: '5px', opacity: 0.7 }}>Display Name</label>
-                                                    <input className="modern-input" value={editForm.displayName} onChange={e => setEditForm(p => ({ ...p, displayName: e.target.value }))} placeholder="Your name" />
-                                                </div>
-                                                <button 
-                                                    onClick={() => setEditForm(p => ({ ...p, photoURL: '' }))} 
-                                                    style={{ 
-                                                        background: '#f8f9fa', 
-                                                        border: '1px solid #ffffff', 
-                                                        color: '#fa5252', 
-                                                        fontSize: '0.65rem', 
-                                                        fontWeight: '850', 
-                                                        padding: '8px 14px', 
-                                                        borderRadius: '0px',
-                                                        cursor: 'pointer', 
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '6px',
-                                                        boxShadow: 'inset 2px 2px 4px rgba(250, 82, 82, 0.08), inset -2px -2px 4px #ffffff',
-                                                        transition: 'all 0.2s ease'
-                                                    }}
-                                                    onMouseEnter={e => { e.currentTarget.style.background = 'rgba(250, 82, 82, 0.02)'; }}
-                                                    onMouseLeave={e => { e.currentTarget.style.background = '#f8f9fa'; }}
-                                                >
-                                                    <Trash2 size={12} /> Remove Photo
-                                                </button>
-                                            </div>
+                                        <motion.label
+                                            whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.92 }}
+                                            style={{
+                                                position: 'absolute', bottom: '0px', right: '0px', background: 'var(--text-main)', color: '#fff',
+                                                width: '26px', height: '26px', borderRadius: '50%', display: 'flex',
+                                                alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                                                boxShadow: '2px 2px 6px rgba(0,0,0,0.18)', border: '2px solid #fff',
+                                                opacity: uploadingPhoto ? 0.5 : 1, pointerEvents: uploadingPhoto ? 'none' : 'auto',
+                                                zIndex: 2
+                                            }}
+                                            title="Upload new profile picture"
+                                        >
+                                            {uploadingPhoto ? <Loader2 size={11} className="animate-spin" /> : <Camera size={12} />}
+                                            <input type="file" accept="image/*" onChange={handleAvatarChange} style={{ display: 'none' }} disabled={uploadingPhoto} />
+                                        </motion.label>
+                                    </div>
+                                    <div style={{ flex: 1, minWidth: 0, width: '100%' }}>
+                                        <div style={{ marginBottom: '6px' }}>
+                                            <label style={{ fontSize: '0.7rem', fontWeight: '500', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Display Name</label>
+                                            <input className="modern-input" value={editForm.displayName} onChange={e => setEditForm(p => ({ ...p, displayName: e.target.value }))} placeholder="Your name" />
                                         </div>
-
-                                        {/* Bio Textarea inside the same card */}
-                                        <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', paddingTop: '1.25rem' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-                                                <Sparkles size={13} color="#f59e0b" strokeWidth={2.5} />
-                                                <label style={{ fontSize: '0.6rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', display: 'block', opacity: 0.7 }}>Personal Bio</label>
-                                            </div>
-                                            <motion.textarea
-                                                whileFocus={{ y: -1 }}
-                                                className="modern-input"
-                                                style={{ minHeight: '120px', borderRadius: '0px', resize: 'none', padding: '12px 16px', fontSize: '0.88rem', fontWeight: '700', lineHeight: 1.5 }}
-                                                value={editForm.bio}
-                                                onChange={e => setEditForm(p => ({ ...p, bio: e.target.value }))}
-                                                placeholder="Tell us about yourself..."
-                                            />
-                                        </div>
-                                    </motion.div>
+                                        {editForm.photoURL && (
+                                            <button 
+                                                onClick={() => setEditForm(p => ({ ...p, photoURL: '' }))} 
+                                                style={{ 
+                                                    background: 'transparent', 
+                                                    border: 'none', 
+                                                    color: '#ef4444', 
+                                                    fontSize: '0.7rem', 
+                                                    fontWeight: '500', 
+                                                    padding: '2px 0',
+                                                    cursor: 'pointer', 
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '5px',
+                                                    opacity: 0.85,
+                                                    transition: 'opacity 0.2s ease'
+                                                }}
+                                                onMouseEnter={e => { e.currentTarget.style.opacity = '1'; }}
+                                                onMouseLeave={e => { e.currentTarget.style.opacity = '0.85'; }}
+                                            >
+                                                <Trash2 size={12} /> Remove photo
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
- 
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                                    {/* Academic Section */}
-                                    <motion.div
-                                        initial={{ y: 15, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.2 }}
-                                        className="profile-edit-card edit-section" style={{ position: 'relative', overflow: 'hidden', borderTop: '5px solid #10b981' }}
-                                    >
-                                        <div style={{ position: 'absolute', bottom: '-20px', right: '-20px', width: '70px', height: '70px', background: '#10b98108', borderRadius: '50%', filter: 'blur(25px)' }} />
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '1.25rem' }}>
-                                            <div style={{ background: '#10b98112', width: '30px', height: '30px', borderRadius: '0px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                <GraduationCap size={14} color="#10b981" strokeWidth={2.5} />
-                                            </div>
-                                            <h3 style={{ fontSize: '0.78rem', fontWeight: '950', margin: 0, color: 'var(--text-main)', textTransform: 'uppercase', letterSpacing: '0.8px' }}>Academic Info</h3>
+
+                                <div style={{ height: '1px', background: 'rgba(0,0,0,0.06)', margin: '18px 0' }} />
+
+                                {/* ── Section 2: Academic Info ── */}
+                                <div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '12px' }}>
+                                        <GraduationCap size={15} color="var(--primary-accent)" strokeWidth={2} />
+                                        <span style={{ fontSize: '0.82rem', fontWeight: '600', color: 'var(--text-main)' }}>Academic Info</span>
+                                    </div>
+                                    <div className="academic-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                                        <div>
+                                            <label style={{ fontSize: '0.7rem', fontWeight: '500', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Institution</label>
+                                            <input className="modern-input" value={editForm.college} onChange={e => setEditForm(p => ({ ...p, college: e.target.value }))} placeholder="University / College Name" />
                                         </div>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                            <div>
-                                                <label style={{ fontSize: '0.6rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', display: 'block', marginBottom: '5px', opacity: 0.7 }}>Institution</label>
-                                                <input className="modern-input" value={editForm.college} onChange={e => setEditForm(p => ({ ...p, college: e.target.value }))} placeholder="University Name" />
-                                            </div>
-                                            <div>
-                                                <label style={{ fontSize: '0.6rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', display: 'block', marginBottom: '5px', opacity: 0.7 }}>Field of Study</label>
-                                                <input className="modern-input" value={editForm.major} onChange={e => setEditForm(p => ({ ...p, major: e.target.value }))} placeholder="Degree Name" />
-                                            </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.7rem', fontWeight: '500', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Field of Study</label>
+                                            <input className="modern-input" value={editForm.major} onChange={e => setEditForm(p => ({ ...p, major: e.target.value }))} placeholder="Degree / Major" />
                                         </div>
-                                    </motion.div>
- 
-                                    {/* Security Section */}
-                                    <motion.div
-                                        initial={{ y: 15, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.3 }}
-                                        className="profile-edit-card edit-section" style={{ position: 'relative', overflow: 'hidden', borderTop: '5px solid #fa5252' }}
-                                    >
-                                        <div style={{ position: 'absolute', top: '10px', right: '-10px', width: '50px', height: '50px', background: '#fa525205', borderRadius: '50%', filter: 'blur(20px)' }} />
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '1.25rem' }}>
-                                            <div style={{ background: '#fa525212', width: '30px', height: '30px', borderRadius: '0px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                <ShieldCheck size={14} color="#fa5252" strokeWidth={2.5} />
-                                            </div>
-                                            <h3 style={{ fontSize: '0.75rem', fontWeight: '950', margin: 0, color: 'var(--text-main)', textTransform: 'uppercase', letterSpacing: '0.8px' }}>Security & Privacy</h3>
-                                        </div>
-                                        <div style={{ background: 'rgba(239, 68, 68, 0.03)', padding: '12px 16px', borderRadius: '0px', border: '1px solid rgba(239, 68, 68, 0.08)' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '5px' }}>
-                                                <Shield size={13} color="#fa5252" />
-                                                <span style={{ fontSize: '0.75rem', fontWeight: '900', color: 'var(--text-main)' }}>Data Protection</span>
-                                            </div>
-                                            <p style={{ fontSize: '0.62rem', color: 'var(--text-muted)', margin: 0, fontWeight: '700', lineHeight: 1.4, opacity: 0.85 }}>
-                                                Your email is private and protected by security protocols.
-                                            </p>
-                                            <div style={{ borderTop: '1px solid rgba(0,0,0,0.04)', marginTop: '12px', paddingTop: '12px' }}>
-                                                {!showManageAccount ? (
-                                                    <button 
-                                                        onClick={() => setShowManageAccount(true)}
-                                                        style={{ 
-                                                            width: '100%', padding: '10px 14px', borderRadius: '0px',
-                                                            background: '#f8f9fa', color: 'var(--text-main)',
-                                                            fontSize: '0.68rem', fontWeight: '850', 
-                                                            border: '1px solid #ffffff',
-                                                            boxShadow: 'inset 2px 2px 4px #e1e3e6, inset -2px -2px 4px #ffffff',
-                                                            cursor: 'pointer',
-                                                            transition: 'all 0.2s ease'
-                                                        }}
-                                                        onMouseEnter={e => { e.currentTarget.style.background = '#f1f3f5'; }}
-                                                        onMouseLeave={e => { e.currentTarget.style.background = '#f8f9fa'; }}
-                                                    >
-                                                        Account Options
-                                                    </button>
-                                                ) : (
-                                                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center', width: '100%' }}>
-                                                        <button 
-                                                            onClick={() => openModal('delete_account')}
-                                                            style={{ 
-                                                                width: '100%', padding: '10px', borderRadius: '0px',
-                                                                background: 'rgba(250, 82, 82, 0.02)', color: '#fa5252',
-                                                                fontSize: '0.68rem', fontWeight: '900', border: '1px solid rgba(250, 82, 82, 0.1)',
-                                                                boxShadow: 'inset 2px 2px 4px rgba(250, 82, 82, 0.04), inset -2px -2px 4px #ffffff',
-                                                                cursor: 'pointer',
-                                                                transition: 'all 0.2s ease'
-                                                            }}
-                                                            onMouseEnter={e => { e.currentTarget.style.background = 'rgba(250, 82, 82, 0.06)'; }}
-                                                            onMouseLeave={e => { e.currentTarget.style.background = 'rgba(250, 82, 82, 0.02)'; }}
-                                                        >
-                                                            Delete Account
-                                                        </button>
-                                                        <button 
-                                                            onClick={() => setShowManageAccount(false)}
-                                                            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '0.62rem', fontWeight: '800', cursor: 'pointer', padding: '4px' }}
-                                                        >
-                                                            Hide Options
-                                                        </button>
-                                                    </motion.div>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </motion.div>
+                                    </div>
                                 </div>
-                            </div>
+
+                                <div style={{ height: '1px', background: 'rgba(0,0,0,0.06)', margin: '18px 0' }} />
+
+                                {/* ── Section 3: Personal Bio ── */}
+                                <div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '10px' }}>
+                                        <Sparkles size={14} color="#f59e0b" strokeWidth={2} />
+                                        <label style={{ fontSize: '0.82rem', fontWeight: '600', color: 'var(--text-main)', margin: 0 }}>Personal Bio</label>
+                                    </div>
+                                    <textarea
+                                        className="modern-input"
+                                        style={{ minHeight: '90px', borderRadius: '10px', resize: 'vertical', lineHeight: 1.5 }}
+                                        value={editForm.bio}
+                                        onChange={e => setEditForm(p => ({ ...p, bio: e.target.value }))}
+                                        placeholder="Tell other students about yourself, what you study, or what notes you share..."
+                                    />
+                                </div>
+
+                                <div style={{ height: '1px', background: 'rgba(0,0,0,0.06)', margin: '18px 0' }} />
+
+                                {/* ── Section 4: Public Visibility Note ── */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '0.72rem', fontWeight: '450' }}>
+                                    <ShieldCheck size={14} color="#10b981" strokeWidth={2} />
+                                    <span>Your profile details are publicly visible on your published notes</span>
+                                </div>
+                            </motion.div>
                         </div>
                     </motion.div>
                 )}

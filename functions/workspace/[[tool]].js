@@ -1,36 +1,85 @@
-import { WORKSPACE_TOOLS, SITE_NAME, DEFAULT_TITLE, DEFAULT_DESC, DEFAULT_IMAGE, handleRewriter, buildCachedResponse } from '../_shared';
+import {
+  BASE_URL,
+  WORKSPACE_TOOLS,
+  SITE_NAME,
+  DEFAULT_IMAGE,
+  buildSiteSchemas,
+  buildFallbackBodyHtml,
+  handleRewriter,
+  buildCachedResponse
+} from '../_shared';
 
 export async function onRequest(context) {
   const { request, env, params } = context;
-
-  // env.ASSETS.fetch needs the root pretty path to resolve index.html
   const url = new URL('/', request.url);
   const response = await env.ASSETS.fetch(url);
 
-  // Catch-all params in Pages Functions are arrays
   const tool = params.tool ? (Array.isArray(params.tool) ? params.tool[0] : params.tool) : null;
+  const toolInfo = tool ? WORKSPACE_TOOLS[tool] : null;
 
-  let title = DEFAULT_TITLE;
-  let desc = DEFAULT_DESC;
-  const ogImage = DEFAULT_IMAGE;
+  const isSpecificTool = Boolean(toolInfo);
+  const title = isSpecificTool
+    ? `${toolInfo.title} | ${SITE_NAME}`
+    : `Student Workspace - Free Online PDF & Academic Tools | ${SITE_NAME}`;
+  const desc = isSpecificTool
+    ? toolInfo.description
+    : 'Access free client-side PDF tools on Noteground: merge, split, compress, annotate, watermark, protect, unlock PDFs, scan notes, and build resumes.';
 
-  if (tool) {
-    const toolInfo = WORKSPACE_TOOLS[tool];
-    if (toolInfo) {
-      title = `${toolInfo.title} | ${SITE_NAME}`;
-      desc = toolInfo.description;
-    } else if (tool === 'workspace') {
-      title = `Student Workspace - Free Academic Tools | ${SITE_NAME}`;
-      desc = `Access free student tools on Noteground: merge, split, compress, watermark PDFs, convert images, build resumes, scan documents, and more.`;
+  const pagePath = isSpecificTool ? `/workspace/${tool}` : '/workspace';
+  const siblingLinks = Object.entries(WORKSPACE_TOOLS)
+    .filter(([key]) => key !== tool)
+    .slice(0, 6)
+    .map(([key, info]) => ({ href: `/workspace/${key}`, label: info.title.split(' - ')[0] }));
+
+  const fallbackHtml = buildFallbackBodyHtml({
+    h1: title.replace(` | ${SITE_NAME}`, ''),
+    description: desc,
+    items: isSpecificTool
+      ? toolInfo.features || []
+      : Object.values(WORKSPACE_TOOLS).map((t) => `${t.title.split(' - ')[0]}: ${t.description}`),
+    links: [
+      { href: '/', label: 'Noteground Home' },
+      { href: '/workspace', label: 'All PDF Tools' },
+      ...siblingLinks
+    ]
+  });
+
+  const schemas = [
+    ...buildSiteSchemas(),
+    {
+      '@type': 'SoftwareApplication',
+      name: title.replace(` | ${SITE_NAME}`, ''),
+      applicationCategory: 'UtilitiesApplication',
+      operatingSystem: 'Any',
+      url: `${BASE_URL}${pagePath}`,
+      description: desc,
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+      publisher: { '@type': 'Organization', name: SITE_NAME, url: BASE_URL }
+    },
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: SITE_NAME, item: `${BASE_URL}/` },
+        { '@type': 'ListItem', position: 2, name: 'Workspace', item: `${BASE_URL}/workspace` },
+        ...(isSpecificTool
+          ? [{ '@type': 'ListItem', position: 3, name: toolInfo.title.split(' - ')[0], item: `${BASE_URL}/workspace/${tool}` }]
+          : [])
+      ]
     }
-  } else {
-    title = `Student Workspace - Free Academic Tools | ${SITE_NAME}`;
-    desc = `Access free student tools on Noteground: merge, split, compress, watermark PDFs, convert images, build resumes, scan documents, and more.`;
-  }
+  ];
 
-  const metadata = { title, desc, ogImage };
-  const rewrittenResponse = handleRewriter(response, metadata, request.url);
+  const rewrittenResponse = handleRewriter(
+    response,
+    {
+      title,
+      desc,
+      ogImage: DEFAULT_IMAGE,
+      canonicalPath: pagePath,
+      schemas,
+      fallbackHtml
+    },
+    request.url
+  );
 
-  // Cache static workspace tools for 24 hours at edge
   return buildCachedResponse(rewrittenResponse, 86400);
 }

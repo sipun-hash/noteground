@@ -71,11 +71,16 @@ const HelpButton = () => {
                 }
                 @media (max-width: 480px) {
                     .floating-help-btn {
-                        width: 44px;
-                        height: 44px;
-                        right: 16px;
+                        width: 36px;
+                        height: 36px;
+                        right: 12px;
                         left: auto;
-                        bottom: 90px;
+                        bottom: 74px;
+                        opacity: 0.35;
+                    }
+                    .floating-help-btn svg {
+                        width: 18px;
+                        height: 18px;
                     }
                 }
             `}</style>

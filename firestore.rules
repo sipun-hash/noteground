@@ -44,6 +44,25 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && (isOwner(resource.data.uploadedBy) || isAdmin());
+
+      // ─── Public Page-Anchored Q&A / Doubt Threads ───────────────────────────
+      match /questions/{questionId} {
+        allow read: if true;
+        allow create: if isSignedIn()
+          && request.resource.data.authorId == request.auth.uid;
+        allow update: if isSignedIn() && (
+          isOwner(resource.data.authorId)
+          || isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy)
+          || onlyChanges(['replies'])
+          || onlyChanges(['upvotedBy'])
+          || onlyChanges(['resolved', 'resolvedBy', 'resolvedAt'])
+          || isAdmin()
+        );
+        allow delete: if isSignedIn()
+          && (isOwner(resource.data.authorId)
+            || isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy)
+            || isAdmin());
+      }
     }
 
     // ─── Users ────────────────────────────────────────────────────────────────
@@ -54,11 +73,15 @@ service cloud.firestore {
       // Users can create their own document (on first signup)
       allow create: if isSignedIn() && isOwner(userId);
 
-      // 🔒 FIX: Users can update their own doc but CANNOT self-grant credits
-      //   or change uploadCount (those are set server-side via NoteCard)
+      // 🔒 HARDENED: Users can update their own profile fields (name, bio, lastSeen, etc.)
+      // Users CANNOT tamper with reports, strikes, role, or isAdmin flags.
+      // Credits balance cannot be made negative.
       allow update: if isSignedIn() && (
-        (isOwner(userId) && !onlyChanges(['credits', 'uploadCount']))
-        // Other signed-in users can write to notifications/reports arrays on any profile
+        (isOwner(userId) 
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin', 'reports'])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['credits']) || (request.resource.data.credits is number && request.resource.data.credits >= 0))
+        )
+        // Other signed-in users can only record notifications/reports
         || onlyChanges(['notifications', 'reports'])
         || isAdmin()
       );

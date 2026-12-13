@@ -121,6 +121,7 @@ export const AuthProvider = ({ children }) => {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             setCurrentUser(user);
             if (user) {
+                if (unsubDoc) { unsubDoc(); unsubDoc = null; }
                 unsubDoc = onSnapshot(doc(db, 'users', user.uid), async (snap) => {
                     if (snap.exists()) {
                         const data = snap.data();
@@ -183,6 +184,7 @@ export const AuthProvider = ({ children }) => {
                     setLoading(false);
                 });
             } else {
+                if (unsubDoc) { unsubDoc(); unsubDoc = null; }
                 setUserProfile(null);
                 setLoading(false);
             }

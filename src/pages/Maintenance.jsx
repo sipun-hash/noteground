@@ -2,6 +2,7 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { Shield, Cog, Clock } from 'lucide-react';
 import { useConfig } from '../context/ConfigContext';
+import SEO from '../components/SEO';
 
 const Maintenance = () => {
   const { siteName } = useConfig();
@@ -17,6 +18,7 @@ const Maintenance = () => {
       textAlign: 'center',
       fontFamily: "'Outfit', sans-serif"
     }}>
+      <SEO title="Maintenance Underway – Noteground" description="Noteground is currently undergoing scheduled maintenance. We will be back online shortly." />
       <motion.div
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}

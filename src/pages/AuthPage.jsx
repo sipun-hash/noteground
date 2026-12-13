@@ -6,6 +6,7 @@ import { motion } from 'framer-motion';
 import { useConfig } from '../context/ConfigContext';
 import { ButtonLoader } from '../components/Feedback';
 import { usePersistentState } from '../hooks/usePersistentState';
+import SEO from '../components/SEO';
 
 const AuthPage = () => {
     const [isLogin, setIsLogin] = useState(true);
@@ -77,6 +78,7 @@ const AuthPage = () => {
             alignItems: 'center', justifyContent: 'center',
             padding: '1rem', paddingBottom: '5rem'
         }}>
+            <SEO title={isLogin ? "Sign In – Noteground" : "Register – Noteground"} description="Log in or register your account to share notes, earn credits, and download study guides on Noteground." />
             <motion.div
                 initial={{ opacity: 0, scale: 0.94 }}
                 animate={{ opacity: 1, scale: 1 }}

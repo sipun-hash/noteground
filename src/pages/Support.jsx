@@ -3,11 +3,10 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
-    Send, CheckCircle2, X,
-    ChevronDown, Wrench, BookOpen, AlertCircle, Sparkles,
+    CheckCircle2, X,
+    ChevronDown, Wrench, BookOpen, AlertCircle,
     MessageCircle, Lightbulb, UserPlus, ArrowLeft, Mail,
-    Globe, ShieldCheck, LifeBuoy, ArrowRight,
-    Cpu, Zap
+    ArrowRight, Zap, Copy, ArrowUpRight
 } from 'lucide-react';
 import { ButtonLoader, AlertModal } from '../components/Feedback';
 import { db } from '../services/firebase';
@@ -15,46 +14,39 @@ import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { usePersistentState } from '../hooks/usePersistentState';
 
-/* ─── Premium Compact Dropdown ─── */
-const SupportSelect = ({ value, onChange, options, icon: Icon }) => {
+/* ─── 3D Modern Category Dropdown ─── */
+const SupportSelect = ({ value, onChange, options }) => {
     const [isOpen, setIsOpen] = useState(false);
     const selected = options.find(o => o.id === value) || options[0];
+    const SelectedIcon = selected.icon || MessageCircle;
 
     return (
         <div style={{ position: 'relative', width: '100%' }}>
-            <SEO title="Support Center – Contact Noteground" description="Need help with Noteground? Contact our support team for account issues, note requests, copyright concerns, or feature suggestions. Average reply time under 2 hours." />
             <button
                 type="button"
                 onClick={() => setIsOpen(!isOpen)}
                 style={{
                     width: '100%',
-                    padding: '0.85rem 1.1rem',
+                    padding: '0.85rem 1.15rem',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     background: '#fff',
-                    borderRadius: '0',
+                    borderRadius: '14px',
                     boxShadow: isOpen ? 'var(--shadow-inset)' : 'var(--shadow-dark), var(--shadow-light)',
-                    border: '1px solid rgba(0,0,0,0.01)',
+                    border: '1px solid rgba(0,0,0,0.03)',
                     cursor: 'pointer',
-                    transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
+                    transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+                    fontFamily: 'var(--font-main, "Outfit", sans-serif)'
                 }}
             >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                    <div style={{
-                        width: '28px', height: '28px', borderRadius: '0',
-                        background: 'var(--bg-main)', display: 'flex',
-                        alignItems: 'center', justifyContent: 'center', color: 'var(--primary)',
-                        boxShadow: 'var(--shadow-inset)',
-                        border: '1px solid rgba(0,0,0,0.04)'
-                    }}>
-                        {selected.icon ? <selected.icon size={14} /> : <Icon size={14} />}
-                    </div>
-                    <span style={{ fontSize: '0.82rem', fontWeight: '800', color: 'var(--text-main)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-main)' }}>
+                    <SelectedIcon size={16} color="var(--primary-accent)" />
+                    <span style={{ fontSize: '0.86rem', fontWeight: '800', color: 'var(--text-main)' }}>
                         {selected.label}
                     </span>
                 </div>
-                <motion.div animate={{ rotate: isOpen ? 180 : 0 }}>
+                <motion.div animate={{ rotate: isOpen ? 180 : 0 }} transition={{ duration: 0.2 }}>
                     <ChevronDown size={16} color="var(--text-muted)" />
                 </motion.div>
             </button>
@@ -67,60 +59,59 @@ const SupportSelect = ({ value, onChange, options, icon: Icon }) => {
                             onClick={() => setIsOpen(false)}
                         />
                         <motion.div
-                            initial={{ opacity: 0, scale: 0.98, y: 5 }}
+                            initial={{ opacity: 0, scale: 0.98, y: 4 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.98, y: 5 }}
+                            exit={{ opacity: 0, scale: 0.98, y: 4 }}
+                            transition={{ duration: 0.15 }}
                             style={{
-                                position: 'absolute', top: '110%', left: 0, right: 0,
+                                position: 'absolute',
+                                top: 'calc(100% + 6px)',
+                                left: 0,
+                                right: 0,
                                 background: '#fff',
-                                borderRadius: '0',
-                                padding: '0.5rem',
-                                boxShadow: '0 8px 16px rgba(0,0,0,0.08)',
+                                borderRadius: '16px',
+                                padding: '0.45rem',
+                                boxShadow: '0 16px 36px rgba(0,0,0,0.1), var(--shadow-dark)',
                                 zIndex: 101,
-                                overflow: 'hidden',
-                                border: '1px solid rgba(0, 0, 0, 0.08)'
+                                border: '1px solid rgba(0, 0, 0, 0.06)'
                             }}
                         >
-                            {options.map((opt) => (
-                                <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() => { onChange(opt.id); setIsOpen(false); }}
-                                    style={{
-                                        width: '100%',
-                                        padding: '0.7rem 0.85rem',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '0.85rem',
-                                        background: value === opt.id ? 'var(--bg-main)' : 'transparent',
-                                        borderRadius: '0',
-                                        boxShadow: value === opt.id ? 'var(--shadow-inset)' : 'none',
-                                        border: 'none',
-                                        cursor: 'pointer',
-                                        transition: 'all 0.2s',
-                                        textAlign: 'left',
-                                        marginBottom: '2px'
-                                    }}
-                                >
-                                    <div style={{
-                                        width: '24px', height: '24px', borderRadius: '0',
-                                        background: value === opt.id ? 'var(--primary)' : 'transparent',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        color: value === opt.id ? '#fff' : 'var(--text-muted)',
-                                        boxShadow: value === opt.id ? 'none' : 'var(--shadow-inset)',
-                                        border: value === opt.id ? 'none' : '1px solid rgba(0,0,0,0.04)'
-                                    }}>
-                                        <opt.icon size={12} />
-                                    </div>
-                                    <span style={{
-                                        fontSize: '0.78rem',
-                                        fontWeight: value === opt.id ? '900' : '750',
-                                        color: value === opt.id ? 'var(--text-main)' : 'var(--text-muted)'
-                                    }}>
-                                        {opt.label}
-                                    </span>
-                                </button>
-                            ))}
+                            {options.map((opt) => {
+                                const isSelected = value === opt.id;
+                                const OptIcon = opt.icon;
+                                return (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => { onChange(opt.id); setIsOpen(false); }}
+                                        style={{
+                                            width: '100%',
+                                            padding: '0.7rem 0.95rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.75rem',
+                                            background: isSelected ? 'rgba(99, 102, 241, 0.08)' : 'transparent',
+                                            borderRadius: '10px',
+                                            boxShadow: isSelected ? 'var(--shadow-inset)' : 'none',
+                                            border: 'none',
+                                            cursor: 'pointer',
+                                            transition: 'all 0.15s ease',
+                                            textAlign: 'left',
+                                            marginBottom: '2px',
+                                            fontFamily: 'var(--font-main, "Outfit", sans-serif)'
+                                        }}
+                                    >
+                                        <OptIcon size={15} color={isSelected ? 'var(--primary-accent)' : 'var(--text-muted)'} />
+                                        <span style={{
+                                            fontSize: '0.82rem',
+                                            fontWeight: isSelected ? '900' : '700',
+                                            color: isSelected ? 'var(--primary-accent)' : 'var(--text-main)'
+                                        }}>
+                                            {opt.label}
+                                        </span>
+                                    </button>
+                                );
+                            })}
                         </motion.div>
                     </>
                 )}
@@ -131,53 +122,80 @@ const SupportSelect = ({ value, onChange, options, icon: Icon }) => {
 
 const FAQS = [
     {
-        q: "How fast will I get a response?",
-        a: "Our average response time is under 2 hours. For technical issues, our engineering team typically responds within the same business day."
+        q: "How quickly will you reply?",
+        a: "We usually reply in under 2 hours. If it's a bigger issue, we work hard to fix it on the same day."
     },
     {
-        q: "Can I request a note on a specific topic?",
-        a: "Absolutely! Select 'Note Request' as the category, and specify the subject, topic, and level. Our community or team will look into it."
+        q: "Can I ask for specific study notes?",
+        a: "Yes! Choose 'Ask for notes' and let us know what subject you need. Our team and community will help find or add it."
     },
     {
-        q: "How do I report copyright issues?",
-        a: "Choose 'Copyright Report' in the category dropdown. Please provide the link to the note and any details. We take intellectual property rights very seriously."
+        q: "How do I report notes that shouldn't be here?",
+        a: "Pick 'Report content' and send us the link. We check all reports quickly and remove anything that violates our rules."
     },
     {
-        q: "What file formats are supported for uploads?",
-        a: "Currently, we support PDF documents. Make sure your upload is under 50MB and does not contain password protection."
+        q: "What files can I upload?",
+        a: "You can upload clear PDF files up to 50MB."
     }
 ];
 
-const FAQItem = ({ q, a }) => {
+/* ─── Unified 3D Accordion Item (Grouped into Single Card) ─── */
+const FAQAccordionItem = ({ q, a, isLast }) => {
     const [isOpen, setIsOpen] = useState(false);
     return (
         <div style={{
-            background: '#fff',
-            borderRadius: '0',
-            padding: '1.2rem',
-            boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-            cursor: 'pointer',
-            transition: 'all 0.3s ease',
-            border: isOpen ? '1px solid var(--primary-accent)' : '1px solid rgba(0,0,0,0.01)'
-        }} onClick={() => setIsOpen(!isOpen)}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
-                <span style={{ fontSize: '0.85rem', fontWeight: '900', color: 'var(--text-main)' }}>{q}</span>
-                <motion.div animate={{ rotate: isOpen ? 180 : 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }}>
-                    <ChevronDown size={16} color="var(--text-muted)" />
+            borderBottom: isLast ? 'none' : '1px solid rgba(0, 0, 0, 0.05)',
+            transition: 'background 0.2s ease',
+            background: isOpen ? 'rgba(99, 102, 241, 0.02)' : 'transparent'
+        }}>
+            <button
+                type="button"
+                onClick={() => setIsOpen(!isOpen)}
+                style={{
+                    width: '100%',
+                    padding: '1.05rem 1.25rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.85rem',
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    fontFamily: 'var(--font-main, "Outfit", sans-serif)'
+                }}
+            >
+                <span style={{
+                    fontSize: '0.86rem',
+                    fontWeight: isOpen ? '850' : '750',
+                    color: isOpen ? 'var(--primary-accent)' : 'var(--text-main)',
+                    lineHeight: 1.4,
+                    transition: 'color 0.2s ease'
+                }}>
+                    {q}
+                </span>
+                <motion.div animate={{ rotate: isOpen ? 180 : 0 }} transition={{ type: 'spring', stiffness: 350, damping: 25 }}>
+                    <ChevronDown size={16} color={isOpen ? 'var(--primary-accent)' : 'var(--text-muted)'} />
                 </motion.div>
-            </div>
+            </button>
             <AnimatePresence initial={false}>
                 {isOpen && (
                     <motion.div
-                        initial={{ height: 0, opacity: 0, marginTop: 0 }}
-                        animate={{ height: 'auto', opacity: 1, marginTop: 12 }}
-                        exit={{ height: 0, opacity: 0, marginTop: 0 }}
-                        transition={{ duration: 0.25, ease: 'easeInOut' }}
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.22, ease: 'easeInOut' }}
                         style={{ overflow: 'hidden' }}
                     >
-                        <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.6, margin: 0, fontWeight: '600' }}>
+                        <div style={{
+                            padding: '0 1.25rem 1.15rem 1.25rem',
+                            fontSize: '0.8rem',
+                            color: 'var(--text-muted)',
+                            lineHeight: 1.6,
+                            fontWeight: '550'
+                        }}>
                             {a}
-                        </p>
+                        </div>
                     </motion.div>
                 )}
             </AnimatePresence>
@@ -186,7 +204,6 @@ const FAQItem = ({ q, a }) => {
 };
 
 const Support = () => {
-    
     const navigate = useNavigate();
     const { currentUser, userProfile } = useAuth();
     const [loading, setLoading] = useState(false);
@@ -204,17 +221,17 @@ const Support = () => {
     const [formData, setFormData, clearSupportDraft] = usePersistentState('support_draft', {
         name: '',
         email: '',
-        subject: 'General Inquiry',
+        subject: 'General Help',
         message: ''
     });
 
     const SUBJECTS = [
-        { id: 'General Inquiry', label: 'General Inquiry', icon: MessageCircle },
-        { id: 'Technical Issue', label: 'Technical Issue', icon: Wrench },
-        { id: 'Note Request', label: 'Note Request', icon: BookOpen },
-        { id: 'Account Issue', label: 'Account Issue', icon: UserPlus },
-        { id: 'Copyright Report', label: 'Copyright Report', icon: AlertCircle },
-        { id: 'Feature Suggestion', label: 'Feature Suggestion', icon: Lightbulb }
+        { id: 'General Help', label: 'General help', icon: MessageCircle },
+        { id: 'Problem or Bug', label: 'Something is broken', icon: Wrench },
+        { id: 'Note Request', label: 'Ask for notes', icon: BookOpen },
+        { id: 'Account Help', label: 'Login or account', icon: UserPlus },
+        { id: 'Report Content', label: 'Report content', icon: AlertCircle },
+        { id: 'Idea Suggestion', label: 'Share an idea', icon: Lightbulb }
     ];
 
     useEffect(() => {
@@ -249,48 +266,46 @@ const Support = () => {
             console.error('Error submitting query:', error);
             setErrorAlert({
                 isOpen: true,
-                message: 'Failed to send message. Please try again.'
+                message: 'Could not send message. Please try again.'
             });
         }
         setLoading(false);
     };
 
     return (
-        <div style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            background: '#fff',
-            position: 'relative'
-        }}>
-            {/* Background Decorative Elements */}
+        <div className="support-page-wrapper">
+            <SEO title="Support Center – Contact Noteground" description="Need help with Noteground? Contact our support team for help, note requests, or questions. Average reply time under 2 hours." />
+            
+            {/* Ambient Background Gradients */}
             <div style={{
-                position: 'absolute', top: '10%', right: '-5%', width: '40vw', height: '40vw',
-                background: 'radial-gradient(circle, rgba(var(--primary-rgb), 0.04) 0%, transparent 70%)',
+                position: 'absolute', top: '2%', right: '-5%', width: '35vw', height: '35vw',
+                background: 'radial-gradient(circle, rgba(99, 102, 241, 0.05) 0%, transparent 70%)',
                 borderRadius: '50%', zIndex: 0, pointerEvents: 'none'
             }} />
             <div style={{
-                position: 'absolute', bottom: '-10%', left: '-10%', width: '30vw', height: '30vw',
-                background: 'radial-gradient(circle, rgba(99, 102, 241, 0.03) 0%, transparent 70%)',
+                position: 'absolute', bottom: '5%', left: '-5%', width: '30vw', height: '30vw',
+                background: 'radial-gradient(circle, rgba(45, 52, 54, 0.03) 0%, transparent 70%)',
                 borderRadius: '50%', zIndex: 0, pointerEvents: 'none'
             }} />
 
-            {/* Navigation Header */}
-            <nav style={{
-                padding: '1rem 2.5rem',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                zIndex: 100,
-                background: '#fff',
-                borderBottom: '1px solid rgba(0,0,0,0.08)',
-                position: 'sticky',
-                top: 0
-            }} className="support-nav">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            {/* Sticky Modern 3D Top Navigation */}
+            <nav
+                className="support-nav"
+                style={{
+                    position: 'sticky',
+                    top: 0,
+                    zIndex: 1000,
+                    background: 'rgba(255, 255, 255, 0.95)',
+                    backdropFilter: 'blur(16px)',
+                    WebkitBackdropFilter: 'blur(16px)',
+                    borderBottom: '1px solid rgba(0,0,0,0.06)'
+                }}
+            >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
                     <button
                         onClick={() => navigate(-1)}
                         className="support-back-btn"
+                        title="Go back"
                         style={{
                             width: '38px',
                             height: '38px',
@@ -303,338 +318,456 @@ const Support = () => {
                             alignItems: 'center',
                             justifyContent: 'center',
                             boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                            transition: 'all 0.2s ease'
+                            transition: 'all 0.2s ease',
+                            flexShrink: 0
                         }}
                     >
                         <ArrowLeft size={16} />
                     </button>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                        <div style={{
-                            width: '32px', height: '32px', borderRadius: '0',
-                            background: 'rgba(var(--primary-rgb), 0.05)', display: 'flex',
-                            alignItems: 'center', justifyContent: 'center', color: 'var(--primary)',
-                            border: '1px solid rgba(0,0,0,0.04)'
-                        }}>
-                            <LifeBuoy size={18} />
-                        </div>
-                        <h1 style={{ fontSize: '1.25rem', fontWeight: '1000', color: 'var(--text-main)', letterSpacing: '-0.3px', margin: 0 }}>Support Center</h1>
-                    </div>
+                    <span style={{ fontSize: '1.1rem', fontWeight: '950', color: 'var(--text-main)', letterSpacing: '-0.3px', whiteSpace: 'nowrap' }}>
+                        Support Center
+                    </span>
                 </div>
                 
-                <div 
-                    className="support-header-badge" 
+                {/* Desktop Email Pill */}
+                <button
+                    type="button"
                     onClick={() => {
                         navigator.clipboard.writeText('support@noteground.in');
                         setShowCopyToast(true);
                     }}
+                    className="support-email-pill support-header-email-desktop"
+                    title="Click to copy email"
                     style={{ 
                         display: 'flex', 
                         alignItems: 'center', 
-                        gap: '0.75rem', 
+                        gap: '7px', 
                         background: '#fff', 
-                        padding: '0.4rem 0.85rem', 
-                        borderRadius: '0', 
+                        padding: '0.42rem 0.9rem', 
+                        borderRadius: '999px', 
                         boxShadow: 'var(--shadow-dark), var(--shadow-light)', 
-                        border: '1px solid rgba(0,0,0,0.01)',
-                        cursor: 'pointer'
+                        border: '1px solid rgba(0,0,0,0.02)',
+                        cursor: 'pointer',
+                        transition: 'all 0.2s ease',
+                        fontFamily: 'var(--font-main, "Outfit", sans-serif)',
+                        flexShrink: 0
                     }}
                 >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px #10b981', display: 'inline-block' }} />
-                        <span style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active 24/7</span>
+                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px rgba(16, 185, 129, 0.6)', display: 'inline-block', flexShrink: 0 }} />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-main)', fontWeight: '800' }}>
+                        support@noteground.in
                     </span>
-                    <span style={{ width: '1px', height: '10px', background: 'rgba(0,0,0,0.1)' }} />
-                    <span style={{ fontSize: '0.65rem', color: 'var(--primary)', fontWeight: '900' }}>support@noteground.in</span>
-                </div>
+                </button>
+
+                {/* Mobile Circular 38px 3D Email Button */}
+                <a
+                    href="mailto:support@noteground.in"
+                    className="support-header-email-mobile"
+                    title="Email Support directly"
+                    style={{
+                        width: '38px',
+                        height: '38px',
+                        borderRadius: '50%',
+                        background: '#fff',
+                        border: 'none',
+                        cursor: 'pointer',
+                        color: 'var(--text-main)',
+                        display: 'none',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
+                        transition: 'all 0.2s ease',
+                        textDecoration: 'none',
+                        flexShrink: 0
+                    }}
+                >
+                    <Mail size={16} />
+                </a>
             </nav>
 
-            <div className="support-grid-container" style={{ zIndex: 1 }}>
-                {/* Left Side: Info & Context */}
-                <div className="support-left-col" style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                        <span style={{
-                            alignSelf: 'flex-start',
-                            padding: '4px 12px',
-                            background: 'rgba(99, 102, 241, 0.1)',
-                            color: 'var(--primary-accent)',
-                            borderRadius: '0',
-                            fontSize: '0.62rem',
-                            fontWeight: '900',
-                            letterSpacing: '1px',
-                            textTransform: 'uppercase'
-                        }}>
-                            Support Hub
-                        </span>
-                        <h2 style={{ fontSize: '2.4rem', fontWeight: '950', color: 'var(--text-main)', lineHeight: 1.1, letterSpacing: '-1px', margin: 0 }}>
-                            How can we <br/>assist you?
-                        </h2>
-                        <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', fontWeight: '600', lineHeight: 1.6, margin: '0.25rem 0 0 0' }}>
-                            Have questions or encountered an issue? Drop us a line below or browse our quick solutions.
-                        </p>
-                        
-                        <div className="support-mobile-badge" style={{ display: 'none' }}>
-                            <div 
-                                onClick={() => {
-                                    navigator.clipboard.writeText('support@noteground.in');
-                                    setShowCopyToast(true);
-                                }}
-                                style={{ 
-                                    display: 'flex', 
-                                    alignItems: 'center', 
-                                    gap: '0.75rem', 
-                                    background: '#fff', 
-                                    padding: '0.5rem 1rem', 
-                                    borderRadius: '0', 
-                                    boxShadow: 'var(--shadow-dark), var(--shadow-light)', 
-                                    border: '1px solid rgba(0,0,0,0.01)', 
-                                    width: 'fit-content', 
-                                    margin: '0.5rem 0',
-                                    cursor: 'pointer'
-                                }}
-                            >
-                                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px #10b981', display: 'inline-block' }} />
-                                    <span style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active 24/7</span>
-                                </span>
-                                <span style={{ width: '1px', height: '10px', background: 'rgba(0,0,0,0.1)' }} />
-                                <span style={{ fontSize: '0.65rem', color: 'var(--primary)', fontWeight: '900' }}>support@noteground.in</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }} className="support-stats-grid">
-                        <div style={{
-                            background: '#fff',
-                            padding: '1.25rem',
-                            borderRadius: '0',
-                            boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                            border: '1px solid rgba(0,0,0,0.01)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '0.5rem'
-                        }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary-accent)' }}>
-                                <Zap size={16} />
-                                <span style={{ fontSize: '0.65rem', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-muted)' }}>Response Time</span>
-                            </div>
-                            <div style={{ fontSize: '1.1rem', fontWeight: '950', color: 'var(--text-main)' }}>&lt; 2 Hours</div>
-                            <span style={{ fontSize: '0.6rem', color: 'var(--text-muted)', fontWeight: '700' }}>Average reply time</span>
-                        </div>
-                        
-                        <div style={{
-                            background: '#fff',
-                            padding: '1.25rem',
-                            borderRadius: '0',
-                            boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                            border: '1px solid rgba(0,0,0,0.01)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '0.5rem',
-                            cursor: 'pointer'
-                        }} onClick={() => {
-                            navigator.clipboard.writeText('support@noteground.in');
-                            setShowCopyToast(true);
-                        }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
-                                <Mail size={16} />
-                                <span style={{ fontSize: '0.65rem', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-muted)' }}>Email Us</span>
-                            </div>
-                            <div style={{ fontSize: '0.85rem', fontWeight: '950', color: 'var(--primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>support@noteground.in</div>
-                            <span style={{ fontSize: '0.6rem', color: 'var(--text-muted)', fontWeight: '700' }}>Click to copy address</span>
-                        </div>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                        <h3 style={{ fontSize: '1rem', fontWeight: '950', color: 'var(--text-main)', margin: 0, letterSpacing: '-0.3px' }}>Common Questions</h3>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                            {FAQS.map((faq, i) => (
-                                <FAQItem key={i} q={faq.q} a={faq.a} />
-                            ))}
-                        </div>
-                    </div>
+            {/* Responsive Main Layout */}
+            <main className="support-main-content" style={{ position: 'relative', zIndex: 10 }}>
+                
+                {/* Mobile-Only Header */}
+                <div className="support-mobile-hero">
+                    <h1 style={{ fontSize: '1.75rem', fontWeight: '950', color: 'var(--text-main)', letterSpacing: '-0.6px', margin: '0 0 0.35rem 0', lineHeight: 1.2 }}>
+                        How can we help?
+                    </h1>
+                    <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', fontWeight: '600', margin: 0, lineHeight: 1.5 }}>
+                        Send us a message and we'll reply soon, or check quick answers below.
+                    </p>
                 </div>
 
-                {/* Right Side: Form Card */}
-                <div className="support-right-col">
-                    <motion.div
-                        initial={{ opacity: 0, y: 15 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        style={{
-                            background: '#fff',
-                            borderRadius: '0',
-                            padding: '2.5rem',
-                            boxShadow: '0 25px 50px rgba(0,0,0,0.04), var(--shadow-dark), var(--shadow-light)',
-                            border: '1px solid rgba(0,0,0,0.01)',
-                            position: 'relative'
-                        }}
-                        className="support-form-card"
-                    >
-                        {submitted ? (
-                            <div style={{ textAlign: 'center', padding: '3rem 0' }}>
-                                <motion.div
-                                    initial={{ scale: 0 }}
-                                    animate={{ scale: 1 }}
-                                    transition={{ type: 'spring', damping: 10 }}
+                <div className="support-desktop-grid">
+                    
+                    {/* Left Section (Desktop): Hero Title + Grouped FAQ Card + Email Card */}
+                    <div className="support-left-section">
+                        <div className="support-desktop-hero">
+                            <h1 style={{ fontSize: '2.2rem', fontWeight: '950', color: 'var(--text-main)', letterSpacing: '-0.8px', margin: '0 0 0.4rem 0', lineHeight: 1.15 }}>
+                                How can we help?
+                            </h1>
+                            <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: '600', margin: 0, lineHeight: 1.5, maxWidth: '440px' }}>
+                                Send us a message and we'll reply soon, or check quick answers below.
+                            </p>
+                        </div>
+
+                        {/* Common Questions - Grouped in Single Sleek 3D Card */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                            <div style={{ fontSize: '0.72rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', paddingLeft: '4px' }}>
+                                Common Questions
+                            </div>
+                            
+                            <div className="support-faq-card-group" style={{
+                                background: '#fff',
+                                borderRadius: '20px',
+                                boxShadow: '0 16px 36px -12px rgba(0,0,0,0.05), var(--shadow-dark), var(--shadow-light)',
+                                border: '1px solid rgba(0,0,0,0.03)',
+                                overflow: 'hidden'
+                            }}>
+                                {FAQS.map((faq, i) => (
+                                    <FAQAccordionItem
+                                        key={i}
+                                        q={faq.q}
+                                        a={faq.a}
+                                        isLast={i === FAQS.length - 1}
+                                    />
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Direct Email 3D Touchpoint Card with Space and Redirect Button */}
+                        <div
+                            className="support-direct-email-card"
+                            style={{
+                                background: '#fff',
+                                borderRadius: '16px',
+                                padding: '0.9rem 1.25rem',
+                                boxShadow: 'var(--shadow-dark), var(--shadow-light)',
+                                border: '1px solid rgba(0,0,0,0.02)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                flexWrap: 'wrap',
+                                gap: '0.75rem',
+                                transition: 'all 0.2s ease'
+                            }}
+                        >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                <div style={{
+                                    width: '34px',
+                                    height: '34px',
+                                    borderRadius: '10px',
+                                    background: 'rgba(99, 102, 241, 0.08)',
+                                    color: 'var(--primary-accent)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    flexShrink: 0
+                                }}>
+                                    <Mail size={16} />
+                                </div>
+                                <div>
+                                    <div style={{ fontSize: '0.78rem', fontWeight: '850', color: 'var(--text-main)' }}>
+                                        Prefer direct email?
+                                    </div>
+                                    <div style={{ fontSize: '0.7rem', fontWeight: '600', color: 'var(--text-muted)' }}>
+                                        support@noteground.in
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        navigator.clipboard.writeText('support@noteground.in');
+                                        setShowCopyToast(true);
+                                    }}
+                                    className="support-action-copy-btn"
+                                    title="Copy email address"
                                     style={{
-                                        width: '80px', height: '80px', borderRadius: '0',
-                                        background: 'linear-gradient(135deg, #10b981, #059669)',
-                                        color: '#fff', display: 'flex', alignItems: 'center',
-                                        justifyContent: 'center', margin: '0 auto 2rem',
-                                        boxShadow: 'none',
-                                        border: '1px solid rgba(0,0,0,0.04)'
+                                        padding: '0.42rem 0.75rem',
+                                        borderRadius: '9px',
+                                        background: '#fff',
+                                        border: '1px solid rgba(0,0,0,0.06)',
+                                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
+                                        color: 'var(--text-main)',
+                                        fontSize: '0.72rem',
+                                        fontWeight: '800',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        transition: 'all 0.2s ease',
+                                        fontFamily: 'var(--font-main, "Outfit", sans-serif)'
                                     }}
                                 >
-                                    <CheckCircle2 size={40} />
-                                </motion.div>
-                                <h2 style={{ fontSize: '1.75rem', fontWeight: '950', color: 'var(--text-main)', marginBottom: '0.75rem' }}>Message Sent</h2>
-                                <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: '750', lineHeight: 1.5, maxWidth: '320px', margin: '0 auto' }}>
-                                    Thank you. We have received your inquiry and will contact you shortly.
-                                </p>
-                            </div>
-                        ) : (
-                            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                                <div>
-                                    <h3 style={{ fontSize: '1.4rem', fontWeight: '950', color: 'var(--text-main)', margin: 0, letterSpacing: '-0.5px' }}>Drop us a line</h3>
-                                    <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: '750', marginTop: '0.4rem' }}>Expect a reply within a few business hours.</p>
-                                </div>
-
-                                {!currentUser && (
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }} className="support-inputs-row">
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                            <label style={{ fontSize: '0.62rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', paddingLeft: '4px', letterSpacing: '0.5px' }}>Name</label>
-                                            <input
-                                                type="text" required
-                                                className="soft-input"
-                                                placeholder="e.g. John Doe"
-                                                style={{ padding: '0.9rem 1.25rem', borderRadius: '0', fontSize: '0.85rem', boxShadow: 'none', border: '1px solid rgba(0,0,0,0.08)' }}
-                                                value={formData.name}
-                                                onChange={e => setFormData({ ...formData, name: e.target.value })}
-                                            />
-                                        </div>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                            <label style={{ fontSize: '0.62rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', paddingLeft: '4px', letterSpacing: '0.5px' }}>Email</label>
-                                            <input
-                                                type="email" required
-                                                className="soft-input"
-                                                placeholder="e.g. john@example.com"
-                                                style={{ padding: '0.9rem 1.25rem', borderRadius: '0', fontSize: '0.85rem', boxShadow: 'none', border: '1px solid rgba(0,0,0,0.08)' }}
-                                                value={formData.email}
-                                                onChange={e => setFormData({ ...formData, email: e.target.value })}
-                                            />
-                                        </div>
-                                    </div>
-                                )}
-
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                    <label style={{ fontSize: '0.62rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', paddingLeft: '4px', letterSpacing: '0.5px' }}>Category</label>
-                                    <SupportSelect
-                                        value={formData.subject}
-                                        onChange={val => setFormData({ ...formData, subject: val })}
-                                        options={SUBJECTS}
-                                        icon={MessageCircle}
-                                    />
-                                </div>
-
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                    <label style={{ fontSize: '0.62rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', paddingLeft: '4px', letterSpacing: '0.5px' }}>Your Message</label>
-                                    <textarea
-                                        required
-                                        className="soft-input"
-                                        placeholder="How can we assist you today?"
-                                        rows={5}
-                                        style={{
-                                            padding: '1.1rem 1.25rem',
-                                            fontSize: '0.88rem',
-                                            resize: 'none',
-                                            borderRadius: '0',
-                                            lineHeight: 1.6,
-                                            boxShadow: 'var(--shadow-inset)',
-                                            border: '1px solid rgba(0,0,0,0.04)'
-                                        }}
-                                        value={formData.message}
-                                        onChange={e => setFormData({ ...formData, message: e.target.value })}
-                                    />
-                                </div>
-
-                                <button
-                                    type="submit"
-                                    disabled={loading}
-                                    className="support-submit-btn"
+                                    <Copy size={12} color="var(--primary-accent)" />
+                                    <span>Copy</span>
+                                </button>
+                                
+                                <a
+                                    href="mailto:support@noteground.in"
+                                    className="support-action-redirect-btn"
+                                    title="Open email app"
                                     style={{
-                                        padding: '1rem',
-                                        marginTop: '0.5rem',
-                                        fontSize: '0.9rem',
-                                        fontWeight: '950',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        gap: '0.75rem',
+                                        padding: '0.42rem 0.85rem',
+                                        borderRadius: '9px',
                                         background: 'var(--primary)',
                                         color: '#fff',
-                                        borderRadius: '0',
-                                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
                                         border: 'none',
+                                        boxShadow: '0 4px 12px rgba(45, 52, 54, 0.2)',
+                                        fontSize: '0.72rem',
+                                        fontWeight: '850',
                                         cursor: 'pointer',
-                                        transition: 'all 0.3s ease'
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        textDecoration: 'none',
+                                        transition: 'all 0.2s ease',
+                                        fontFamily: 'var(--font-main, "Outfit", sans-serif)'
                                     }}
                                 >
-                                    {loading ? (
-                                        <ButtonLoader />
-                                    ) : (
-                                        <>
-                                            SEND MESSAGE <ArrowRight size={18} className="btn-arrow" />
-                                        </>
+                                    <span>Email</span>
+                                    <ArrowUpRight size={13} />
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Right Section: 3D Modern Inquiry Card with Rounded Corners */}
+                    <div className="support-right-section">
+                        <motion.div
+                            initial={{ opacity: 0, y: 15 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.3 }}
+                            className="support-card-3d"
+                            style={{
+                                background: '#fff',
+                                borderRadius: '24px',
+                                padding: '2rem 2.25rem',
+                                boxShadow: '0 20px 40px -15px rgba(0,0,0,0.05), var(--shadow-dark), var(--shadow-light)',
+                                border: '1px solid rgba(0,0,0,0.03)',
+                                position: 'relative'
+                            }}
+                        >
+                            {submitted ? (
+                                <div style={{ textAlign: 'center', padding: '2.5rem 1rem' }}>
+                                    <motion.div
+                                        initial={{ scale: 0 }}
+                                        animate={{ scale: 1 }}
+                                        transition={{ type: 'spring', damping: 12 }}
+                                        style={{
+                                            width: '64px', height: '64px',
+                                            borderRadius: '20px',
+                                            background: '#10b981',
+                                            color: '#fff', display: 'flex', alignItems: 'center',
+                                            justifyContent: 'center', margin: '0 auto 1.25rem',
+                                            boxShadow: '0 12px 24px rgba(16, 185, 129, 0.3)'
+                                        }}
+                                    >
+                                        <CheckCircle2 size={32} />
+                                    </motion.div>
+                                    <h2 style={{ fontSize: '1.5rem', fontWeight: '950', color: 'var(--text-main)', marginBottom: '0.4rem' }}>
+                                        Message Sent
+                                    </h2>
+                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: '650', lineHeight: 1.5, maxWidth: '320px', margin: '0 auto' }}>
+                                        Thank you for reaching out. We have received your message and will reply shortly.
+                                    </p>
+                                </div>
+                            ) : (
+                                <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+                                    
+                                    {/* Topic Selector */}
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                            Topic
+                                        </label>
+                                        <SupportSelect
+                                            value={formData.subject}
+                                            onChange={val => setFormData({ ...formData, subject: val })}
+                                            options={SUBJECTS}
+                                        />
+                                    </div>
+
+                                    {/* Guest Name & Email Inputs (if not authenticated) */}
+                                    {!currentUser && (
+                                        <div className="support-inputs-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+                                            <div>
+                                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                                    Your Name
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    required
+                                                    placeholder="e.g. Alex Smith"
+                                                    value={formData.name}
+                                                    onChange={e => setFormData({ ...formData, name: e.target.value })}
+                                                    className="support-input"
+                                                    style={{
+                                                        width: '100%',
+                                                        padding: '0.8rem 1rem',
+                                                        fontSize: '0.86rem',
+                                                        fontWeight: '600',
+                                                        color: 'var(--text-main)',
+                                                        background: '#fff',
+                                                        borderRadius: '14px',
+                                                        boxShadow: 'var(--shadow-inset)',
+                                                        border: '1px solid rgba(0,0,0,0.03)',
+                                                        outline: 'none',
+                                                        transition: 'border-color 0.2s, box-shadow 0.2s',
+                                                        fontFamily: 'var(--font-main, "Outfit", sans-serif)'
+                                                    }}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                                    Your Email
+                                                </label>
+                                                <input
+                                                    type="email"
+                                                    required
+                                                    placeholder="e.g. alex@example.com"
+                                                    value={formData.email}
+                                                    onChange={e => setFormData({ ...formData, email: e.target.value })}
+                                                    className="support-input"
+                                                    style={{
+                                                        width: '100%',
+                                                        padding: '0.8rem 1rem',
+                                                        fontSize: '0.86rem',
+                                                        fontWeight: '600',
+                                                        color: 'var(--text-main)',
+                                                        background: '#fff',
+                                                        borderRadius: '14px',
+                                                        boxShadow: 'var(--shadow-inset)',
+                                                        border: '1px solid rgba(0,0,0,0.03)',
+                                                        outline: 'none',
+                                                        transition: 'border-color 0.2s, box-shadow 0.2s',
+                                                        fontFamily: 'var(--font-main, "Outfit", sans-serif)'
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
                                     )}
-                                </button>
-                            </form>
-                        )}
-                    </motion.div>
+
+                                    {/* Message Textarea */}
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                            Your Message
+                                        </label>
+                                        <textarea
+                                            required
+                                            rows={4}
+                                            placeholder="Tell us what you need help with..."
+                                            value={formData.message}
+                                            onChange={e => setFormData({ ...formData, message: e.target.value })}
+                                            className="support-textarea"
+                                            style={{
+                                                width: '100%',
+                                                padding: '0.95rem 1.15rem',
+                                                fontSize: '0.88rem',
+                                                fontWeight: '550',
+                                                color: 'var(--text-main)',
+                                                background: '#fcfcfd',
+                                                borderRadius: '16px',
+                                                resize: 'none',
+                                                lineHeight: 1.55,
+                                                boxShadow: 'inset 2px 2px 5px rgba(163, 177, 198, 0.28), inset -2px -2px 5px rgba(255, 255, 255, 0.95)',
+                                                border: '1px solid rgba(0,0,0,0.03)',
+                                                outline: 'none',
+                                                transition: 'border-color 0.2s, box-shadow 0.2s',
+                                                fontFamily: 'var(--font-main, "Outfit", sans-serif)'
+                                            }}
+                                        />
+                                    </div>
+
+                                    {/* Action Row */}
+                                    <div className="support-action-row" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '0.2rem' }}>
+                                        <button
+                                            type="submit"
+                                            disabled={loading}
+                                            className="support-submit-btn"
+                                            style={{
+                                                width: '100%',
+                                                padding: '0.9rem 1.5rem',
+                                                fontSize: '0.88rem',
+                                                fontWeight: '950',
+                                                letterSpacing: '0.3px',
+                                                borderRadius: '14px',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                gap: '0.65rem',
+                                                background: 'var(--primary)',
+                                                color: '#fff',
+                                                border: 'none',
+                                                boxShadow: '0 8px 20px rgba(45, 52, 54, 0.18), var(--shadow-dark), var(--shadow-light)',
+                                                cursor: 'pointer',
+                                                transition: 'all 0.2s ease',
+                                                fontFamily: 'var(--font-main, "Outfit", sans-serif)'
+                                            }}
+                                        >
+                                            {loading ? (
+                                                <ButtonLoader />
+                                            ) : (
+                                                <>
+                                                    Send Message <ArrowRight size={16} className="btn-arrow" />
+                                                </>
+                                            )}
+                                        </button>
+
+                                        <div style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '6px',
+                                            color: 'var(--text-muted)',
+                                            fontSize: '0.75rem',
+                                            fontWeight: '700'
+                                        }}>
+                                            <Zap size={13} color="var(--primary-accent)" />
+                                            <span>Usually replies in &lt; 2 hours</span>
+                                        </div>
+                                    </div>
+                                </form>
+                            )}
+                        </motion.div>
+                    </div>
                 </div>
-            </div>
+            </main>
 
             {/* Copy Email Toast */}
             <AnimatePresence>
                 {showCopyToast && (
                     <motion.div
-                        initial={{ opacity: 0, y: 50, scale: 0.9, x: '-50%' }}
+                        initial={{ opacity: 0, y: 30, scale: 0.95, x: '-50%' }}
                         animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
-                        exit={{ opacity: 0, y: 20, scale: 0.9, x: '-50%' }}
+                        exit={{ opacity: 0, y: 15, scale: 0.95, x: '-50%' }}
+                        transition={{ duration: 0.2 }}
                         style={{
                             position: 'fixed',
-                            bottom: '30px',
+                            bottom: '25px',
                             left: '50%',
                             zIndex: 99999,
                             width: '90%',
-                            maxWidth: '350px',
-                            background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.95) 0%, rgba(124, 58, 237, 0.95) 100%)',
-                            backdropFilter: 'blur(10px)',
-                            WebkitBackdropFilter: 'blur(10px)',
+                            maxWidth: '320px',
+                            background: 'var(--primary)',
                             borderRadius: '16px',
-                            padding: '0.85rem 1.25rem',
-                            boxShadow: '0 12px 30px rgba(99, 102, 241, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.1)',
+                            padding: '0.75rem 1.15rem',
+                            boxShadow: '0 12px 30px rgba(0,0,0,0.18), var(--shadow-dark)',
                             display: 'flex',
                             alignItems: 'center',
                             gap: '0.75rem',
-                            color: '#ffffff'
+                            color: '#ffffff',
+                            fontFamily: 'var(--font-main, "Outfit", sans-serif)'
                         }}
                     >
-                        <div style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '50%',
-                            background: 'rgba(255, 255, 255, 0.2)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            flexShrink: 0
-                        }}>
-                            <CheckCircle2 size={16} color="#ffffff" />
-                        </div>
+                        <CheckCircle2 size={16} color="#10b981" />
                         <div style={{ flex: 1 }}>
-                            <p style={{ margin: 0, fontSize: '0.8rem', fontWeight: '800', letterSpacing: '-0.1px' }}>
+                            <p style={{ margin: 0, fontSize: '0.78rem', fontWeight: '800' }}>
                                 Copied to Clipboard
                             </p>
-                            <p style={{ margin: '0.1rem 0 0', fontSize: '0.7rem', opacity: 0.9, fontWeight: '600' }}>
+                            <p style={{ margin: '0.1rem 0 0', fontSize: '0.68rem', opacity: 0.8, fontWeight: '600' }}>
                                 support@noteground.in
                             </p>
                         </div>
@@ -643,7 +776,7 @@ const Support = () => {
                             style={{
                                 background: 'transparent',
                                 border: 'none',
-                                color: 'rgba(255, 255, 255, 0.7)',
+                                color: 'rgba(255, 255, 255, 0.6)',
                                 padding: '4px',
                                 cursor: 'pointer',
                                 display: 'flex',
@@ -660,72 +793,195 @@ const Support = () => {
             {/* Error Alert Modal */}
             <AlertModal
                 isOpen={errorAlert.isOpen}
-                title="Error"
+                title="Notice"
                 message={errorAlert.message}
                 type="error"
                 onConfirm={() => setErrorAlert({ isOpen: false, message: '' })}
             />
             
             <style>{`
-                .support-grid-container {
-                    display: grid;
-                    grid-template-columns: 1fr 1.15fr;
-                    gap: 3.5rem;
-                    max-width: 1150px;
+                .support-page-wrapper {
+                    min-height: 100%;
                     width: 100%;
-                    margin: 0 auto;
-                    padding: 3rem 2rem 1.5rem;
-                    box-sizing: border-box;
-                    align-items: start;
+                    display: flex;
+                    flex-direction: column;
+                    background: #fff;
+                    position: relative;
+                }
+                .support-nav {
+                    position: sticky !important;
+                    top: 0 !important;
+                    z-index: 1000 !important;
+                    padding: 0.9rem 2rem;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    background: rgba(255, 255, 255, 0.95) !important;
+                    backdrop-filter: blur(16px) !important;
+                    -webkit-backdrop-filter: blur(16px) !important;
+                    border-bottom: 1px solid rgba(0,0,0,0.06) !important;
+                }
+                .support-main-content {
+                    width: 100%;
+                    flex: 1;
+                    display: flex;
+                    flex-direction: column;
+                }
+                .support-textarea {
+                    font-family: var(--font-main, 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif) !important;
+                    font-size: 0.88rem !important;
+                    font-weight: 550 !important;
+                    color: var(--text-main) !important;
+                    line-height: 1.55 !important;
+                }
+                .support-textarea:focus, .support-input:focus {
+                    border-color: rgba(99, 102, 241, 0.4) !important;
+                    box-shadow: inset 2px 2px 5px rgba(163, 177, 198, 0.25), 0 0 0 3px rgba(99, 102, 241, 0.08) !important;
+                }
+                .support-textarea::placeholder, .support-input::placeholder {
+                    font-family: var(--font-main, 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif) !important;
+                    color: #9ca3af !important;
+                    font-size: 0.86rem !important;
+                    font-weight: 450 !important;
                 }
                 .support-back-btn:hover {
-                    transform: translateX(-3px);
-                    color: var(--primary-accent);
+                    transform: translateX(-2px);
+                    box-shadow: 0 6px 16px rgba(0,0,0,0.08) !important;
+                }
+                .support-back-btn:active {
+                    transform: translateX(-1px) scale(0.96);
+                }
+                .support-email-pill:hover {
+                    transform: translateY(-1px);
+                    box-shadow: 0 6px 14px rgba(0,0,0,0.06), var(--shadow-dark) !important;
+                }
+                .support-email-pill:active {
+                    transform: translateY(0.5px);
+                }
+                .support-header-email-mobile:hover {
+                    transform: translateY(-2px);
+                    box-shadow: 0 6px 16px rgba(0,0,0,0.08) !important;
+                    color: var(--primary-accent) !important;
+                }
+                .support-header-email-mobile:active {
+                    transform: scale(0.96);
+                }
+                .support-action-copy-btn:hover {
+                    transform: translateY(-1.5px);
                     box-shadow: 0 4px 12px rgba(0,0,0,0.08) !important;
                 }
-                .support-submit-btn:hover {
+                .support-action-copy-btn:active {
+                    transform: translateY(0.5px);
+                }
+                .support-action-redirect-btn:hover {
                     background: var(--primary-accent) !important;
-                    box-shadow: 0 15px 30px rgba(var(--primary-rgb), 0.35) !important;
-                    transform: translateY(-2px);
+                    box-shadow: 0 6px 16px rgba(99, 102, 241, 0.35) !important;
+                    transform: translateY(-1.5px);
                 }
-                .support-submit-btn:hover .btn-arrow {
-                    transform: translateX(4px);
+                .support-action-redirect-btn:active {
+                    transform: translateY(0.5px);
                 }
-                .btn-arrow {
-                    transition: transform 0.3s ease;
+                .support-direct-email-card:hover {
+                    border-color: rgba(99, 102, 241, 0.15) !important;
                 }
-                @media (max-width: 900px) {
-                    .support-grid-container {
-                        grid-template-columns: 1fr;
-                        gap: 2.5rem;
-                        padding: 2rem 1.25rem 1.5rem;
+
+                /* Desktop Full-Screen Viewport Fit */
+                @media (min-width: 961px) {
+                    .support-page-wrapper {
+                        height: 100%;
+                        min-height: calc(100vh - 65px);
                     }
-                    .support-nav {
-                        padding: 0.85rem 1.25rem !important;
+                    .support-mobile-hero {
+                        display: none;
                     }
-                    .support-header-badge {
+                    .support-desktop-hero {
+                        display: block;
+                    }
+                    .support-desktop-grid {
+                        flex: 1;
+                        display: grid;
+                        grid-template-columns: 1fr 1.06fr;
+                        gap: 3.5rem;
+                        max-width: 1140px;
+                        width: 100%;
+                        margin: auto;
+                        padding: 1.5rem 2.5rem;
+                        box-sizing: border-box;
+                        align-items: center;
+                    }
+                    .support-left-section {
+                        display: flex;
+                        flex-direction: column;
+                        gap: 1.5rem;
+                    }
+                    .support-right-section {
+                        width: 100%;
+                    }
+                }
+
+                /* Mobile & Tablet Responsive Polish */
+                @media (max-width: 960px) {
+                    .support-page-wrapper {
+                        min-height: 100%;
+                    }
+                    .support-header-email-desktop {
                         display: none !important;
                     }
-                    .support-mobile-badge {
-                        display: block !important;
+                    .support-header-email-mobile {
+                        display: flex !important;
                     }
-                    .support-left-col {
+                    .support-direct-email-card {
+                        margin-top: 2rem !important;
+                    }
+                    .support-mobile-hero {
+                        display: block;
+                        text-align: center;
+                        padding: 1.5rem 1.25rem 0.5rem;
+                        max-width: 500px;
+                        margin: 0 auto;
+                    }
+                    .support-desktop-hero {
+                        display: none;
+                    }
+                    .support-desktop-grid {
+                        display: flex;
+                        flex-direction: column;
+                        gap: 1.75rem;
+                        padding: 0.75rem 1.15rem 4.5rem;
+                        max-width: 500px;
+                        width: 100%;
+                        margin: 0 auto;
+                        box-sizing: border-box;
+                    }
+                    .support-nav {
+                        padding: 0.75rem 1.15rem !important;
+                    }
+                    .support-left-section {
                         order: 2;
-                        gap: 2rem !important;
+                        gap: 1.25rem;
                     }
-                    .support-right-col {
+                    .support-right-section {
                         order: 1;
+                        width: 100%;
                     }
-                    .support-stats-grid {
-                        grid-template-columns: 1fr 1fr !important;
-                        gap: 0.75rem !important;
+                    .support-card-3d {
+                        padding: 1.5rem 1.25rem !important;
+                        border-radius: 20px !important;
                     }
-                    .support-inputs-row {
+                    .support-inputs-grid {
                         grid-template-columns: 1fr !important;
-                        gap: 1rem !important;
+                        gap: 0.85rem !important;
                     }
-                    .support-form-card {
-                        padding: 1.75rem 1.5rem !important;
+                }
+
+                /* Extra Small Mobile (< 480px) */
+                @media (max-width: 480px) {
+                    .support-direct-email-card {
+                        margin-top: 2.25rem !important;
+                    }
+                    .support-card-3d {
+                        padding: 1.35rem 1.15rem !important;
+                        border-radius: 18px !important;
                     }
                 }
             `}</style>

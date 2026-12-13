@@ -1,69 +1,175 @@
+/* global HTMLRewriter */
 export const SITE_NAME = 'Noteground';
+export const BASE_URL = 'https://noteground.in';
 export const DEFAULT_TITLE = 'Noteground | Share & Explore Free Academic Notes';
-export const DEFAULT_DESC = 'Browse thousands of free academic notes shared by students. Download PDFs for Mathematics, Physics, Chemistry and more on Noteground.';
+export const DEFAULT_DESC = 'Browse free academic notes shared by students. Download verified PDFs for Mathematics, Physics, Chemistry, Engineering and use free client-side PDF tools on Noteground.';
 export const DEFAULT_IMAGE = 'https://noteground.in/og-default.jpg';
 
 export const WORKSPACE_TOOLS = {
+  'pdf-viewer': {
+    title: 'Free Online PDF Viewer - Read, Highlight & Annotate PDFs',
+    description: 'Open, read, highlight text, add sticky margin notes, and export annotated PDFs privately in your browser on Noteground.',
+    features: [
+      'Highlight sentences, draw freehand marks, and pin margin notes.',
+      'Reading themes (Light, Sepia, Crisp Contrast, Night) and page bookmarks.',
+      '100% client-side offline support via PWA file handling.'
+    ]
+  },
   'pdf-merge': {
     title: 'Merge PDF - Combine PDF Files Online Free',
-    description: 'Combine multiple PDF files into one single document quickly and easily online. No files limits, safe, secure, and 100% free on Noteground.'
+    description: 'Combine multiple PDF files into one single document quickly and easily online. No file limits, safe, secure, and 100% free on Noteground.',
+    features: [
+      'Merge lecture slides, assignments, and scanned chapters in seconds.',
+      'Reorder pages or files before exporting with zero server upload.'
+    ]
   },
   'pdf-split': {
     title: 'Split PDF - Extract Pages from PDF Online Free',
-    description: 'Extract pages or split your PDF into separate files online. Custom ranges, instant download, and 100% free.'
+    description: 'Extract pages or split your PDF into separate files online. Custom ranges, instant download, and 100% free on Noteground.',
+    features: [
+      'Extract exact page ranges or split every page into separate PDFs.',
+      'Preview pages live before downloading.'
+    ]
   },
   'pdf-rearrange': {
     title: 'Rearrange PDF Pages Online - Reorder PDFs Free',
-    description: 'Drag and drop to reorder, rotate, or delete PDF pages online. Fully client-side, secure, and free.'
+    description: 'Drag and drop to reorder, rotate, or delete PDF pages online. Fully client-side, secure, and free on Noteground.',
+    features: [
+      'Drag thumbnails to reorder pages, rotate sideways scans, or delete blanks.'
+    ]
   },
   'pdf-to-img': {
     title: 'Convert PDF to Image - High-Quality JPG/PNG Free',
-    description: 'Convert PDF pages into high-resolution JPG or PNG images online. Free, fast, and secure client-side extraction.'
+    description: 'Convert PDF pages into high-resolution JPG or PNG images online. Free, fast, and secure client-side extraction on Noteground.',
+    features: [
+      'Export individual pages or batch ZIP archives as crisp JPG or PNG images.'
+    ]
   },
   'img-to-pdf': {
     title: 'Convert Image to PDF - JPG/PNG to PDF Free',
-    description: 'Transform your photos, scans, and images (JPG, PNG, WebP) into a clean, high-quality PDF document online. Drag, sort, and convert free.'
+    description: 'Transform your photos, scans, and images (JPG, PNG, WebP) into a clean, high-quality PDF document online. Drag, sort, and convert free on Noteground.',
+    features: [
+      'Combine whiteboard photos and handwritten sheets into one clean PDF.'
+    ]
   },
   'scanner': {
     title: 'Quick Scanner - Scan Physical Notes to PDF Free',
-    description: 'Convert physical paper notes and documents into high-quality digital PDF scans. Clean, fast, and free mobile document scanner.'
+    description: 'Convert physical paper notes and documents into high-quality digital PDF scans. Clean, fast, and free mobile document scanner on Noteground.',
+    features: [
+      'Capture pages from camera or gallery with clarity filters and PDF export.'
+    ]
   },
   'micro-pdf': {
     title: 'Micro PDF Xerox - Print Multiple Pages per Sheet Free',
-    description: 'Compress multiple pages onto a single sheet with custom N-up grids, zero-margin cropping, and folding guides for pocket notes.'
+    description: 'Compress multiple pages onto a single sheet with custom N-up grids, zero-margin cropping, and folding guides for pocket notes on Noteground.',
+    features: [
+      'Pack 2, 4, 6, or 8 note pages onto a single sheet for economical printing.'
+    ]
   },
   'img-compressor': {
     title: 'Image Size Optimizer - Compress Image in KB/MB Free',
-    description: 'Optimize image sizes in KB or MB with a perfect balance of dimensions, format, and quality. Client-side WebP, PNG, and JPG compression.'
+    description: 'Optimize image sizes in KB or MB with a perfect balance of dimensions, format, and quality. Client-side WebP, PNG, and JPG compression on Noteground.',
+    features: [
+      'Hit exact KB/MB upload limits for college portals and forms privately.'
+    ]
   },
   'pdf-compressor': {
     title: 'PDF Size Optimizer - Compress PDF in KB/MB Free',
-    description: 'Compress PDF files to a specific size in KB or MB. Smart client-side layer rescaling and resource optimization for fast uploads.'
+    description: 'Compress PDF files to a specific target size in KB or MB. Smart client-side rescaling and resource optimization on Noteground.',
+    features: [
+      'Target exact KB or MB size limits with live before/after page previews.',
+      'Chain compressed PDFs directly into Watermark, Protect, or Viewer.'
+    ]
   },
   'pdf-unlock': {
     title: 'Unlock PDF - Remove Password & Restrictions Free',
-    description: 'Remove password protection, owner restrictions, and security locks from PDF files instantly online. 100% secure client-side decryption.'
+    description: 'Remove password protection, owner restrictions, and security locks from authorized PDF files instantly online. 100% client-side on Noteground.',
+    features: [
+      'Decrypt password-protected PDFs locally in your browser.'
+    ]
   },
   'pdf-protect': {
     title: 'Protect PDF - Encrypt and Password Lock PDFs Free',
-    description: 'Apply user/owner passwords and rights restrictions to your PDF documents. Secure AES-256 encryption client-side.'
+    description: 'Apply user/owner passwords and rights restrictions to your PDF documents. Secure AES-256 encryption client-side on Noteground.',
+    features: [
+      'Lock sensitive academic or personal PDFs with AES-256 encryption.'
+    ]
   },
   'pdf-watermark': {
     title: 'PDF Watermark - Add Text/Image & Page Numbers Free',
-    description: 'Add visual text/image watermarks and dynamic page numbers to PDF documents. Customize position, opacity, and styling online.'
+    description: 'Add visual text/image watermarks and dynamic page numbers to PDF documents. Customize position, opacity, and styling online on Noteground.',
+    features: [
+      'Stamp custom diagonal/tiled text, logos, and automatic page numbering.'
+    ]
   }
 };
+
+export function sanitizeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
+export function normalizeCanonicalUrl(requestUrl, overridePath = '') {
+  const url = new URL(requestUrl);
+  const rawPath = overridePath || url.pathname || '/';
+  const normalizedPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') || '/' : '/';
+  return `${BASE_URL}${normalizedPath}`;
+}
+
+export function buildJsonLdScript(schemas) {
+  const list = (Array.isArray(schemas) ? schemas : [schemas]).filter(Boolean);
+  if (!list.length) return '';
+  const payload = list.length === 1 ? list[0] : { '@context': 'https://schema.org', '@graph': list };
+  // Escape '<' so inline JSON-LD cannot close script tags prematurely
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  return `<script type="application/ld+json">${safeJson}</script>`;
+}
+
+export function buildSiteSchemas() {
+  return [
+    {
+      '@type': 'Organization',
+      '@id': `${BASE_URL}/#organization`,
+      name: SITE_NAME,
+      url: BASE_URL,
+      logo: {
+        '@type': 'ImageObject',
+        url: `${BASE_URL}/pwa-512x512.png`
+      }
+    },
+    {
+      '@type': 'WebSite',
+      '@id': `${BASE_URL}/#website`,
+      name: SITE_NAME,
+      alternateName: ['Noteground Notes', 'noteground.in'],
+      url: BASE_URL,
+      publisher: { '@id': `${BASE_URL}/#organization` },
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${BASE_URL}/search?q={search_term_string}`,
+        'query-input': 'required name=search_term_string'
+      }
+    }
+  ];
+}
 
 export async function fetchNoteMetadata(params) {
   const { slug, id } = params;
   let title = DEFAULT_TITLE;
   let desc = DEFAULT_DESC;
   let ogImage = DEFAULT_IMAGE;
+  let noteSlug = '';
+  let notFound = false;
+  let noteDetails = null;
 
   try {
     let noteData = null;
     if (slug) {
-      const firestoreUrl = `https://firestore.googleapis.com/v1/projects/notes-64721/databases/(default)/documents:runQuery`;
+      const firestoreUrl = 'https://firestore.googleapis.com/v1/projects/notes-64721/databases/(default)/documents:runQuery';
       const queryBody = {
         structuredQuery: {
           from: [{ collectionId: 'notes' }],
@@ -86,58 +192,97 @@ export async function fetchNoteMetadata(params) {
 
       if (response.ok) {
         const results = await response.json();
-        // runQuery returns an array. If matched, the first element has a 'document' field.
         const doc = results[0]?.document;
         if (doc && doc.fields) {
           noteData = doc.fields;
+        } else {
+          notFound = true;
         }
       }
     } else if (id) {
-      const firestoreUrl = `https://firestore.googleapis.com/v1/projects/notes-64721/databases/(default)/documents/notes/${id}`;
+      const firestoreUrl = `https://firestore.googleapis.com/v1/projects/notes-64721/databases/(default)/documents/notes/${encodeURIComponent(id)}`;
       const response = await fetch(firestoreUrl);
       if (response.ok) {
         const doc = await response.json();
         if (doc && doc.fields) {
           noteData = doc.fields;
+        } else {
+          notFound = true;
         }
+      } else if (response.status === 404) {
+        notFound = true;
       }
     }
 
     if (noteData) {
-      const noteTitle = noteData.title?.stringValue || 'Note';
+      const isArchived = noteData.archived?.booleanValue === true;
+      if (isArchived) {
+        notFound = true;
+      }
+      const noteTitle = noteData.title?.stringValue || 'Academic Note';
       const noteSubject = noteData.subject?.stringValue || '';
       const noteDesc = noteData.description?.stringValue || '';
       const fileURL = noteData.fileURL?.stringValue || '';
+      const authorName = noteData.userName?.stringValue || 'Noteground Community';
+      const createdAt = noteData.createdAt?.timestampValue || '';
+      const headings = (noteData.headings?.arrayValue?.values || []).map((v) => v.stringValue).filter(Boolean);
+      const keywords = (noteData.keywords?.arrayValue?.values || []).map((v) => v.stringValue).filter(Boolean);
+      noteSlug = noteData.slug?.stringValue || '';
 
-      title = `${noteTitle.slice(0, 45) || 'Note'} – Free PDF | ${SITE_NAME}`;
-      desc = `Download "${noteTitle}" ${noteSubject ? `(${noteSubject}) ` : ''}for free on Noteground. ${noteDesc ? noteDesc.slice(0, 80).trim() + '...' : 'Free academic PDF shared by the student community.'}`;
-      
+      title = `${noteTitle.slice(0, 52)} – Free PDF | ${SITE_NAME}`;
+      desc = `Download "${noteTitle}" ${noteSubject ? `(${noteSubject}) ` : ''}for free on Noteground. ${
+        noteDesc ? noteDesc.slice(0, 100).trim() : 'Free academic PDF shared by students.'
+      }`;
+
       if (fileURL) {
-        // Cloudinary specific transformation for PDF preview image
-        ogImage = fileURL.replace('.pdf', '.jpg').replace('/upload/', '/upload/w_1200,h_630,c_fill,pg_1,q_auto,f_jpg/');
+        ogImage = fileURL
+          .replace(/\.pdf($|\?)/i, '.jpg$1')
+          .replace('/upload/', '/upload/w_1200,h_630,c_fill,g_north,pg_1,q_auto,f_jpg/');
       }
+
+      noteDetails = {
+        noteTitle,
+        noteSubject,
+        noteDesc,
+        authorName,
+        createdAt,
+        headings,
+        keywords
+      };
     }
   } catch (e) {
     console.error('Error fetching note metadata:', e);
   }
 
-  return { title, desc, ogImage };
+  return { title, desc, ogImage, slug: noteSlug, notFound, noteDetails };
+}
+
+export function buildFallbackBodyHtml({ h1, description, items = [], links = [] }) {
+  const safeH1 = sanitizeHtml(h1);
+  const safeDesc = sanitizeHtml(description);
+  const listHtml = items.length
+    ? `<ul>${items.map((item) => `<li>${sanitizeHtml(item)}</li>`).join('')}</ul>`
+    : '';
+  const linksHtml = links.length
+    ? `<nav aria-label="Related links">${links
+        .map((l) => `<a href="${sanitizeHtml(l.href)}">${sanitizeHtml(l.label)}</a>`)
+        .join(' · ')}</nav>`
+    : '';
+
+  return `<main style="max-width:760px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif;color:#0f172a"><h1>${safeH1}</h1><p>${safeDesc}</p>${listHtml}${linksHtml}</main>`;
 }
 
 export function handleRewriter(response, metadata, requestUrl) {
-  // Escape quotes for HTML attributes
-  const escapedTitle = metadata.title.replace(/"/g, '&quot;');
-  const escapedDesc = metadata.desc.replace(/"/g, '&quot;');
-  const escapedOgImage = metadata.ogImage.replace(/"/g, '&quot;');
+  const escapedTitle = sanitizeHtml(metadata.title);
+  const escapedDesc = sanitizeHtml(metadata.desc);
+  const escapedOgImage = sanitizeHtml(metadata.ogImage || DEFAULT_IMAGE);
+  const cleanCanonical = sanitizeHtml(normalizeCanonicalUrl(requestUrl, metadata.canonicalPath || ''));
+  const jsonLd = buildJsonLdScript(metadata.schemas);
 
-  // Clean canonical URL (no query params or hash)
-  const cleanCanonical = new URL(requestUrl).origin + new URL(requestUrl).pathname;
-
-  // Use HTMLRewriter to rewrite metadata tags on-the-fly
   const rewriter = new HTMLRewriter()
     .on('title', {
       element(el) {
-        el.setInnerContent(metadata.title);
+        el.setInnerContent(escapedTitle);
       }
     })
     .on('meta[name="description"]', {
@@ -167,24 +312,46 @@ export function handleRewriter(response, metadata, requestUrl) {
     })
     .on('head', {
       element(el) {
-        el.append(`
+        const robotsOverride = metadata.noindex
+          ? '<meta name="robots" content="noindex, follow" />'
+          : '';
+        el.append(
+          `
+          ${robotsOverride}
           <meta property="og:image" content="${escapedOgImage}" />
+          <meta property="og:image:secure_url" content="${escapedOgImage}" />
+          <meta property="og:image:type" content="image/jpeg" />
+          <meta property="og:image:width" content="1200" />
+          <meta property="og:image:height" content="630" />
           <meta name="twitter:card" content="summary_large_image" />
           <meta name="twitter:title" content="${escapedTitle}" />
           <meta name="twitter:description" content="${escapedDesc}" />
           <meta name="twitter:image" content="${escapedOgImage}" />
-        `, { html: true });
+          ${jsonLd}
+        `,
+          { html: true }
+        );
       }
     });
+
+  if (metadata.fallbackHtml) {
+    rewriter.on('#root', {
+      element(el) {
+        el.setInnerContent(metadata.fallbackHtml, { html: true });
+      }
+    });
+  }
 
   return rewriter.transform(response);
 }
 
 export function buildCachedResponse(rewrittenResponse, maxAge = 86400) {
-  // Construct a new response with safe headers to avoid mutability errors
   const resHeaders = new Headers(rewrittenResponse.headers);
   resHeaders.set('Content-Type', 'text/html; charset=utf-8');
-  resHeaders.set('Cache-Control', `public, max-age=0, s-maxage=${maxAge}, stale-while-revalidate`);
+  resHeaders.set(
+    'Cache-Control',
+    maxAge > 0 ? `public, max-age=0, s-maxage=${maxAge}, stale-while-revalidate` : 'no-store'
+  );
 
   return new Response(rewrittenResponse.body, {
     status: rewrittenResponse.status,

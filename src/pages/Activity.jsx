@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/firebase';
-import { collection, query, where, getDocs, onSnapshot } from 'firebase/firestore';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     TrendingUp, Eye, Download, Star,
@@ -10,21 +10,31 @@ import {
     ShieldCheck, Info, Sparkles, ChevronRight, ChevronLeft, Calendar as CalendarIcon,
     History, Zap, Flame, Rocket, Search, X, SlidersHorizontal, ArrowUpDown, ArrowLeft
 } from 'lucide-react';
-import { UniqueLoader } from '../components/Feedback';
+import { ActivitySkeleton } from '../components/Skeleton';
+import SEO from '../components/SEO';
+import { cacheService } from '../services/cacheService';
+import { useDebounce } from '../hooks/useDebounce';
 
 const Activity = () => {
     const { currentUser, userProfile } = useAuth();
     const navigate = useNavigate();
-    const [loading, setLoading] = useState(true);
-    const [noteAnalytics, setNoteAnalytics] = useState([]);
-    const [uploadDates, setUploadDates] = useState({});
+
+    // Cache lookup for instant page render
+    const cacheKey = currentUser ? `activity:${currentUser.uid}` : null;
+    const cached = cacheKey ? cacheService.get(cacheKey) : null;
+
+    const [loading, setLoading] = useState(!cached);
+    const [noteAnalytics, setNoteAnalytics] = useState(cached?.noteAnalytics || []);
+    const [uploadDates, setUploadDates] = useState(cached?.uploadDates || {});
     const [currentMonth, setCurrentMonth] = useState(new Date());
     const [searchQuery, setSearchQuery] = useState('');
+    const debouncedSearch = useDebounce(searchQuery, 200);
+
     const [activeFilter, setActiveFilter] = useState('All');
     const [sortBy, setSortBy] = useState('downloads');
     const [showSortMenu, setShowSortMenu] = useState(false);
     const sortMenuRef = useRef(null);
-    const [globalStats, setGlobalStats] = useState({
+    const [globalStats, setGlobalStats] = useState(cached?.globalStats || {
         totalViews: 0,
         totalDownloads: 0,
         avgRating: 0,
@@ -32,94 +42,7 @@ const Activity = () => {
     });
     const [selectedNotes, setSelectedNotes] = useState(null);
 
-    useEffect(() => {
-        const fetchNotePerformance = async () => {
-            if (!currentUser) return;
-            setLoading(true);
-            try {
-                const q = query(
-                    collection(db, 'notes'),
-                    where('uploadedBy', '==', currentUser.uid)
-                );
-                const snap = await getDocs(q);
-
-                let totalV = 0;
-                let totalD = 0;
-                let totalR = 0;
-                let ratedNotes = 0;
-                const datesMap = {};
-
-                const analytics = snap.docs.map(doc => {
-                    const data = doc.data();
-                    const views = data.viewCount || 0;
-                    const downloads = data.downloadCount || 0;
-
-                    if (data.createdAt) {
-                        const dStr = data.createdAt.toDate().toDateString();
-                        if (!datesMap[dStr]) datesMap[dStr] = [];
-                        datesMap[dStr].push({ 
-                            id: doc.id, 
-                            title: data.title, 
-                            subject: data.subject,
-                            views: data.viewCount || 0,
-                            downloads: data.downloadCount || 0
-                        });
-                    }
-
-                    const ratings = data.ratings || {};
-                    const ratingValues = Object.values(ratings);
-                    const avg = ratingValues.length
-                        ? (ratingValues.reduce((a, b) => a + b, 0) / ratingValues.length)
-                        : 0;
-
-                    totalV += views;
-                    totalD += downloads;
-                    if (avg > 0) {
-                        totalR += avg;
-                        ratedNotes++;
-                    }
-
-                    let level = 'Emerging';
-                    let levelIcon = BookOpen;
-                    let levelColor = 'var(--text-muted)';
-                    if (downloads > 10) { level = 'Rising'; levelIcon = TrendingUp; levelColor = '#10b981'; }
-                    if (downloads > 50) { level = 'Elite'; levelIcon = Award; levelColor = '#6366f1'; }
-                    if (downloads > 100) { level = 'Iconic'; levelIcon = Flame; levelColor = '#f59e0b'; }
-
-                    return {
-                        id: doc.id,
-                        title: data.title,
-                        subject: data.subject,
-                        views,
-                        downloads,
-                        avgRating: avg.toFixed(1),
-                        ratingCount: ratingValues.length,
-                        level, levelIcon, levelColor
-                    };
-                });
-
-                analytics.sort((a, b) => (b.downloads + b.views) - (a.downloads + a.views));
-
-                setNoteAnalytics(analytics);
-                setUploadDates(datesMap);
-                setGlobalStats({
-                    totalViews: totalV,
-                    totalDownloads: totalD,
-                    avgRating: ratedNotes > 0 ? (totalR / ratedNotes).toFixed(1) : '0.0',
-                    impactScore: totalD
-                });
-
-            } catch (error) {
-                console.error("Error fetching performance data:", error);
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        fetchNotePerformance();
-    }, [currentUser]);
-
-    // Real-time listener — updates stats live as views/downloads happen
+    // Real-time listener with automatic in-memory caching
     useEffect(() => {
         if (!currentUser) return;
         const q = query(collection(db, 'notes'), where('uploadedBy', '==', currentUser.uid));
@@ -147,10 +70,29 @@ const Activity = () => {
                 return { id: docSnap.id, title: data.title, subject: data.subject, views, downloads, avgRating: avg.toFixed(1), ratingCount: ratingValues.length, level, levelIcon, levelColor };
             });
             analytics.sort((a, b) => (b.downloads + b.views) - (a.downloads + a.views));
+
+            const stats = {
+                totalViews: totalV,
+                totalDownloads: totalD,
+                avgRating: ratedNotes > 0 ? (totalR / ratedNotes).toFixed(1) : '0.0',
+                impactScore: totalD
+            };
+
             setNoteAnalytics(analytics);
             setUploadDates(datesMap);
-            setGlobalStats({ totalViews: totalV, totalDownloads: totalD, avgRating: ratedNotes > 0 ? (totalR / ratedNotes).toFixed(1) : '0.0', impactScore: totalD });
-        }, err => console.error('Realtime listener error:', err));
+            setGlobalStats(stats);
+            setLoading(false);
+
+            // Cache for subsequent tab switches
+            cacheService.set(`activity:${currentUser.uid}`, {
+                noteAnalytics: analytics,
+                uploadDates: datesMap,
+                globalStats: stats
+            }, 2 * 60 * 1000);
+        }, err => {
+            console.error('Realtime listener error:', err);
+            setLoading(false);
+        });
         return () => unsub();
     }, [currentUser]);
 
@@ -197,8 +139,8 @@ const Activity = () => {
 
     const filteredNotes = useMemo(() => {
         let result = [...noteAnalytics];
-        if (searchQuery.trim()) {
-            const q = searchQuery.toLowerCase();
+        if (debouncedSearch.trim()) {
+            const q = debouncedSearch.toLowerCase();
             result = result.filter(
                 n => n.title.toLowerCase().includes(q) || (n.subject && n.subject.toLowerCase().includes(q))
             );
@@ -213,7 +155,7 @@ const Activity = () => {
             return 0;
         });
         return result;
-    }, [noteAnalytics, searchQuery, activeFilter, sortBy]);
+    }, [noteAnalytics, debouncedSearch, activeFilter, sortBy]);
 
     const changeMonth = (offset) => {
         setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + offset, 1));
@@ -230,10 +172,11 @@ const Activity = () => {
         return count;
     }, [uploadDates, currentMonth]);
 
-    if (loading) return <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><UniqueLoader label="Refining your hub..." /></div>;
+    if (loading) return <ActivitySkeleton />;
 
     return (
         <div style={{ maxWidth: '1280px', margin: '0 auto', padding: '1rem 1rem 5rem', fontFamily: "'Outfit', sans-serif" }}>
+            <SEO title="My Activity – Noteground" description="Track your activity, uploads, downloads, and contributions on Noteground." />
             <style>{`
                 @keyframes pulse-ring {
                     0% { transform: scale(0.9); opacity: 0.3; }

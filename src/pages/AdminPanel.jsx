@@ -17,9 +17,11 @@ import {
     Bell, Info, Shield, Zap, Star, Heart, Flag, AlertOctagon, Sparkles, Smile, Rocket
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { UniqueLoader, ConfirmModal, ButtonLoader } from '../components/Feedback';
+import { ConfirmModal, ButtonLoader } from '../components/Feedback';
 import VerifiedBadge from '../components/VerifiedBadge';
 import BroadcastModal from '../components/BroadcastModal';
+import { deleteNoteWithReconciliation } from '../services/noteActions';
+import { throttle } from '../utils/throttle';
 
 const ADMIN_EMAIL = 'mrsipun476@gmail.com';
 
@@ -52,19 +54,19 @@ const THEMES = {
 
 /* ── Small components ── */
 const StatCard = ({ icon: Icon, label, value, color = 'var(--primary)', style = {} }) => (
-    <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, ...style }}>
+    <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, borderRadius: '14px', ...style }}>
         <div style={{ color: color, display: 'flex', alignItems: 'center', justifyContent: 'center', width: '28px', height: '28px', flexShrink: 0 }}>
             <Icon size={22} />
         </div>
         <div style={{ minWidth: 0 }}>
-            <span style={{ fontSize: '1.25rem', fontWeight: '900', lineHeight: 1, display: 'block' }}>{value}</span>
-            <span style={{ display: 'block', fontSize: '0.6rem', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-muted)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+            <span style={{ fontSize: '1.25rem', fontWeight: '700', lineHeight: 1, display: 'block' }}>{value}</span>
+            <span style={{ display: 'block', fontSize: '0.62rem', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-muted)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
         </div>
     </div>
 );
 
-const SectionTitle = ({ children }) => (
-    <h2 style={{ fontSize: '0.85rem', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--text-muted)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+const SectionTitle = ({ children, style = {} }) => (
+    <h2 style={{ fontSize: '0.85rem', fontWeight: '650', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--text-muted)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem', ...style }}>
         {children}
     </h2>
 );
@@ -79,7 +81,7 @@ const Toast = ({ msg, type }) => (
             position: 'fixed', bottom: '5rem', left: '50%', transform: 'translateX(-50%)',
             background: type === 'success' ? '#10b981' : '#dc2626',
             color: '#fff', padding: '0.75rem 1.5rem', borderRadius: '50px',
-            fontWeight: '700', fontSize: '0.875rem', zIndex: 9999,
+            fontWeight: '600', fontSize: '0.875rem', zIndex: 9999,
             boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
             display: 'flex', alignItems: 'center', gap: '0.5rem'
         }}
@@ -100,7 +102,8 @@ const AdminSelect = ({ value, onChange, options, icon: Icon, width = '180px', st
                 style={{
                     width: '100%', padding: '0.65rem 1rem', display: 'flex', alignItems: 'center', gap: '0.6rem',
                     cursor: 'pointer', transition: 'all 0.2s', border: 'none', background: 'var(--bg-main)',
-                    fontSize: '0.8rem', fontWeight: '800', color: 'var(--primary)', justifyContent: 'space-between',
+                    fontSize: '0.8rem', fontWeight: '600', color: 'var(--primary)', justifyContent: 'space-between',
+                    borderRadius: '12px',
                     ...style
                 }}
             >
@@ -121,7 +124,7 @@ const AdminSelect = ({ value, onChange, options, icon: Icon, width = '180px', st
                             exit={{ opacity: 0, scale: 0.92 }}
                             style={{
                                 position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 101,
-                                marginTop: '8px', background: 'rgba(255,255,255,0.9)', borderRadius: '0',
+                                marginTop: '8px', background: 'rgba(255,255,255,0.95)', borderRadius: '14px',
                                 boxShadow: '0 10px 30px rgba(0,0,0,0.1)', padding: '0.5rem',
                                 overflow: 'hidden', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.5)'
                             }}
@@ -134,12 +137,12 @@ const AdminSelect = ({ value, onChange, options, icon: Icon, width = '180px', st
                                         width: '100%', padding: '0.6rem 0.85rem', textAlign: 'left',
                                         background: value === opt.id ? 'rgba(99,102,241,0.08)' : 'transparent',
                                         color: value === opt.id ? 'var(--primary)' : 'var(--text-main)',
-                                        border: 'none', borderRadius: '0', fontSize: '0.78rem',
-                                        fontWeight: value === opt.id ? '900' : '700', cursor: 'pointer',
+                                        border: 'none', borderRadius: '8px', fontSize: '0.78rem',
+                                        fontWeight: value === opt.id ? '650' : '500', cursor: 'pointer',
                                         display: 'flex', alignItems: 'center', gap: '0.6rem', transition: 'all 0.15s'
                                     }}
                                 >
-                                    {value === opt.id && <div style={{ width: '4px', height: '14px', borderRadius: '0', background: 'var(--primary)' }} />}
+                                    {value === opt.id && <div style={{ width: '4px', height: '14px', borderRadius: '4px', background: 'var(--primary)' }} />}
                                     {opt.label}
                                 </button>
                             ))}
@@ -153,7 +156,7 @@ const AdminSelect = ({ value, onChange, options, icon: Icon, width = '180px', st
 
 /* ════════════════════════════════════════════ */
 const AdminPanel = () => {
-    const { currentUser } = useAuth();
+    const { currentUser, loading } = useAuth();
     const navigate = useNavigate();
 
     const [tab, setTab] = useState('dashboard');
@@ -162,15 +165,18 @@ const AdminPanel = () => {
     const [isMobile, setIsMobile] = useState(window.innerWidth < 1024);
 
     useEffect(() => {
-        const handleResize = () => {
+        const handleResize = throttle(() => {
             const mobile = window.innerWidth < 1024;
             setIsMobile(mobile);
             if (!mobile) {
                 setIsMobileSidebarOpen(false);
             }
-        };
+        }, 150);
         window.addEventListener('resize', handleResize);
-        return () => window.removeEventListener('resize', handleResize);
+        return () => {
+            window.removeEventListener('resize', handleResize);
+            handleResize.cancel();
+        };
     }, []);
 
     useEffect(() => {
@@ -263,6 +269,7 @@ const AdminPanel = () => {
     // User Management States
     const [selectedUserDetails, setSelectedUserDetails] = useState(null);
     const [userToEdit, setUserToEdit] = useState(null);
+    const [editUserForm, setEditUserForm] = useState({ credits: 0, verified: false, adminNote: '' });
     const [userFiltersStatus, setUserFiltersStatus] = useState('all');
     const [userSortBy, setUserSortBy] = useState('joined');
     const [userSearchTerm, setUserSearchTerm] = useState('');
@@ -426,9 +433,10 @@ const AdminPanel = () => {
 
     // Guard: only admin
     useEffect(() => {
+        if (loading) return;
         if (!currentUser) { navigate('/login'); return; }
         if (currentUser.email !== ADMIN_EMAIL) { navigate('/'); return; }
-    }, [currentUser, navigate]);
+    }, [currentUser, loading, navigate]);
 
     const showToast = (msg, type = 'success') => {
         setToast({ msg, type });
@@ -672,6 +680,15 @@ const AdminPanel = () => {
         } catch { }
     };
 
+    const handleOpenEditUser = (user) => {
+        setUserToEdit(user);
+        setEditUserForm({
+            credits: user.credits || 0,
+            verified: !!user.verified,
+            adminNote: user.adminNote || ''
+        });
+    };
+
     const handleSaveUserDetails = async (updatedData) => {
         if (!userToEdit) return;
         try {
@@ -791,12 +808,12 @@ const AdminPanel = () => {
                 });
             }
 
-            await deleteDoc(doc(db, 'notes', noteId));
+            await deleteNoteWithReconciliation(noteId, null, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
             const reportsToDelete = reports.filter(r => r.noteId === noteId);
             for (const r of reportsToDelete) {
                 await deleteDoc(doc(db, 'reports', r.id));
             }
-            showToast('Note and associated reports deleted.', 'error');
+            showToast('Note and associated reports deleted. Credits reconciled.', 'error');
         } catch (e) {
             console.error(e);
             showToast('Delete failed.', 'error');
@@ -914,8 +931,8 @@ const AdminPanel = () => {
         setNoteToDelete(null);
         setDeleting(id);
         try {
-            await deleteDoc(doc(db, 'notes', id));
-            showToast(`"${title}" deleted.`);
+            await deleteNoteWithReconciliation(id, noteToDelete, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+            showToast(`"${title}" deleted. Credits reconciled.`);
         } catch { showToast('Delete failed.', 'error'); }
         setDeleting(null);
     };
@@ -923,8 +940,8 @@ const AdminPanel = () => {
     const handleConfirmWipe = async () => {
         setShowWipeModal(false);
         const count = notes.length;
-        for (const n of notes) await deleteDoc(doc(db, 'notes', n.id));
-        showToast(`All ${count} notes deleted.`, 'error');
+        for (const n of notes) await deleteNoteWithReconciliation(n.id, n, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+        showToast(`All ${count} notes deleted and credits reconciled.`, 'error');
     };
 
     const saveSiteConfig = async (isImmediate = false) => {
@@ -1153,12 +1170,30 @@ const AdminPanel = () => {
         const count = selectedNotes.size;
         if (!window.confirm(`Delete ${count} selected notes?`)) return;
         try {
-            for (const id of selectedNotes) await deleteDoc(doc(db, 'notes', id));
-            showToast(`${count} notes deleted.`);
+            for (const id of selectedNotes) {
+                const n = notes.find(item => item.id === id);
+                await deleteNoteWithReconciliation(id, n, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+            }
+            showToast(`${count} notes deleted and credits reconciled.`);
             setSelectedNotes(new Set());
         } catch { showToast('Bulk delete failed.', 'error'); }
     };
 
+    const handleBulkVerify = async () => {
+        const count = selectedNotes.size;
+        if (!count) return;
+        try {
+            const batch = writeBatch(db);
+            selectedNotes.forEach(id => {
+                batch.update(doc(db, 'notes', id), { verified: true });
+            });
+            await batch.commit();
+            showToast(`${count} notes verified successfully!`);
+            setSelectedNotes(new Set());
+        } catch { showToast('Bulk verify failed.', 'error'); }
+    };
+
+    if (loading) return null;
     if (!currentUser || currentUser.email !== ADMIN_EMAIL) return null;
 
     const sections = [
@@ -1251,7 +1286,7 @@ const AdminPanel = () => {
                                             right: 0,
                                             bottom: 0,
                                             background: 'var(--bg-main)',
-                                            borderRadius: '0px',
+                                            borderRadius: '12px',
                                             boxShadow: 'var(--shadow-inset)',
                                             zIndex: -1
                                         }}
@@ -1277,7 +1312,7 @@ const AdminPanel = () => {
                                         background: '#dc2626',
                                         color: '#fff',
                                         fontSize: '0.6rem',
-                                        fontWeight: '950',
+                                        fontWeight: '650',
                                         borderRadius: '50px',
                                         boxShadow: '0 2px 4px rgba(220, 38, 38, 0.3)'
                                     }}>
@@ -1323,14 +1358,14 @@ const AdminPanel = () => {
                         {!isSidebarCollapsed && (
                             <div className="admin-sidebar-branding">
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                                    <h2 style={{ fontSize: '0.95rem', fontWeight: 900, color: 'var(--primary)', margin: 0 }}>Console</h2>
+                                    <h2 style={{ fontSize: '0.95rem', fontWeight: 650, color: 'var(--primary)', margin: 0 }}>Console</h2>
                                     <span style={{
                                         width: '6px', height: '6px', borderRadius: '50%', background: '#22c55e',
                                         display: 'inline-block', boxShadow: '0 0 6px rgba(34, 197, 94, 0.4)',
                                         animation: 'pulse-glow 2s infinite'
                                     }} />
                                 </div>
-                                <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 700, margin: '2px 0 0 0' }}>{currentUser.email}</p>
+                                <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 500, margin: '2px 0 0 0' }}>{currentUser.email}</p>
                             </div>
                         )}
                     </div>
@@ -1416,14 +1451,14 @@ const AdminPanel = () => {
                                     </div>
                                     <div className="admin-sidebar-branding">
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                                            <h2 style={{ fontSize: '0.95rem', fontWeight: 900, color: 'var(--primary)', margin: 0 }}>Console</h2>
+                                            <h2 style={{ fontSize: '0.95rem', fontWeight: 650, color: 'var(--primary)', margin: 0 }}>Console</h2>
                                             <span style={{
                                                 width: '6px', height: '6px', borderRadius: '50%', background: '#22c55e',
                                                 display: 'inline-block', boxShadow: '0 0 6px rgba(34, 197, 94, 0.4)',
                                                 animation: 'pulse-glow 2s infinite'
                                             }} />
                                         </div>
-                                        <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 700, margin: '2px 0 0 0' }}>{currentUser.email}</p>
+                                        <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 500, margin: '2px 0 0 0' }}>{currentUser.email}</p>
                                     </div>
                                 </div>
                                 <button
@@ -1465,13 +1500,13 @@ const AdminPanel = () => {
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', width: '100%' }}>
                         <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Console</span>
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Console</span>
                             <ChevronRight size={14} color="var(--text-muted)" />
                             <motion.span
                                 key={tab}
                                 initial={{ opacity: 0, y: -4 }}
                                 animate={{ opacity: 1, y: 0 }}
-                                style={{ fontSize: '1rem', fontWeight: '900', color: 'var(--primary)', textTransform: 'capitalize' }}
+                                style={{ fontSize: '1rem', fontWeight: '650', color: 'var(--primary)', textTransform: 'capitalize' }}
                             >
                                 {tab}
                             </motion.span>
@@ -1487,8 +1522,9 @@ const AdminPanel = () => {
                             <button onClick={() => navigate('/')} className="soft-card"
                                 style={{
                                     padding: '0.5rem 1rem', display: 'flex', alignItems: 'center', gap: '0.5rem',
-                                    fontSize: '0.75rem', fontWeight: '800', background: 'var(--bg-main)',
+                                    fontSize: '0.75rem', fontWeight: '600', background: 'var(--bg-main)',
                                     color: 'var(--text-muted)', cursor: 'pointer', transition: 'all 0.2s', border: 'none',
+                                    borderRadius: '12px',
                                     boxShadow: 'var(--shadow-paper)'
                                 }}>
                                 <LogOut size={14} /> <span className="admin-hide-mobile">Exit Panel</span>
@@ -1523,7 +1559,7 @@ const AdminPanel = () => {
                         <div className="admin-dashboard-layout">
                             {/* COLUMN 1: System Health */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                                <div className="soft-card" style={{ padding: '1.25rem' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                                     <SectionTitle><Activity size={16} /> Health Monitor</SectionTitle>
                                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1rem', marginTop: '1rem' }}>
                                         {[
@@ -1534,31 +1570,31 @@ const AdminPanel = () => {
                                         ].map((h, i) => (
                                             <div key={i}>
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                                                    <span style={{ fontSize: '0.6rem', fontWeight: '800', color: 'var(--text-muted)' }}>{h.label.toUpperCase()}</span>
-                                                    <span style={{ fontSize: '0.7rem', fontWeight: '900', color: h.color }}>{h.val}{h.unit}</span>
+                                                    <span style={{ fontSize: '0.6rem', fontWeight: '600', color: 'var(--text-muted)' }}>{h.label.toUpperCase()}</span>
+                                                    <span style={{ fontSize: '0.7rem', fontWeight: '650', color: h.color }}>{h.val}{h.unit}</span>
                                                 </div>
-                                                <div style={{ height: '5px', background: 'var(--bg-main)', borderRadius: '0', overflow: 'hidden', boxShadow: 'var(--shadow-inset)' }}>
+                                                <div style={{ height: '5px', background: 'var(--bg-main)', borderRadius: '6px', overflow: 'hidden', boxShadow: 'var(--shadow-inset)' }}>
                                                     <motion.div initial={{ width: 0 }} animate={{ width: `${h.val}%` }} transition={{ duration: 1, delay: i * 0.1 }}
-                                                        style={{ height: '100%', background: h.color, borderRadius: '0' }} />
+                                                        style={{ height: '100%', background: h.color, borderRadius: '6px' }} />
                                                 </div>
                                             </div>
                                         ))}
                                     </div>
                                     <div className="health-monitor-metrics-row">
-                                        <div style={{ background: 'var(--bg-main)', padding: '0.85rem', borderRadius: '0', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
-                                            <p style={{ fontSize: '1.1rem', fontWeight: '950', color: 'var(--success)' }}>✓ Operational</p>
-                                            <p style={{ fontSize: '0.55rem', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Status</p>
+                                        <div style={{ background: 'var(--bg-main)', padding: '0.85rem', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
+                                            <p style={{ fontSize: '1.1rem', fontWeight: '650', color: 'var(--success)' }}>✓ Operational</p>
+                                            <p style={{ fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Status</p>
                                         </div>
-                                        <div style={{ background: 'var(--bg-main)', padding: '0.85rem', borderRadius: '0', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
-                                            <p style={{ fontSize: '1.1rem', fontWeight: '950', color: '#6366f1' }}>{contributorDiversity}</p>
-                                            <p style={{ fontSize: '0.55rem', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active Creators</p>
+                                        <div style={{ background: 'var(--bg-main)', padding: '0.85rem', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
+                                            <p style={{ fontSize: '1.1rem', fontWeight: '650', color: '#6366f1' }}>{contributorDiversity}</p>
+                                            <p style={{ fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active Creators</p>
                                         </div>
                                     </div>
                                 </div>
                             </div>
 
                             {/* COLUMN 2: Community Performance */}
-                            <div className="soft-card" style={{ padding: '1.25rem' }}>
+                            <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                                 <SectionTitle><Trophy size={16} /> Top Contributors</SectionTitle>
                                 <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                                     {topContributors.map((user, i) => (
@@ -1576,6 +1612,7 @@ const AdminPanel = () => {
                                                         alt={`${user.name || 'User'}'s profile picture`}
                                                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                                                         onError={(e) => { e.target.src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(user.email || user.id)}`; }}
+                                                        loading="lazy"
                                                     />
                                                 </div>
                                                 <div style={{
@@ -1583,7 +1620,7 @@ const AdminPanel = () => {
                                                     width: '16px', height: '16px', borderRadius: '50%',
                                                     background: i === 0 ? '#f59e0b' : 'var(--bg-main)',
                                                     color: i === 0 ? '#fff' : 'var(--text-muted)',
-                                                    fontSize: '0.6rem', fontWeight: '950',
+                                                    fontSize: '0.6rem', fontWeight: '650',
                                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                                     boxShadow: '0 2px 5px rgba(0,0,0,0.15)', zIndex: 1
                                                 }}>
@@ -1591,10 +1628,10 @@ const AdminPanel = () => {
                                                 </div>
                                             </div>
                                             <div style={{ flex: 1, minWidth: 0 }}>
-                                                <p style={{ fontWeight: '850', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.name || 'Anonymous'}</p>
-                                                <p style={{ fontSize: '0.6rem', color: 'var(--text-muted)', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</p>
+                                                <p style={{ fontWeight: '600', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.name || 'Anonymous'}</p>
+                                                <p style={{ fontSize: '0.6rem', color: 'var(--text-muted)', fontWeight: '450', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</p>
                                             </div>
-                                            <span style={{ background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', padding: '0.25rem 0.5rem', borderRadius: '0', fontSize: '0.65rem', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                            <span style={{ background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', padding: '0.25rem 0.5rem', borderRadius: '8px', fontSize: '0.65rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '3px' }}>
                                                 <Upload size={10} /> {user.count}
                                             </span>
                                         </div>
@@ -1605,7 +1642,7 @@ const AdminPanel = () => {
                             {/* COLUMN 3: Analytics & Trends */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                                 {/* Subjects List */}
-                                <div className="soft-card" style={{ padding: '1.25rem' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                                     <SectionTitle><Layers size={16} /> Subject Trends</SectionTitle>
                                     <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                         {Object.entries(
@@ -1614,13 +1651,13 @@ const AdminPanel = () => {
                                             const pct = Math.round((count / notes.length) * 100);
                                             return (
                                                 <div key={subj}>
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', fontWeight: '800', marginBottom: '4px' }}>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', fontWeight: '600', marginBottom: '4px' }}>
                                                         <span style={{ color: 'var(--text-main)' }}>{subj}</span>
                                                         <span style={{ color: 'var(--text-muted)' }}>{pct}%</span>
                                                     </div>
-                                                    <div style={{ height: '5px', background: 'var(--bg-main)', borderRadius: '0', overflow: 'hidden', boxShadow: 'var(--shadow-inset)' }}>
+                                                    <div style={{ height: '5px', background: 'var(--bg-main)', borderRadius: '6px', overflow: 'hidden', boxShadow: 'var(--shadow-inset)' }}>
                                                         <motion.div initial={{ width: 0 }} animate={{ width: `${pct}%` }} transition={{ duration: 1, delay: idx * 0.1 }}
-                                                            style={{ height: '100%', background: 'var(--primary)', borderRadius: '0' }} />
+                                                            style={{ height: '100%', background: 'var(--primary)', borderRadius: '6px' }} />
                                                     </div>
                                                 </div>
                                             );
@@ -1629,7 +1666,7 @@ const AdminPanel = () => {
                                 </div>
 
                                 {/* Popular Notes List */}
-                                <div className="soft-card" style={{ padding: '1.25rem' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                                     <SectionTitle><BarChart3 size={16} /> Highly Popular</SectionTitle>
                                     <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                                         {topNotes.slice(0, 3).map((n, i) => (
@@ -1637,7 +1674,7 @@ const AdminPanel = () => {
                                                 <div 
                                                     onClick={() => window.open(n.slug ? `/notes/${n.slug}` : `/note/${n.id}`, '_blank')}
                                                     style={{ 
-                                                        width: '32px', height: '40px', borderRadius: '0', overflow: 'hidden', 
+                                                        width: '32px', height: '40px', borderRadius: '6px', overflow: 'hidden', 
                                                         flexShrink: 0, boxShadow: 'var(--shadow-inset)', background: '#fff',
                                                         cursor: 'pointer'
                                                     }}
@@ -1646,8 +1683,8 @@ const AdminPanel = () => {
                                                         alt={n.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
                                                 </div>
                                                 <div style={{ minWidth: 0, flex: 1 }}>
-                                                    <p style={{ fontWeight: '850', fontSize: '0.7rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{n.title}</p>
-                                                    <p style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '600' }}>{n.downloadCount || 0} hits</p>
+                                                    <p style={{ fontWeight: '600', fontSize: '0.7rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{n.title}</p>
+                                                    <p style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '450' }}>{n.downloadCount || 0} hits</p>
                                                 </div>
                                                 <button onClick={() => window.open(`/note/${n.id}`, '_blank')}
                                                     style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
@@ -1683,7 +1720,7 @@ const AdminPanel = () => {
                                     <Search size={14} color="var(--text-muted)" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
                                     <input type="text" placeholder="Search notes by title, subject, author..."
                                         value={searchNotes} onChange={e => setSearchNotes(e.target.value)}
-                                        className="soft-input" style={{ paddingLeft: '2.2rem', fontSize: '0.82rem', height: '38px', borderRadius: '0' }} />
+                                        className="soft-input" style={{ paddingLeft: '2.2rem', fontSize: '0.82rem', height: '38px', borderRadius: '12px' }} />
                                 </div>
 
                                 {/* Subject Filter */}
@@ -1739,9 +1776,9 @@ const AdminPanel = () => {
                                         <AnimatePresence>
                                             {showColumnSettings && (
                                                 <motion.div initial={{ opacity: 0, y: 10, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} style={{ position: 'absolute', top: '100%', right: 0, marginTop: '8px', width: '180px', background: 'var(--bg-main)', borderRadius: '16px', boxShadow: 'var(--shadow-dark), var(--shadow-light)', padding: '0.75rem', zIndex: 100 }}>
-                                                    <span style={{ fontSize: '0.62rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem' }}>Columns</span>
+                                                    <span style={{ fontSize: '0.62rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem' }}>Columns</span>
                                                     {Object.keys(visibleColumns).map(col => (
-                                                        <label key={col} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.3rem 0', cursor: 'pointer', fontSize: '0.75rem', fontWeight: '750' }}>
+                                                        <label key={col} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.3rem 0', cursor: 'pointer', fontSize: '0.75rem', fontWeight: '550' }}>
                                                             <input type="checkbox" checked={visibleColumns[col]} onChange={() => setVisibleColumns(p => ({ ...p, [col]: !p[col] }))} style={{ width: '14px', height: '14px', accentColor: 'var(--primary)' }} />
                                                             {col.charAt(0).toUpperCase() + col.slice(1)}
                                                         </label>
@@ -1750,7 +1787,7 @@ const AdminPanel = () => {
                                             )}
                                         </AnimatePresence>
                                     </div>
-                                    <div style={{ display: 'flex', gap: '0.25rem', background: 'var(--bg-main)', padding: '0.25rem', borderRadius: '0', boxShadow: 'var(--shadow-inset)' }}>
+                                    <div style={{ display: 'flex', gap: '0.25rem', background: 'var(--bg-main)', padding: '0.25rem', borderRadius: '12px', boxShadow: 'var(--shadow-inset)' }}>
                                         {[{ id: 'list', icon: Hash }, { id: 'grid', icon: LayoutDashboard }].map(m => (
                                             <button key={m.id} onClick={() => setNotesViewMode(m.id)} style={{ width: '32px', height: '32px', borderRadius: '50%', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', background: notesViewMode === m.id ? 'var(--bg-main)' : 'transparent', boxShadow: notesViewMode === m.id ? 'var(--shadow-dark), var(--shadow-light)' : 'none', color: notesViewMode === m.id ? 'var(--primary)' : 'var(--text-muted)' }}><m.icon size={14} /></button>
                                         ))}
@@ -1763,10 +1800,10 @@ const AdminPanel = () => {
                         <AnimatePresence>
                             {selectedNotes.size > 0 && (
                                 <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="admin-bulk-actions">
-                                    <span style={{ fontWeight: '950', fontSize: '0.8rem', color: '#6366f1', textTransform: 'uppercase' }}>{selectedNotes.size} Selected</span>
+                                    <span style={{ fontWeight: '650', fontSize: '0.8rem', color: '#6366f1', textTransform: 'uppercase' }}>{selectedNotes.size} Selected</span>
                                     <div style={{ display: 'flex', gap: '0.6rem', marginLeft: 'auto' }}>
-                                        <button onClick={() => { processedNotes.filter(n => selectedNotes.has(n.id) && !n.verified).forEach(n => setNoteToVerify(n)); setSelectedNotes(new Set()); }} className="btn-pill" style={{ padding: '0.4rem 0.85rem', fontSize: '0.7rem', background: 'rgba(16,185,129,0.1)', color: '#10b981', boxShadow: 'none' }}>Verify Batch</button>
-                                        <button onClick={handleBulkDelete} className="btn-pill" style={{ padding: '0.4rem 0.85rem', fontSize: '0.7rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', boxShadow: 'none' }}>Delete Batch</button>
+                                        <button onClick={handleBulkVerify} className="btn-pill" style={{ padding: '0.4rem 0.85rem', fontSize: '0.7rem', background: 'rgba(16,185,129,0.1)', color: '#10b981', boxShadow: 'none', borderRadius: '10px', fontWeight: '600' }}>Verify Batch</button>
+                                        <button onClick={handleBulkDelete} className="btn-pill" style={{ padding: '0.4rem 0.85rem', fontSize: '0.7rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', boxShadow: 'none', borderRadius: '10px', fontWeight: '600' }}>Delete Batch</button>
                                         <button onClick={() => setSelectedNotes(new Set())} style={{ padding: '0.4rem', color: 'var(--text-muted)' }}><X size={15} /></button>
                                     </div>
                                 </motion.div>
@@ -1776,14 +1813,14 @@ const AdminPanel = () => {
                         {/* ── Inventory List ── */}
                         {notesViewMode === 'list' ? (
                             <div style={{ padding: '0', overflowX: 'auto' }}>
-                                <div className="admin-hide-mobile" style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', padding: '0.75rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.05)', background: 'rgba(0,0,0,0.01)' }}>
+                                <div className="admin-hide-mobile" style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', padding: '0.75rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.05)', background: 'rgba(0,0,0,0.01)', borderRadius: '12px' }}>
                                     <input type="checkbox" checked={selectedNotes.size === processedNotes.length && processedNotes.length > 0} onChange={toggleSelectAll} style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: 'var(--primary)' }} />
-                                    <span style={{ flex: 1, fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Document Details</span>
-                                    {visibleColumns.subject && <span style={{ width: '130px', fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Subject</span>}
-                                    {visibleColumns.author && <span style={{ width: '100px', fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Author</span>}
-                                    {visibleColumns.downloads && <span style={{ width: '60px', fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>DLs</span>}
-                                    {visibleColumns.status && <span style={{ width: '80px', fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Status</span>}
-                                    <span style={{ width: '160px', fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'right' }}>Actions</span>
+                                    <span style={{ flex: 1, fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Document Details</span>
+                                    {visibleColumns.subject && <span style={{ width: '130px', fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Subject</span>}
+                                    {visibleColumns.author && <span style={{ width: '100px', fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Author</span>}
+                                    {visibleColumns.downloads && <span style={{ width: '60px', fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>DLs</span>}
+                                    {visibleColumns.status && <span style={{ width: '80px', fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Status</span>}
+                                    <span style={{ width: '160px', fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'right' }}>Actions</span>
                                 </div>
                                 {processedNotes.map((note, i) => (
                                     <div key={note.id} className="admin-list-row" style={{ background: selectedNotes.has(note.id) ? 'rgba(99,102,241,0.04)' : 'transparent' }}>
@@ -1794,7 +1831,7 @@ const AdminPanel = () => {
                                                 style={{
                                                     width: 'var(--admin-list-thumb-w, 42px)',
                                                     height: 'var(--admin-list-thumb-h, 52px)',
-                                                    borderRadius: '0',
+                                                    borderRadius: '10px',
                                                     overflow: 'hidden',
                                                     flexShrink: 0,
                                                     boxShadow: 'var(--shadow-inset)',
@@ -1811,7 +1848,7 @@ const AdminPanel = () => {
                                                         height: '100%',
                                                         width: 'auto',
                                                         objectFit: 'contain',
-                                                        borderRadius: '0',
+                                                        borderRadius: '8px',
                                                         boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
                                                         background: '#fff',
                                                         border: '0.5px solid rgba(0,0,0,0.05)'
@@ -1822,23 +1859,23 @@ const AdminPanel = () => {
                                                     {editingNoteTitle === note.id ? (
                                                         <input autoFocus value={editingTitleValue} onChange={e => setEditingTitleValue(e.target.value)} onBlur={() => handleSaveTitle(note)} onKeyDown={e => e.key === 'Enter' && handleSaveTitle(note)} className="soft-input" style={{ height: '32px', fontSize: '0.82rem', padding: '0 0.75rem', borderRadius: '8px' }} />
                                                     ) : (
-                                                        <p onDoubleClick={() => { setEditingNoteTitle(note.id); setEditingTitleValue(note.title); }} style={{ fontWeight: '900', fontSize: '0.88rem', color: 'var(--primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{note.title}</p>
+                                                        <p onDoubleClick={() => { setEditingNoteTitle(note.id); setEditingTitleValue(note.title); }} style={{ fontWeight: '650', fontSize: '0.88rem', color: 'var(--primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{note.title}</p>
                                                     )}
                                                     {note.featured && <Trophy size={11} color="#f59e0b" fill="#f59e0b" />}
                                                 </div>
                                                 <div className="admin-mobile-meta">
-                                                    <span style={{ color: getSubjectColor(note.subject), fontWeight: '900' }}>{note.subject}</span>
+                                                    <span style={{ color: getSubjectColor(note.subject), fontWeight: '600' }}>{note.subject}</span>
                                                     <span>By {note.userName || 'Unknown'}</span>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '1px' }}>
-                                                        <span style={{ color: 'var(--primary)', fontWeight: '900' }}>{note.downloadCount || 0} Downloads</span>
+                                                        <span style={{ color: 'var(--primary)', fontWeight: '600' }}>{note.downloadCount || 0} Downloads</span>
                                                         <span style={{ width: '3px', height: '3px', borderRadius: '50%', background: 'var(--text-muted)' }} />
                                                         <span style={{
                                                             fontSize: '0.62rem',
-                                                            fontWeight: '950',
+                                                            fontWeight: '650',
                                                             color: note.verified ? '#10b981' : '#f59e0b',
                                                             background: note.verified ? '#f0f4f8' : '#fff9f0',
-                                                            padding: '0.25rem',
-                                                            borderRadius: '0',
+                                                            padding: '0.25rem 0.4rem',
+                                                            borderRadius: '8px',
                                                             boxShadow: 'var(--shadow-light)',
                                                             border: '1px solid rgba(255,255,255,0.5)',
                                                             display: 'flex',
@@ -1853,12 +1890,12 @@ const AdminPanel = () => {
                                                 </div>
                                             </div>
                                         </div>
-                                        {visibleColumns.subject && <div className="admin-hide-mobile" style={{ width: '130px', textAlign: 'center' }}><span style={{ fontSize: '0.65rem', fontWeight: '950', padding: '0.2rem 0.6rem', borderRadius: '0', background: getSubjectColor(note.subject) + '15', color: getSubjectColor(note.subject) }}>{note.subject}</span></div>}
-                                        {visibleColumns.author && <div className="admin-hide-mobile" style={{ width: '100px', textAlign: 'center', fontSize: '0.75rem', fontWeight: '700', color: 'var(--text-muted)' }}>{note.userName || 'Unknown'}</div>}
-                                        {visibleColumns.downloads && <div className="admin-hide-mobile" style={{ width: '60px', textAlign: 'center', fontSize: '0.8rem', fontWeight: '900', color: 'var(--primary)' }}>{note.downloadCount || 0}</div>}
+                                        {visibleColumns.subject && <div className="admin-hide-mobile" style={{ width: '130px', textAlign: 'center' }}><span style={{ fontSize: '0.65rem', fontWeight: '650', padding: '0.2rem 0.6rem', borderRadius: '8px', background: getSubjectColor(note.subject) + '15', color: getSubjectColor(note.subject) }}>{note.subject}</span></div>}
+                                        {visibleColumns.author && <div className="admin-hide-mobile" style={{ width: '100px', textAlign: 'center', fontSize: '0.75rem', fontWeight: '500', color: 'var(--text-muted)' }}>{note.userName || 'Unknown'}</div>}
+                                        {visibleColumns.downloads && <div className="admin-hide-mobile" style={{ width: '60px', textAlign: 'center', fontSize: '0.8rem', fontWeight: '650', color: 'var(--primary)' }}>{note.downloadCount || 0}</div>}
                                         {visibleColumns.status && (
                                             <div className="admin-hide-mobile" style={{ width: '80px', display: 'flex', justifyContent: 'center' }}>
-                                                {note.verified ? <div style={{ background: '#10b98115', color: '#10b981', padding: '0.25rem 0.6rem', borderRadius: '0', fontSize: '0.62rem', fontWeight: '950', display: 'flex', alignItems: 'center', gap: '0.3rem' }}><VerifiedBadge size={10} /> VERIFIED</div> : <div style={{ background: '#f59e0b15', color: '#f59e0b', padding: '0.25rem 0.6rem', borderRadius: '0', fontSize: '0.62rem', fontWeight: '950', display: 'flex', alignItems: 'center', gap: '0.3rem' }}><Activity size={10} /> PENDING</div>}
+                                                {note.verified ? <div style={{ background: '#10b98115', color: '#10b981', padding: '0.25rem 0.6rem', borderRadius: '8px', fontSize: '0.62rem', fontWeight: '650', display: 'flex', alignItems: 'center', gap: '0.3rem' }}><VerifiedBadge size={10} /> VERIFIED</div> : <div style={{ background: '#f59e0b15', color: '#f59e0b', padding: '0.25rem 0.6rem', borderRadius: '8px', fontSize: '0.62rem', fontWeight: '650', display: 'flex', alignItems: 'center', gap: '0.3rem' }}><Activity size={10} /> PENDING</div>}
                                             </div>
                                         )}
                                         <div className="admin-action-group" style={{ width: '160px', display: 'flex', justifyContent: 'flex-end', gap: '0.4rem' }}>
@@ -1881,14 +1918,14 @@ const AdminPanel = () => {
                                     >
                                         {/* Card Header (Title & Subject) */}
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', marginBottom: '0.6rem' }}>
-                                            <h3 style={{ fontSize: '0.8rem', fontWeight: '900', color: 'var(--primary)', lineHeight: 1.2, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', minHeight: '1rem' }}>
+                                            <h3 style={{ fontSize: '0.8rem', fontWeight: '650', color: 'var(--primary)', lineHeight: 1.2, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', minHeight: '1rem' }}>
                                                 {note.title}
                                             </h3>
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                                <span style={{ fontSize: '0.55rem', fontWeight: '950', color: getSubjectColor(note.subject), textTransform: 'uppercase', letterSpacing: '0.8px' }}>
+                                                <span style={{ fontSize: '0.55rem', fontWeight: '650', color: getSubjectColor(note.subject), textTransform: 'uppercase', letterSpacing: '0.8px' }}>
                                                     {note.subject}
                                                 </span>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.6rem', color: 'var(--primary)', fontWeight: '900' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.6rem', color: 'var(--primary)', fontWeight: '600' }}>
                                                     <Download size={9} /> {note.downloadCount || 0}
                                                 </div>
                                             </div>
@@ -1898,7 +1935,7 @@ const AdminPanel = () => {
                                         <div className="grid-item-container" 
                                             onClick={() => window.open(note.slug ? `/notes/${note.slug}` : `/note/${note.id}`, '_blank')}
                                             style={{
-                                                borderRadius: '0',
+                                                borderRadius: '12px',
                                                 boxShadow: 'var(--shadow-inset)',
                                                 overflow: 'hidden',
                                                 background: 'var(--bg-main)',
@@ -1923,16 +1960,16 @@ const AdminPanel = () => {
                                                 onClick={e => e.stopPropagation()}
                                                 style={{ top: '0.5rem', right: '0.5rem', gap: '0.3rem' }}>
                                                 {note.verified ? (
-                                                    <div className="grid-badge-soft" style={{ padding: '0.3rem', minWidth: '24px', color: '#10b981', background: '#f0f4f8' }} title="Verified">
+                                                    <div className="grid-badge-soft" style={{ padding: '0.3rem', minWidth: '24px', color: '#10b981', background: '#f0f4f8', borderRadius: '8px' }} title="Verified">
                                                         <VerifiedBadge size={12} />
                                                     </div>
                                                 ) : (
-                                                    <div className="grid-badge-soft" style={{ padding: '0.3rem', minWidth: '24px', color: '#f59e0b', background: '#fff9f0' }} title="Pending Approval">
+                                                    <div className="grid-badge-soft" style={{ padding: '0.3rem', minWidth: '24px', color: '#f59e0b', background: '#fff9f0', borderRadius: '8px' }} title="Pending Approval">
                                                         <Activity size={12} strokeWidth={3} />
                                                     </div>
                                                 )}
                                                 {note.featured && (
-                                                    <div className="grid-badge-soft" style={{ padding: '0.3rem', minWidth: '24px', color: '#f59e0b', background: '#fff9f0' }} title="Featured">
+                                                    <div className="grid-badge-soft" style={{ padding: '0.3rem', minWidth: '24px', color: '#f59e0b', background: '#fff9f0', borderRadius: '8px' }} title="Featured">
                                                         <Trophy size={12} fill="#f59e0b" />
                                                     </div>
                                                 )}
@@ -1944,7 +1981,7 @@ const AdminPanel = () => {
                                                     height: '100%',
                                                     width: 'auto',
                                                     objectFit: 'contain',
-                                                    borderRadius: '0',
+                                                    borderRadius: '8px',
                                                     boxShadow: 'none',
                                                     background: '#fff',
                                                     border: '1px solid rgba(0,0,0,0.05)'
@@ -1953,13 +1990,14 @@ const AdminPanel = () => {
 
                                         {/* Unified Meta and Actions */}
                                         <div style={{ marginTop: '0.75rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid rgba(0,0,0,0.04)', paddingTop: '0.6rem' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-muted)', fontSize: '0.65rem', fontWeight: '700', minWidth: 0 }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-muted)', fontSize: '0.65rem', fontWeight: '500', minWidth: 0 }}>
                                                 <div style={{ flexShrink: 0, width: '22px', height: '22px', borderRadius: '50%', background: 'var(--bg-main)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', boxShadow: 'var(--shadow-dark), var(--shadow-light)' }}>
                                                     <img
                                                         src={note.userPhoto || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(note.uploadedBy || 'guest')}`}
                                                         alt={`${note.userName || 'User'}'s avatar`}
                                                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                                                         onError={(e) => { e.target.src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(note.uploadedBy || 'guest')}`; }}
+                                                        loading="lazy"
                                                     />
                                                 </div>
                                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{note.userName || 'Unknown'}</span>
@@ -1994,33 +2032,33 @@ const AdminPanel = () => {
                                 label="Total Registry"
                                 value={users.length}
                                 color="#6366f1"
-                                style={{ borderRadius: '0' }}
+                                style={{ borderRadius: '14px' }}
                             />
                             <StatCard
                                 icon={Activity}
                                 label="Active Now"
                                 value={users.filter(u => u.lastSeen && (Date.now() - u.lastSeen.toMillis()) < 300000).length}
                                 color="#10b981"
-                                style={{ borderRadius: '0' }}
+                                style={{ borderRadius: '14px' }}
                             />
                             <StatCard
                                 icon={Award}
                                 label="Verified"
                                 value={users.filter(u => u.verified).length}
                                 color="#8b5cf6"
-                                style={{ borderRadius: '0' }}
+                                style={{ borderRadius: '14px' }}
                             />
                             <StatCard
                                 icon={Ban}
                                 label="Suspended"
                                 value={users.filter(u => u.reports >= 5).length}
                                 color="#dc2626"
-                                style={{ borderRadius: '0' }}
+                                style={{ borderRadius: '14px' }}
                             />
                         </div>
 
                         {/* ── Advanced Toolbar ── */}
-                        <div className="soft-card" style={{ padding: '0.75rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', borderRadius: '0' }}>
+                        <div className="soft-card" style={{ padding: '0.75rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', borderRadius: '16px' }}>
                             <div style={{ position: 'relative', flex: 1, minWidth: '200px' }}>
                                 <Search size={14} color="var(--text-muted)" style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)' }} />
                                 <input
@@ -2029,7 +2067,7 @@ const AdminPanel = () => {
                                     value={userSearchTerm}
                                     onChange={e => setUserSearchTerm(e.target.value)}
                                     className="soft-input"
-                                    style={{ paddingLeft: '2.5rem', height: '40px', fontSize: '0.82rem', borderRadius: '0' }}
+                                    style={{ paddingLeft: '2.5rem', height: '40px', fontSize: '0.82rem', borderRadius: '12px' }}
                                 />
                             </div>
 
@@ -2044,7 +2082,7 @@ const AdminPanel = () => {
                                         { id: 'banned', label: 'Suspended' }
                                     ]}
                                     icon={Users}
-                                    style={{ borderRadius: '0' }}
+                                    style={{ borderRadius: '12px' }}
                                 />
 
                                 <AdminSelect
@@ -2056,19 +2094,19 @@ const AdminPanel = () => {
                                         { id: 'notes', label: 'Top Contributors' }
                                     ]}
                                     icon={TrendingUp}
-                                    style={{ borderRadius: '0' }}
+                                    style={{ borderRadius: '12px' }}
                                 />
                             </div>
                         </div>
 
                         {/* ── High Density User List ── */}
                         <div style={{ padding: '0', overflowX: 'auto' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', padding: '0.75rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.05)', background: 'rgba(0,0,0,0.01)', borderRadius: '0' }}>
-                                <span style={{ flex: 1, fontSize: '0.62rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)' }}>User Identity</span>
-                                <span className="admin-hide-mobile" style={{ width: '90px', fontSize: '0.62rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Banked Assets</span>
-                                <span className="admin-hide-mobile" style={{ width: '100px', fontSize: '0.62rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Uploads</span>
-                                <span className="admin-hide-mobile" style={{ width: '100px', fontSize: '0.62rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Social Proof</span>
-                                <span style={{ width: '130px', fontSize: '0.62rem', fontWeight: '950', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'right' }}>Action Dock</span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', padding: '0.75rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.05)', background: 'rgba(0,0,0,0.01)', borderRadius: '12px' }}>
+                                <span style={{ flex: 1, fontSize: '0.62rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)' }}>User Identity</span>
+                                <span className="admin-hide-mobile" style={{ width: '90px', fontSize: '0.62rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Banked Assets</span>
+                                <span className="admin-hide-mobile" style={{ width: '100px', fontSize: '0.62rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Uploads</span>
+                                <span className="admin-hide-mobile" style={{ width: '100px', fontSize: '0.62rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'center' }}>Social Proof</span>
+                                <span style={{ width: '130px', fontSize: '0.62rem', fontWeight: '650', textTransform: 'uppercase', color: 'var(--text-muted)', textAlign: 'right' }}>Action Dock</span>
                             </div>
 
                             {processedUsers.length === 0 ? (
@@ -2097,6 +2135,7 @@ const AdminPanel = () => {
                                                     alt={`${user.name || 'User'}'s profile picture`}
                                                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                                                     onError={(e) => { e.target.src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(user.email || user.id)}`; }}
+                                                    loading="lazy"
                                                 />
                                             </div>
                                             {user.lastSeen && (Date.now() - user.lastSeen.toMillis()) < 300000 && (
@@ -2110,12 +2149,12 @@ const AdminPanel = () => {
                                         </div>
                                         <div style={{ minWidth: 0 }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                <p style={{ fontWeight: '900', fontSize: '0.82rem', color: 'var(--primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                <p style={{ fontWeight: '650', fontSize: '0.82rem', color: 'var(--primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                     {user.name || 'Anonymous User'}
                                                 </p>
                                                 {user.verified && <VerifiedBadge size={12} />}
                                             </div>
-                                            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '450', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                 {user.email}
                                             </p>
                                         </div>
@@ -2123,21 +2162,21 @@ const AdminPanel = () => {
 
                                     {/* Metrics Panels */}
                                     <div className="admin-hide-mobile" style={{ width: '90px', textAlign: 'center' }}>
-                                        <div style={{ fontSize: '0.85rem', fontWeight: '900', color: 'var(--primary)' }}>{user.credits || 0}</div>
-                                        <div style={{ fontSize: '0.5rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Credits</div>
+                                        <div style={{ fontSize: '0.85rem', fontWeight: '650', color: 'var(--primary)' }}>{user.credits || 0}</div>
+                                        <div style={{ fontSize: '0.5rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Credits</div>
                                     </div>
 
                                     <div className="admin-hide-mobile" style={{ width: '100px', textAlign: 'center' }}>
-                                        <div style={{ fontSize: '0.85rem', fontWeight: '900', color: '#6366f1' }}>{user.noteCount}</div>
-                                        <div style={{ fontSize: '0.5rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Notes Shared</div>
+                                        <div style={{ fontSize: '0.85rem', fontWeight: '650', color: '#6366f1' }}>{user.noteCount}</div>
+                                        <div style={{ fontSize: '0.5rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Notes Shared</div>
                                     </div>
 
                                     <div className="admin-hide-mobile" style={{ width: '100px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                                         <div style={{
                                             fontSize: '0.55rem',
-                                            fontWeight: '950',
+                                            fontWeight: '650',
                                             padding: '0.2rem 0.6rem',
-                                            borderRadius: '0',
+                                            borderRadius: '8px',
                                             background: user.reports >= 5 ? '#dc262610' : '#10b98110',
                                             color: user.reports >= 5 ? '#dc2626' : '#10b981',
                                             textTransform: 'uppercase'
@@ -2148,7 +2187,7 @@ const AdminPanel = () => {
 
                                     {/* Management Actions */}
                                     <div style={{ width: '130px', display: 'flex', justifyContent: 'flex-end', gap: '0.4rem' }}>
-                                        <button onClick={() => setUserToEdit(user)} title="Account Settings" className="soft-card" style={{ width: '32px', height: '32px', borderRadius: '50%', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#6366f1' }}><Settings2 size={14} /></button>
+                                        <button onClick={() => handleOpenEditUser(user)} title="Account Settings" className="soft-card" style={{ width: '32px', height: '32px', borderRadius: '50%', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#6366f1' }}><Settings2 size={14} /></button>
                                         <button onClick={() => { setTargetedUser(user); setDirectMsg(''); }} title="Direct Message" className="soft-card" style={{ width: '32px', height: '32px', borderRadius: '50%', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary)' }}><MessageSquare size={14} /></button>
                                         <button onClick={() => setUserToBan(user)} title={user.reports >= 5 ? "Restore Account" : "Suspend Account"} className="soft-card" style={{ width: '32px', height: '32px', borderRadius: '50%', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: user.reports >= 5 ? '#10b981' : '#dc2626' }}>{user.reports >= 5 ? <CheckCircle size={14} /> : <Ban size={14} />}</button>
                                     </div>
@@ -2169,8 +2208,8 @@ const AdminPanel = () => {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
                                 {/* Platform Governance */}
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
-                                    <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '1.25rem', letterSpacing: '1px' }}>1. Security & Governance</p>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
+                                    <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '1.25rem', letterSpacing: '1px' }}>1. Security & Governance</p>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                                         {[
                                             { key: 'maintenanceMode', label: 'Maintenance Mode', d: 'Lock site for all non-admins.', danger: true },
@@ -2181,20 +2220,22 @@ const AdminPanel = () => {
                                             <div key={f.key} className="soft-card" style={{
                                                 padding: '0.85rem 1rem',
                                                 background: f.danger && siteConfig[f.key] ? 'rgba(239,68,68,0.05)' : 'var(--bg-main)',
-                                                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem'
+                                                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem',
+                                                borderRadius: '12px'
                                             }}>
                                                 <div style={{ minWidth: 0 }}>
-                                                    <p style={{ fontSize: '0.78rem', fontWeight: '950', color: f.danger && siteConfig[f.key] ? '#ef4444' : 'var(--primary)' }}>{f.label}</p>
-                                                    <p style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '600' }}>{f.d}</p>
+                                                    <p style={{ fontSize: '0.78rem', fontWeight: '650', color: f.danger && siteConfig[f.key] ? '#ef4444' : 'var(--primary)' }}>{f.label}</p>
+                                                    <p style={{ fontSize: '0.58rem', color: 'var(--text-muted)', fontWeight: '450' }}>{f.d}</p>
                                                 </div>
                                                 <button
                                                     onClick={() => setPendingToggleSetting({ key: f.key, value: !siteConfig[f.key], label: f.label })}
                                                     style={{
                                                         width: '42px', height: '24px',
                                                         background: siteConfig[f.key] ? (f.danger ? '#ef4444' : 'var(--primary)') : '#cbd5e1',
-                                                        position: 'relative', transition: 'all 0.3s', flexShrink: 0
+                                                        position: 'relative', transition: 'all 0.3s', flexShrink: 0,
+                                                        borderRadius: '12px', border: 'none', cursor: 'pointer'
                                                     }}>
-                                                    <div style={{ position: 'absolute', top: '3px', left: siteConfig[f.key] ? '21px' : '3px', width: '18px', height: '18px', background: '#fff', transition: 'all 0.3s' }} />
+                                                    <div style={{ position: 'absolute', top: '3px', left: siteConfig[f.key] ? '21px' : '3px', width: '18px', height: '18px', background: '#fff', transition: 'all 0.3s', borderRadius: '10px' }} />
                                                 </button>
                                             </div>
                                         ))}
@@ -2202,13 +2243,13 @@ const AdminPanel = () => {
                                 </div>
 
                                 {/* Economics & Rewards */}
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-                                        <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>2. Platform Economics</p>
+                                        <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>2. Platform Economics</p>
                                         <button
                                             onClick={() => setResetConfirm('economics')}
                                             className="soft-card"
-                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '950', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap', borderRadius: '8px' }}
                                         >
                                             <RefreshCw size={10} /> Reset
                                         </button>
@@ -2217,26 +2258,26 @@ const AdminPanel = () => {
                                         <div>
                                             <label style={labelStyle}>Upload Reward</label>
                                             <div style={{ position: 'relative' }}>
-                                                <input type="number" className="soft-input" style={{ ...inpStyle, height: '42px', paddingLeft: '0.8rem' }}
+                                                <input type="number" className="soft-input" style={{ ...inpStyle, height: '42px', paddingLeft: '0.8rem', borderRadius: '10px' }}
                                                     value={siteConfig.creditsPerUpload}
                                                     onChange={e => setSiteConfig(p => ({ ...p, creditsPerUpload: Number(e.target.value) }))} />
-                                                <span style={{ position: 'absolute', right: '0.8rem', top: '50%', transform: 'translateY(-50%)', fontSize: '0.6rem', fontWeight: '900', color: 'var(--primary)' }}>CREDITS</span>
+                                                <span style={{ position: 'absolute', right: '0.8rem', top: '50%', transform: 'translateY(-50%)', fontSize: '0.6rem', fontWeight: '650', color: 'var(--primary)' }}>CREDITS</span>
                                             </div>
                                         </div>
                                         <div>
                                             <label style={labelStyle}>Download Cost</label>
                                             <div style={{ position: 'relative' }}>
-                                                <input type="number" className="soft-input" style={{ ...inpStyle, height: '42px', paddingLeft: '0.8rem' }}
+                                                <input type="number" className="soft-input" style={{ ...inpStyle, height: '42px', paddingLeft: '0.8rem', borderRadius: '10px' }}
                                                     value={siteConfig.downloadCost}
                                                     onChange={e => setSiteConfig(p => ({ ...p, downloadCost: Number(e.target.value) }))} />
-                                                <span style={{ position: 'absolute', right: '0.8rem', top: '50%', transform: 'translateY(-50%)', fontSize: '0.6rem', fontWeight: '900', color: '#ef4444' }}>TOKENS</span>
+                                                <span style={{ position: 'absolute', right: '0.8rem', top: '50%', transform: 'translateY(-50%)', fontSize: '0.6rem', fontWeight: '650', color: '#ef4444' }}>TOKENS</span>
                                             </div>
                                         </div>
                                     </div>
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
                                             <label style={labelStyle}>Max PDF File Size</label>
-                                            <span style={{ fontSize: '0.7rem', fontWeight: '950', color: 'var(--primary)' }}>{siteConfig.maxUploadMB} MB</span>
+                                            <span style={{ fontSize: '0.7rem', fontWeight: '650', color: 'var(--primary)' }}>{siteConfig.maxUploadMB} MB</span>
                                         </div>
                                         <input type="range" min="1" max="100" step="1"
                                             value={siteConfig.maxUploadMB}
@@ -2251,18 +2292,18 @@ const AdminPanel = () => {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: '100%' }}>
 
                                 {/* Identity Links */}
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
-                                    <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '1.25rem', letterSpacing: '1px' }}>3. External Identity</p>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
+                                    <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '1.25rem', letterSpacing: '1px' }}>3. External Identity</p>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                         <div>
                                             <label style={labelStyle}>Support Email</label>
-                                            <input type="text" className="soft-input" style={inpStyle} placeholder="support@domain.com"
+                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '10px' }} placeholder="support@domain.com"
                                                 value={siteConfig.supportEmail}
                                                 onChange={e => setSiteConfig(p => ({ ...p, supportEmail: e.target.value }))} />
                                         </div>
                                         <div>
                                             <label style={labelStyle}>GitHub Repository</label>
-                                            <input type="text" className="soft-input" style={inpStyle} placeholder="https://github.com/..."
+                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '10px' }} placeholder="https://github.com/..."
                                                 value={siteConfig.githubRepo}
                                                 onChange={e => setSiteConfig(p => ({ ...p, githubRepo: e.target.value }))} />
                                         </div>
@@ -2270,8 +2311,8 @@ const AdminPanel = () => {
                                 </div>
 
                                 {/* Visibility Kill-Switches */}
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
-                                    <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '1.25rem', letterSpacing: '1px' }}>4. UI Feature Visibility</p>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
+                                    <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '1.25rem', letterSpacing: '1px' }}>4. UI Feature Visibility</p>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                                         {[
                                             { key: 'showHomeSlider', label: 'Feature Hero Slider', icon: Layers },
@@ -2280,16 +2321,17 @@ const AdminPanel = () => {
                                             <div key={f.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 0', borderBottom: '1px solid rgba(0,0,0,0.03)' }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                                                     <f.icon size={16} color="var(--text-muted)" />
-                                                    <span style={{ fontSize: '0.75rem', fontWeight: '850', color: 'var(--text-main)' }}>{f.label}</span>
+                                                    <span style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--text-main)' }}>{f.label}</span>
                                                 </div>
                                                 <button
                                                     onClick={() => setSiteConfig(p => ({ ...p, [f.key]: !siteConfig[f.key] }))}
                                                     style={{
                                                         width: '32px', height: '18px',
                                                         background: siteConfig[f.key] ? '#10b981' : '#cbd5e1',
-                                                        position: 'relative', transition: 'all 0.3s'
+                                                        position: 'relative', transition: 'all 0.3s',
+                                                        borderRadius: '10px', border: 'none', cursor: 'pointer'
                                                     }}>
-                                                    <div style={{ position: 'absolute', top: '2px', left: siteConfig[f.key] ? '16px' : '2px', width: '14px', height: '14px', background: '#fff', transition: 'all 0.3s' }} />
+                                                    <div style={{ position: 'absolute', top: '2px', left: siteConfig[f.key] ? '16px' : '2px', width: '14px', height: '14px', background: '#fff', transition: 'all 0.3s', borderRadius: '8px' }} />
                                                 </button>
                                             </div>
                                         ))}
@@ -2299,7 +2341,7 @@ const AdminPanel = () => {
                                 {/* Column 2 Contextual Save Button */}
                                 <div style={{ marginTop: 'auto' }}>
                                     <button onClick={() => setShowSaveModal(true)} disabled={saving} className="btn-pill btn-dark"
-                                        style={{ height: '54px', fontSize: '1rem', width: '100%', fontWeight: '950', background: 'var(--primary)', boxShadow: '0 10px 25px rgba(0,0,0,0.15)' }}>
+                                        style={{ height: '54px', fontSize: '0.95rem', width: '100%', fontWeight: '650', background: 'var(--primary)', boxShadow: '0 10px 25px rgba(0,0,0,0.15)', borderRadius: '12px' }}>
                                         {saving ? <ButtonLoader /> : <Save size={18} />}
                                         {saving ? 'UPDATING...' : 'SAVE CORE CONFIG'}
                                     </button>
@@ -2310,39 +2352,39 @@ const AdminPanel = () => {
                             <div className="admin-preview-sticky" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
                                 {/* Version & Stats */}
-                                <div className="soft-card" style={{ padding: '1.5rem', background: 'var(--primary)', color: '#fff' }}>
+                                <div className="soft-card" style={{ padding: '1.5rem', background: 'var(--primary)', color: '#fff', borderRadius: '16px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                                         <div>
-                                            <p style={{ fontSize: '0.55rem', fontWeight: '950', opacity: 0.7, textTransform: 'uppercase', letterSpacing: '1px' }}>System Status</p>
-                                            <h2 style={{ fontSize: '1.5rem', fontWeight: '950', marginTop: '0.25rem' }}>HEALTHY</h2>
+                                            <p style={{ fontSize: '0.55rem', fontWeight: '650', opacity: 0.7, textTransform: 'uppercase', letterSpacing: '1px' }}>System Status</p>
+                                            <h2 style={{ fontSize: '1.5rem', fontWeight: '650', marginTop: '0.25rem' }}>HEALTHY</h2>
                                         </div>
                                         <div style={{ textAlign: 'right' }}>
-                                            <p style={{ fontSize: '0.55rem', fontWeight: '950', opacity: 0.7, textTransform: 'uppercase' }}>Build</p>
-                                            <p style={{ fontSize: '0.8rem', fontWeight: '950' }}>{siteConfig.platformVersion}</p>
+                                            <p style={{ fontSize: '0.55rem', fontWeight: '650', opacity: 0.7, textTransform: 'uppercase' }}>Build</p>
+                                            <p style={{ fontSize: '0.8rem', fontWeight: '650' }}>{siteConfig.platformVersion}</p>
                                         </div>
                                     </div>
                                     <div style={{ marginTop: '1.5rem', paddingTop: '1.25rem', borderTop: '1px solid rgba(255,255,255,0.1)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                                         <div>
-                                            <p style={{ fontSize: '0.5rem', fontWeight: '950', opacity: 0.7 }}>DATABASE NODES</p>
-                                            <p style={{ fontSize: '0.9rem', fontWeight: '950' }}>{users.length + notes.length}</p>
+                                            <p style={{ fontSize: '0.5rem', fontWeight: '650', opacity: 0.7 }}>DATABASE NODES</p>
+                                            <p style={{ fontSize: '0.9rem', fontWeight: '650' }}>{users.length + notes.length}</p>
                                         </div>
                                         <div>
-                                            <p style={{ fontSize: '0.5rem', fontWeight: '950', opacity: 0.7 }}>API LATENCY</p>
-                                            <p style={{ fontSize: '0.9rem', fontWeight: '950' }}>34ms</p>
+                                            <p style={{ fontSize: '0.5rem', fontWeight: '650', opacity: 0.7 }}>API LATENCY</p>
+                                            <p style={{ fontSize: '0.9rem', fontWeight: '650' }}>34ms</p>
                                         </div>
                                     </div>
                                 </div>
 
                                 {/* Danger Zone */}
-                                <div className="soft-card" style={{ padding: '1.5rem', border: '2px dashed #ef444420' }}>
+                                <div className="soft-card" style={{ padding: '1.5rem', border: '2px dashed #ef444420', borderRadius: '16px' }}>
                                     <SectionTitle><AlertTriangle size={16} color="#ef4444" /> System Recovery</SectionTitle>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                             <div style={{ minWidth: 0 }}>
-                                                <p style={{ fontSize: '0.78rem', fontWeight: '950', color: '#ef4444' }}>Wipe Note Registry</p>
-                                                <p style={{ fontSize: '0.55rem', color: 'var(--text-muted)', fontWeight: '600' }}>Delete all notes from database.</p>
+                                                <p style={{ fontSize: '0.78rem', fontWeight: '650', color: '#ef4444' }}>Wipe Note Registry</p>
+                                                <p style={{ fontSize: '0.55rem', color: 'var(--text-muted)', fontWeight: '450' }}>Delete all notes from database.</p>
                                             </div>
-                                            <button onClick={() => setShowWipeModal(true)} className="soft-card" style={{ padding: '0.5rem 0.85rem', color: '#ef4444', fontSize: '0.65rem', fontWeight: '950', border: '1px solid #ef444420' }}>WIPE ALL</button>
+                                            <button onClick={() => setShowWipeModal(true)} className="soft-card" style={{ padding: '0.5rem 0.85rem', color: '#ef4444', fontSize: '0.65rem', fontWeight: '600', border: '1px solid #ef444420', borderRadius: '8px' }}>WIPE ALL</button>
                                         </div>
                                     </div>
                                 </div>
@@ -2363,29 +2405,23 @@ const AdminPanel = () => {
                                 label="Total Reports"
                                 value={reports.length}
                                 color="#dc2626"
-                                style={{ borderRadius: '0' }}
-                                iconStyle={{ borderRadius: '0' }}
                             />
                             <StatCard
                                 icon={AlertTriangle}
                                 label="Pending Review"
                                 value={reports.length}
                                 color="#f59e0b"
-                                style={{ borderRadius: '0' }}
-                                iconStyle={{ borderRadius: '0' }}
                             />
                             <StatCard
                                 icon={ShieldCheck}
                                 label="Safe Notes"
                                 value={notes.length - [...new Set(reports.map(r => r.noteId))].length}
                                 color="#10b981"
-                                style={{ borderRadius: '0' }}
-                                iconStyle={{ borderRadius: '0' }}
                             />
                         </div>
 
                         {/* ── Advanced Toolbar ── */}
-                        <div className="soft-card" style={{ padding: '0.75rem', borderRadius: '0' }}>
+                        <div className="soft-card" style={{ padding: '0.75rem', borderRadius: '16px' }}>
                             <div className="admin-reports-toolbar">
                                 <div style={{ position: 'relative', flex: 1 }}>
                                     <Search size={14} color="var(--text-muted)" style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)' }} />
@@ -2395,7 +2431,7 @@ const AdminPanel = () => {
                                         value={reportSearch}
                                         onChange={e => setReportSearch(e.target.value)}
                                         className="soft-input"
-                                        style={{ paddingLeft: '2.5rem', height: '40px', fontSize: '0.82rem', borderRadius: '0' }}
+                                        style={{ paddingLeft: '2.5rem', height: '40px', fontSize: '0.82rem', borderRadius: '12px' }}
                                     />
                                 </div>
                                 <AdminSelect
@@ -2407,7 +2443,7 @@ const AdminPanel = () => {
                                     ]}
                                     icon={Flag}
                                     width="100%"
-                                    style={{ borderRadius: '0' }}
+                                    style={{ borderRadius: '12px' }}
                                 />
                             </div>
                         </div>
@@ -2415,69 +2451,69 @@ const AdminPanel = () => {
                         {/* ── Reports List ── */}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                             {processedReports.length === 0 ? (
-                                <div className="soft-card" style={{ padding: '4rem 2rem', textAlign: 'center' }}>
+                                <div className="soft-card" style={{ padding: '4rem 2rem', textAlign: 'center', borderRadius: '16px' }}>
                                     <Flag size={48} color="var(--text-muted)" style={{ marginBottom: '1rem', opacity: 0.3 }} />
-                                    <p style={{ fontWeight: '800', color: 'var(--text-muted)' }}>No reports found. The community is clean!</p>
+                                    <p style={{ fontWeight: '600', color: 'var(--text-muted)' }}>No reports found. The community is clean!</p>
                                 </div>
                             ) : (
                                 processedReports.map((report) => (
-                                    <div key={report.id} className="soft-card" style={{ padding: '1.25rem', borderLeft: '6px solid #dc2626', borderRadius: '0' }}>
+                                    <div key={report.id} className="soft-card" style={{ padding: '1.25rem', borderLeft: '6px solid #dc2626', borderRadius: '16px' }}>
                                         <div className="report-card-header">
                                             <div style={{ display: 'flex', gap: '0.85rem' }}>
                                                 <div style={{
-                                                    width: '42px', height: '42px', borderRadius: '0', flexShrink: 0,
+                                                    width: '42px', height: '42px', borderRadius: '12px', flexShrink: 0,
                                                     background: 'rgba(220,38,38,0.1)', color: '#dc2626',
                                                     display: 'flex', alignItems: 'center', justifyContent: 'center'
                                                 }}>
                                                     <Flag size={20} fill="#dc2626" />
-                                                    </div>
+                                                </div>
                                                 <div style={{ minWidth: 0 }}>
-                                                    <h3 style={{ fontSize: '0.92rem', fontWeight: '950', lineHeight: 1.1, color: 'var(--primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                    <h3 style={{ fontSize: '0.92rem', fontWeight: '650', lineHeight: 1.1, color: 'var(--primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                                         Report for: {report.noteTitle || 'Untitled Note'}
                                                     </h3>
-                                                    <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '700', marginTop: '2px' }}>
+                                                    <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '500', marginTop: '2px' }}>
                                                         ID: {report.noteId} • {new Date(report.timestamp).toLocaleString()}
                                                     </p>
-                                                    </div>
-                                                </div>
-                                            <div className="report-card-actions">
-                                                <button onClick={() => window.open(`/note/${report.noteId}`, '_blank')} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '0', fontSize: '0.65rem', fontWeight: '950', color: 'var(--primary)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'none' }}>
-                                                    <Eye size={14} /> VIEW NOTE
-                                                    </button>
-                                                <button onClick={() => handleDismissReport(report.id)} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '0', fontSize: '0.65rem', fontWeight: '950', color: '#10b981', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'none' }}>
-                                                    <CheckCircle size={14} /> DISMISS
-                                                </button>
-                                                <button onClick={() => handleDeleteReportedNote(report.noteId, report.id)} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '0', fontSize: '0.65rem', fontWeight: '950', color: '#dc2626', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'none' }}>
-                                                    <Trash2 size={14} /> DELETE NOTE
-                                                    </button>
                                                 </div>
                                             </div>
+                                            <div className="report-card-actions">
+                                                <button onClick={() => window.open(`/note/${report.noteId}`, '_blank')} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '8px', fontSize: '0.65rem', fontWeight: '600', color: 'var(--primary)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'none' }}>
+                                                    <Eye size={14} /> VIEW NOTE
+                                                </button>
+                                                <button onClick={() => handleDismissReport(report.id)} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '8px', fontSize: '0.65rem', fontWeight: '600', color: '#10b981', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'none' }}>
+                                                    <CheckCircle size={14} /> DISMISS
+                                                </button>
+                                                <button onClick={() => handleDeleteReportedNote(report.noteId, report.id)} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '8px', fontSize: '0.65rem', fontWeight: '600', color: '#dc2626', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'none' }}>
+                                                    <Trash2 size={14} /> DELETE NOTE
+                                                </button>
+                                            </div>
+                                        </div>
 
-                                        <div style={{ background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', padding: '1rem', borderRadius: '0', marginBottom: '1rem' }}>
-                                            <p style={{ fontSize: '0.6rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '0.4rem' }}>Reason for Report:</p>
-                                            <p style={{ fontSize: '0.82rem', color: 'var(--text-main)', lineHeight: 1.5, fontWeight: '600', wordBreak: 'break-word' }}>
-                                                            {report.reason}
-                                                        </p>
-                                                    </div>
+                                        <div style={{ background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', padding: '1rem', borderRadius: '12px', marginBottom: '1rem' }}>
+                                            <p style={{ fontSize: '0.6rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '0.4rem' }}>Reason for Report:</p>
+                                            <p style={{ fontSize: '0.82rem', color: 'var(--text-main)', lineHeight: 1.5, fontWeight: '450', wordBreak: 'break-word' }}>
+                                                {report.reason}
+                                            </p>
+                                        </div>
 
                                         <div className="report-card-footer">
                                             <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                                <span style={{ fontWeight: '800', color: 'var(--text-muted)' }}>Reporter UID: <code style={{ background: 'rgba(0,0,0,0.05)', padding: '2px 4px', borderRadius: '0', wordBreak: 'break-all' }}>{report.reporterId}</code></span>
-                                                <span style={{ fontWeight: '800', color: 'var(--text-muted)' }}>Uploader UID: <code style={{ background: 'rgba(0,0,0,0.05)', padding: '2px 4px', borderRadius: '0', wordBreak: 'break-all' }}>{report.uploaderId}</code></span>
-                                                    </div>
-                                                    <button onClick={() => {
-                                                        const user = users.find(u => u.id === report.uploaderId || u.uid === report.uploaderId);
-                                                        if (user) {
-                                                            setTargetedUser(user);
+                                                <span style={{ fontWeight: '500', color: 'var(--text-muted)', fontSize: '0.75rem' }}>Reporter UID: <code style={{ background: 'rgba(0,0,0,0.05)', padding: '2px 6px', borderRadius: '6px', fontWeight: '550', wordBreak: 'break-all' }}>{report.reporterId}</code></span>
+                                                <span style={{ fontWeight: '500', color: 'var(--text-muted)', fontSize: '0.75rem' }}>Uploader UID: <code style={{ background: 'rgba(0,0,0,0.05)', padding: '2px 6px', borderRadius: '6px', fontWeight: '550', wordBreak: 'break-all' }}>{report.uploaderId}</code></span>
+                                            </div>
+                                            <button onClick={() => {
+                                                const user = users.find(u => u.id === report.uploaderId || u.uid === report.uploaderId);
+                                                if (user) {
+                                                    setTargetedUser(user);
                                                     setDirectMsg(`🛡️ WARNING: A user reported your note "${report.noteTitle}". Reason: ${report.reason}. Further violations will lead to a ban.`);
                                                 } else {
                                                     showToast('Uploader details not found.', 'error');
                                                 }
-                                            }} style={{ background: 'none', border: 'none', color: '#f59e0b', fontWeight: '900', cursor: 'pointer', fontSize: '0.65rem', textTransform: 'uppercase' }}>
+                                            }} style={{ background: 'none', border: 'none', color: '#f59e0b', fontWeight: '600', cursor: 'pointer', fontSize: '0.65rem', textTransform: 'uppercase' }}>
                                                 Warn Uploader
-                                                    </button>
-                                                </div>
-                                            </div>
+                                            </button>
+                                        </div>
+                                    </div>
                                 ))
                             )}
                         </div>
@@ -2500,38 +2536,30 @@ const AdminPanel = () => {
                                         label="Total"
                                         value={queries.length}
                                         color="#6366f1"
-                                        style={{ borderRadius: '0' }}
-                                        iconStyle={{ borderRadius: '0' }}
                                     />
                                     <StatCard
                                         icon={AlertCircle}
                                         label="Unresolved"
                                         value={queries.filter(q => q.status === 'pending').length}
                                         color="#dc2626"
-                                        style={{ borderRadius: '0' }}
-                                        iconStyle={{ borderRadius: '0' }}
                                     />
                                     <StatCard
                                         icon={CheckCircle}
                                         label="Resolved"
                                         value={queries.filter(q => q.status === 'resolved').length}
                                         color="#10b981"
-                                        style={{ borderRadius: '0' }}
-                                        iconStyle={{ borderRadius: '0' }}
                                     />
                                     <StatCard
                                         icon={TrendingUp}
                                         label="Fresh Today"
                                         value={queries.filter(q => q.createdAt && (Date.now() - q.createdAt.toMillis()) < 86400000).length}
                                         color="#8b5cf6"
-                                        style={{ borderRadius: '0' }}
-                                        iconStyle={{ borderRadius: '0' }}
                                     />
                                 </div>
 
                                 {/* ── Advanced Toolbar ── */}
-                                <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem', borderRadius: '0' }}>
-                                    <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>Search & Filter</p>
+                                <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem', borderRadius: '16px' }}>
+                                    <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>Search & Filter</p>
 
                                     <div style={{ position: 'relative', width: '100%' }}>
                                         <Search size={14} color="var(--text-muted)" style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)' }} />
@@ -2541,7 +2569,7 @@ const AdminPanel = () => {
                                             value={querySearch}
                                             onChange={e => setQuerySearch(e.target.value)}
                                             className="soft-input"
-                                            style={{ paddingLeft: '2.5rem', height: '40px', fontSize: '0.82rem', width: '100%', borderRadius: '0' }}
+                                            style={{ paddingLeft: '2.5rem', height: '40px', fontSize: '0.82rem', width: '100%', borderRadius: '12px' }}
                                         />
                                     </div>
 
@@ -2556,7 +2584,7 @@ const AdminPanel = () => {
                                             ]}
                                             icon={Inbox}
                                             width="100%"
-                                            style={{ borderRadius: '0' }}
+                                            style={{ borderRadius: '12px' }}
                                         />
 
                                         <AdminSelect
@@ -2568,7 +2596,7 @@ const AdminPanel = () => {
                                             ]}
                                             icon={History}
                                             width="100%"
-                                            style={{ borderRadius: '0' }}
+                                            style={{ borderRadius: '12px' }}
                                         />
                                     </div>
                                 </div>
@@ -2577,9 +2605,9 @@ const AdminPanel = () => {
                             {/* Column 2: Query List */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                 {processedQueries.length === 0 ? (
-                                    <div className="soft-card" style={{ padding: '4rem 2rem', textAlign: 'center', borderRadius: '0' }}>
+                                    <div className="soft-card" style={{ padding: '4rem 2rem', textAlign: 'center', borderRadius: '16px' }}>
                                         <Inbox size={48} color="var(--text-muted)" style={{ marginBottom: '1rem', opacity: 0.3 }} />
-                                        <p style={{ fontWeight: '800', color: 'var(--text-muted)' }}>No support queries found.</p>
+                                        <p style={{ fontWeight: '600', color: 'var(--text-muted)' }}>No support queries found.</p>
                                     </div>
                                 ) : processedQueries.map((q) => {
                                     const hoursElapsed = q.createdAt ? (Date.now() - q.createdAt.toMillis()) / 3600000 : 0;
@@ -2590,39 +2618,39 @@ const AdminPanel = () => {
                                             padding: '1.25rem',
                                             borderLeft: isUrgent ? '6px solid #dc2626' : q.status === 'pending' ? '6px solid var(--primary)' : '6px solid #10b981',
                                             transition: 'all 0.3s',
-                                            borderRadius: '0'
+                                            borderRadius: '16px'
                                         }}>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
                                                 <div style={{ display: 'flex', gap: '0.85rem' }}>
                                                     <div style={{
-                                                        width: '42px', height: '42px', borderRadius: '0', flexShrink: 0,
+                                                        width: '42px', height: '42px', borderRadius: '12px', flexShrink: 0,
                                                         background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)',
                                                         display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                        fontWeight: '900', color: 'var(--primary)', fontSize: '1rem'
+                                                        fontWeight: '700', color: 'var(--primary)', fontSize: '1rem'
                                                     }}>
                                                         {(q.name || q.email || '?')[0].toUpperCase()}
                                                     </div>
                                                     <div>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                            <h3 style={{ fontSize: '0.92rem', fontWeight: '950', lineHeight: 1.1 }}>{q.name || 'Anonymous User'}</h3>
-                                                            {isUrgent && <span style={{ fontSize: '0.55rem', fontWeight: '950', color: '#dc2626', background: '#dc262610', padding: '0.1rem 0.4rem', borderRadius: '0' }}>URGENT</span>}
+                                                            <h3 style={{ fontSize: '0.92rem', fontWeight: '650', lineHeight: 1.1 }}>{q.name || 'Anonymous User'}</h3>
+                                                            {isUrgent && <span style={{ fontSize: '0.55rem', fontWeight: '650', color: '#dc2626', background: '#dc262610', padding: '0.1rem 0.4rem', borderRadius: '6px' }}>URGENT</span>}
                                                         </div>
-                                                        <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '700' }}>
+                                                        <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '500' }}>
                                                             {q.email} • {q.createdAt?.toDate ? new Date(q.createdAt.toDate()).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Processing...'}
                                                         </p>
                                                     </div>
                                                 </div>
                                                 <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                                    <button onClick={() => handleToggleQueryStatus(q)} title={q.status === 'pending' ? "Mark Resolved" : "Mark Pending"} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '0', fontSize: '0.65rem', fontWeight: '950', color: q.status === 'pending' ? '#10b981' : 'var(--text-muted)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                    <button onClick={() => handleToggleQueryStatus(q)} title={q.status === 'pending' ? "Mark Resolved" : "Mark Pending"} className="soft-card" style={{ padding: '0.4rem 0.75rem', borderRadius: '8px', fontSize: '0.65rem', fontWeight: '600', color: q.status === 'pending' ? '#10b981' : 'var(--text-muted)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                                                         {q.status === 'pending' ? <CheckCircle size={14} /> : <RefreshCw size={14} />}
                                                         {q.status === 'pending' ? 'SOLVE' : 'REOPEN'}
                                                     </button>
-                                                    <button onClick={() => deleteDoc(doc(db, 'queries', q.id))} title="Delete Ticket" className="soft-card" style={{ width: '32px', height: '32px', borderRadius: '0', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#dc2626' }}><Trash2 size={14} /></button>
+                                                    <button onClick={() => deleteDoc(doc(db, 'queries', q.id))} title="Delete Ticket" className="soft-card" style={{ width: '32px', height: '32px', borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#dc2626' }}><Trash2 size={14} /></button>
                                                 </div>
                                             </div>
 
-                                            <div style={{ background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', padding: '1rem', borderRadius: '0', marginBottom: '1rem' }}>
-                                                <p style={{ fontSize: '0.82rem', color: 'var(--text-main)', lineHeight: 1.5, fontWeight: '600', whiteSpace: 'pre-wrap' }}>
+                                            <div style={{ background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', padding: '1rem', borderRadius: '12px', marginBottom: '1rem' }}>
+                                                <p style={{ fontSize: '0.82rem', color: 'var(--text-main)', lineHeight: 1.5, fontWeight: '450', whiteSpace: 'pre-wrap' }}>
                                                     {q.message}
                                                 </p>
                                             </div>
@@ -2635,10 +2663,10 @@ const AdminPanel = () => {
                                                         defaultValue={q.adminNote || ''}
                                                         onBlur={(e) => handleUpdateQueryNote(q.id, e.target.value)}
                                                         className="soft-input"
-                                                        style={{ height: '36px', fontSize: '0.75rem', paddingLeft: '1rem', borderRadius: '0' }}
+                                                        style={{ height: '36px', fontSize: '0.75rem', paddingLeft: '1rem', borderRadius: '10px', fontWeight: '500' }}
                                                     />
                                                 </div>
-                                                <button onClick={() => { setTargetedUser({ id: q.uid || q.email, name: q.name, email: q.email }); setDirectMsg(''); }} className="soft-card" style={{ height: '36px', padding: '0 1rem', borderRadius: '0', display: 'flex', alignItems: 'center', gap: '0.4rem', border: 'none', cursor: 'pointer', color: 'var(--primary)', fontSize: '0.7rem', fontWeight: '950' }}>
+                                                <button onClick={() => { setTargetedUser({ id: q.uid || q.email, name: q.name, email: q.email }); setDirectMsg(''); }} className="soft-card" style={{ height: '36px', padding: '0 1rem', borderRadius: '10px', display: 'flex', alignItems: 'center', gap: '0.4rem', border: 'none', cursor: 'pointer', color: 'var(--primary)', fontSize: '0.7rem', fontWeight: '600' }}>
                                                     <MessageSquare size={14} /> REPLY DIRECT
                                                 </button>
                                             </div>
@@ -2662,36 +2690,36 @@ const AdminPanel = () => {
                             
                             {/* Analytics Header */}
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
-                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '0' }}>
-                                    <div style={{ width: '36px', height: '36px', background: '#10b981', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '14px' }}>
+                                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#10b981', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                         <UserCheck size={18} />
                                     </div>
                                     <div>
-                                        <p style={{ fontSize: '0.5rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Recovered</p>
-                                        <p style={{ fontSize: '1rem', fontWeight: '900', lineHeight: 1 }}>{approvedCount}</p>
+                                        <p style={{ fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Recovered</p>
+                                        <p style={{ fontSize: '1rem', fontWeight: '700', lineHeight: 1 }}>{approvedCount}</p>
                                     </div>
                                 </div>
-                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '0' }}>
-                                    <div style={{ width: '36px', height: '36px', background: '#dc2626', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '14px' }}>
+                                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#dc2626', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                         <Ban size={18} />
                                     </div>
                                     <div>
-                                        <p style={{ fontSize: '0.5rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Rejected</p>
-                                        <p style={{ fontSize: '1rem', fontWeight: '900', lineHeight: 1 }}>{rejectedCount}</p>
+                                        <p style={{ fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Rejected</p>
+                                        <p style={{ fontSize: '1rem', fontWeight: '700', lineHeight: 1 }}>{rejectedCount}</p>
                                     </div>
                                 </div>
-                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '0' }}>
-                                    <div style={{ width: '36px', height: '36px', background: '#f59e0b', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '14px' }}>
+                                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#f59e0b', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                         <Clock size={18} />
                                     </div>
                                     <div>
-                                        <p style={{ fontSize: '0.5rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Waiting</p>
-                                        <p style={{ fontSize: '1rem', fontWeight: '900', lineHeight: 1 }}>{pendingCount}</p>
+                                        <p style={{ fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Waiting</p>
+                                        <p style={{ fontSize: '1rem', fontWeight: '700', lineHeight: 1 }}>{pendingCount}</p>
                                     </div>
                                 </div>
                             </div>
                         
-                            <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '0' }}>
+                            <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.5rem' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                                         <SectionTitle><ShieldCheck size={16} /> Recovery Appeals ({processedAppeals.length})</SectionTitle>
@@ -2701,7 +2729,7 @@ const AdminPanel = () => {
                                             style={{ 
                                                 padding: '0.4rem 0.85rem', border: '1px solid var(--primary)', 
                                                 background: 'rgba(var(--primary-rgb), 0.03)', color: 'var(--primary)', 
-                                                fontSize: '0.6rem', fontWeight: '950', cursor: 'pointer', 
+                                                fontSize: '0.62rem', fontWeight: '600', cursor: 'pointer', 
                                                 display: 'flex', alignItems: 'center', gap: '6px', 
                                                 whiteSpace: 'nowrap', borderRadius: '50px' 
                                             }}
@@ -2719,7 +2747,7 @@ const AdminPanel = () => {
                                                 className="soft-input"
                                                 value={appealSearch}
                                                 onChange={(e) => setAppealSearch(e.target.value)}
-                                                style={{ height: '36px', paddingLeft: '2.25rem', width: '200px', fontSize: '0.75rem', borderRadius: '0' }}
+                                                style={{ height: '36px', paddingLeft: '2.25rem', width: '200px', fontSize: '0.75rem', borderRadius: '12px' }}
                                             />
                                         </div>
                                         <AdminSelect 
@@ -2733,33 +2761,33 @@ const AdminPanel = () => {
                                             ]} 
                                             icon={Settings2} 
                                             width="150px" 
-                                            style={{ borderRadius: '0' }}
+                                            style={{ borderRadius: '12px' }}
                                         />
                                     </div>
                                 </div>
 
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                     {processedAppeals.length === 0 ? (
-                                        <div style={{ padding: '3rem', textAlign: 'center', background: 'var(--bg-main)', borderRadius: '0', color: 'var(--text-muted)' }}>
+                                        <div style={{ padding: '3rem', textAlign: 'center', background: 'var(--bg-main)', borderRadius: '14px', color: 'var(--text-muted)' }}>
                                             <div style={{ width: '64px', height: '64px', borderRadius: '50%', background: 'rgba(0,0,0,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem' }}>
                                                 <ShieldCheck size={32} opacity={0.3} />
                                             </div>
-                                            <p style={{ fontWeight: '800', fontSize: '0.9rem' }}>No recovery requests found.</p>
+                                            <p style={{ fontWeight: '600', fontSize: '0.9rem' }}>No recovery requests found.</p>
                                         </div>
                                     ) : processedAppeals.map((appeal) => (
                                         <div key={appeal.id} className="soft-card" style={{ 
                                             padding: '1.25rem', 
-                                            borderRadius: '0', 
+                                            borderRadius: '16px', 
                                             borderLeft: appeal.status === 'pending' ? '6px solid #f59e0b' : appeal.status === 'approved' ? '6px solid #10b981' : '6px solid #dc2626'
                                         }}>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
                                                 <div style={{ display: 'flex', gap: '1rem' }}>
-                                                    <div style={{ width: '42px', height: '42px', borderRadius: '0', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '950', color: 'var(--primary)' }}>
+                                                    <div style={{ width: '42px', height: '42px', borderRadius: '12px', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '700', color: 'var(--primary)' }}>
                                                         {appeal.userName ? appeal.userName[0].toUpperCase() : '?'}
                                                     </div>
                                                     <div>
-                                                        <h3 style={{ fontSize: '1rem', fontWeight: '950' }}>{appeal.userName || 'Anonymous User'}</h3>
-                                                        <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '700' }}>
+                                                        <h3 style={{ fontSize: '1rem', fontWeight: '650' }}>{appeal.userName || 'Anonymous User'}</h3>
+                                                        <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '500' }}>
                                                             {appeal.userEmail} • {appeal.timestamp?.toDate ? new Date(appeal.timestamp.toDate()).toLocaleString() : 'Just now'}
                                                         </p>
                                                     </div>
@@ -2767,23 +2795,23 @@ const AdminPanel = () => {
                                                 <div style={{ textAlign: 'right' }}>
                                                     <span style={{ 
                                                         fontSize: '0.6rem', 
-                                                        fontWeight: '950', 
+                                                        fontWeight: '600', 
                                                         padding: '0.2rem 0.6rem', 
-                                                        borderRadius: '0',
+                                                        borderRadius: '8px',
                                                         background: appeal.status === 'pending' ? '#f59e0b20' : appeal.status === 'approved' ? '#10b98120' : '#dc262620',
                                                         color: appeal.status === 'pending' ? '#f59e0b' : appeal.status === 'approved' ? '#10b981' : '#dc2626',
                                                         textTransform: 'uppercase'
                                                     }}>
                                                         {appeal.status}
                                                     </span>
-                                                    <p style={{ fontSize: '0.65rem', color: '#dc2626', fontWeight: '950', marginTop: '4px' }}>
+                                                    <p style={{ fontSize: '0.65rem', color: '#dc2626', fontWeight: '650', marginTop: '4px' }}>
                                                         {appeal.strikes} STRIKES
                                                     </p>
                                                 </div>
                                             </div>
 
-                                            <div style={{ background: 'var(--bg-main)', padding: '1rem', borderRadius: '0', marginBottom: '1.25rem', boxShadow: 'var(--shadow-inset)' }}>
-                                                <p style={{ fontSize: '0.85rem', fontWeight: '600', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                                            <div style={{ background: 'var(--bg-main)', padding: '1rem', borderRadius: '12px', marginBottom: '1.25rem', boxShadow: 'var(--shadow-inset)' }}>
+                                                <p style={{ fontSize: '0.85rem', fontWeight: '450', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
                                                     "{appeal.reason}"
                                                 </p>
                                             </div>
@@ -2793,14 +2821,14 @@ const AdminPanel = () => {
                                                     <button 
                                                         onClick={() => { setAppealToResolve(appeal); setAppealResolveType('reject'); }}
                                                         className="soft-card" 
-                                                        style={{ padding: '0.5rem 1.25rem', border: 'none', background: 'transparent', color: '#dc2626', fontSize: '0.7rem', fontWeight: '950', cursor: 'pointer' }}
+                                                        style={{ padding: '0.5rem 1.25rem', border: 'none', background: 'transparent', color: '#dc2626', fontSize: '0.7rem', fontWeight: '600', cursor: 'pointer', borderRadius: '10px' }}
                                                     >
                                                         <X size={14} /> REJECT APPEAL
                                                     </button>
                                                     <button 
                                                         onClick={() => { setAppealToResolve(appeal); setAppealResolveType('approve'); }}
                                                         className="soft-card" 
-                                                        style={{ padding: '0.5rem 1.5rem', border: 'none', background: '#10b981', color: '#fff', fontSize: '0.7rem', fontWeight: '950', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                                                        style={{ padding: '0.5rem 1.5rem', border: 'none', background: '#10b981', color: '#fff', fontSize: '0.7rem', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', borderRadius: '10px' }}
                                                     >
                                                         <ShieldCheck size={14} /> APPROVE & REINSTATED
                                                     </button>
@@ -2808,7 +2836,7 @@ const AdminPanel = () => {
                                             )}
                                             
                                             {appeal.resolvedAt && (
-                                                <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '700', textAlign: 'right' }}>
+                                                <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '500', textAlign: 'right' }}>
                                                     Resolved {new Date(appeal.resolvedAt.toMillis()).toLocaleString()}
                                                 </p>
                                             )}
@@ -2818,28 +2846,28 @@ const AdminPanel = () => {
                             </div>
 
                             {/* ── Recovery History Log ── */}
-                            <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '0' }}>
+                            <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                                 <SectionTitle><History size={16} /> RECOVERY HISTORY LOG</SectionTitle>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '1rem' }}>
                                     {appeals.filter(a => a.status !== 'pending').length === 0 ? (
-                                        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center', padding: '1rem' }}>No past resolutions recorded.</p>
+                                        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center', padding: '1rem', fontWeight: '500' }}>No past resolutions recorded.</p>
                                     ) : appeals.filter(a => a.status !== 'pending').slice().reverse().map(h => (
                                         <div key={h.id} style={{ 
                                             padding: '0.75rem 1rem', background: '#fff', border: '1px solid rgba(0,0,0,0.05)', 
-                                            display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderRadius: '0' 
+                                            display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderRadius: '12px' 
                                         }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                                <div style={{ width: '32px', height: '32px', background: h.status === 'approved' ? '#10b98120' : '#dc262620', color: h.status === 'approved' ? '#10b981' : '#dc2626', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem', fontWeight: '900' }}>
+                                                <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: h.status === 'approved' ? '#10b98120' : '#dc262620', color: h.status === 'approved' ? '#10b981' : '#dc2626', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem', fontWeight: '700' }}>
                                                     {h.userName ? h.userName[0].toUpperCase() : '?'}
                                                 </div>
                                                 <div>
-                                                    <p style={{ fontSize: '0.8rem', fontWeight: '800' }}>{h.userName || 'Anonymous'} <span style={{ fontWeight: '600', color: 'var(--text-muted)', fontSize: '0.7rem' }}>({h.userEmail})</span></p>
-                                                    <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '600' }}>
+                                                    <p style={{ fontSize: '0.8rem', fontWeight: '600' }}>{h.userName || 'Anonymous'} <span style={{ fontWeight: '450', color: 'var(--text-muted)', fontSize: '0.7rem' }}>({h.userEmail})</span></p>
+                                                    <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '450' }}>
                                                         {h.status === 'approved' ? 'REINSTATED' : 'REJECTED'} • {h.resolvedAt?.toMillis ? new Date(h.resolvedAt.toMillis()).toLocaleDateString() : 'Just now'}
                                                     </p>
                                                 </div>
                                             </div>
-                                            <div style={{ fontSize: '0.65rem', fontWeight: '950', color: h.status === 'approved' ? '#10b981' : '#dc2626' }}>
+                                            <div style={{ fontSize: '0.65rem', fontWeight: '650', color: h.status === 'approved' ? '#10b981' : '#dc2626' }}>
                                                 {h.status === 'approved' ? '+ RECOVERY' : '- DENIED'}
                                             </div>
                                         </div>
@@ -2854,33 +2882,34 @@ const AdminPanel = () => {
                 {tab === 'searches' && (
                     <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
                         style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                        <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '0' }}>
+                        <div className="soft-card" style={{ padding: '1.25rem', borderRadius: '16px' }}>
                             <SectionTitle><Search size={16} /> User Search Logs</SectionTitle>
                             
                             <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                                 {processedSearchLogs.length === 0 ? (
-                                    <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)', fontWeight: '800' }}>
+                                    <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)', fontWeight: '600' }}>
                                         No search logs found.
                                     </div>
                                 ) : processedSearchLogs.map((log) => (
                                     <div key={log.id} style={{
                                         padding: '0.85rem 1rem', background: '#fff', border: '1px solid rgba(0,0,0,0.05)',
-                                        display: 'flex', justifyContent: 'space-between', alignItems: 'center'
+                                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                        borderRadius: '12px'
                                     }}>
                                         <div>
-                                            <p style={{ fontSize: '0.9rem', fontWeight: '800', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                            <p style={{ fontSize: '0.9rem', fontWeight: '600', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                                 "{log.query}"
                                                 {log.count > 1 && (
-                                                    <span style={{ fontSize: '0.6rem', background: 'var(--primary)', color: '#fff', padding: '0.1rem 0.4rem', borderRadius: '50px', fontWeight: '900' }}>
+                                                    <span style={{ fontSize: '0.6rem', background: 'var(--primary)', color: '#fff', padding: '0.1rem 0.4rem', borderRadius: '50px', fontWeight: '700' }}>
                                                         {log.count}x
                                                     </span>
                                                 )}
                                             </p>
-                                            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '600', marginTop: '0.15rem' }}>
+                                            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '450', marginTop: '0.15rem' }}>
                                                 Last by {log.lastUser || 'Anonymous'} • {log.lastSearched?.toDate ? new Date(log.lastSearched.toDate()).toLocaleString() : 'Just now'}
                                             </p>
                                         </div>
-                                        <div style={{ background: 'var(--bg-main)', padding: '0.3rem 0.6rem', fontSize: '0.6rem', fontWeight: '900', color: 'var(--primary)', letterSpacing: '0.5px' }}>
+                                        <div style={{ background: 'var(--bg-main)', padding: '0.3rem 0.6rem', fontSize: '0.6rem', fontWeight: '650', color: 'var(--primary)', letterSpacing: '0.5px', borderRadius: '6px' }}>
                                             {log.lastUserId === 'anonymous' ? 'GUEST' : 'USER'}
                                         </div>
                                     </div>
@@ -2901,25 +2930,25 @@ const AdminPanel = () => {
                             {/* Column 1: Visual Presets */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                                 {/* Audience KPI */}
-                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '0' }}>
-                                    <div style={{ width: '36px', height: '36px', borderRadius: '0', background: SOFT_UI.accent, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '14px' }}>
+                                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: SOFT_UI.accent, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
                                         <Users size={18} strokeWidth={2.5} color="#fff" />
                                     </div>
                                     <div style={{ minWidth: 0 }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                            <p style={{ fontSize: '0.5rem', fontWeight: '950', color: SOFT_UI.muted, textTransform: 'uppercase' }}>Audience</p>
-                                            {editingScheduledId && <span style={{ fontSize: '0.45rem', padding: '0.05rem 0.3rem', background: '#f59e0b', color: '#fff', borderRadius: '4px', fontWeight: '950' }}>EDITING MODE</span>}
+                                            <p style={{ fontSize: '0.55rem', fontWeight: '600', color: SOFT_UI.muted, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Audience</p>
+                                            {editingScheduledId && <span style={{ fontSize: '0.45rem', padding: '0.05rem 0.3rem', background: '#f59e0b', color: '#fff', borderRadius: '4px', fontWeight: '650' }}>EDITING MODE</span>}
                                         </div>
-                                        <p style={{ fontSize: '0.85rem', fontWeight: '900', color: SOFT_UI.text, lineHeight: 1 }}>
+                                        <p style={{ fontSize: '0.85rem', fontWeight: '700', color: SOFT_UI.text, lineHeight: 1 }}>
                                             {broadcastTarget === 'all' ? users.length :
                                                 broadcastTarget === 'verified' ? users.filter(u => u.verified).length :
                                                     users.filter(u => u.createdAt && (Date.now() - u.createdAt.toMillis()) < 604800000).length}
-                                            <span style={{ fontSize: '0.65rem', color: SOFT_UI.muted, marginLeft: '0.2rem' }}>Members</span>
+                                            <span style={{ fontSize: '0.65rem', color: SOFT_UI.muted, marginLeft: '0.2rem', fontWeight: '500' }}>Members</span>
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '0' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                                     <div>
                                         <label style={{ ...labelStyle, fontSize: '0.6rem', marginBottom: '0.5rem', display: 'block' }}>Quick Templates</label>
                                         <div className="bc-templates-grid">
@@ -2928,7 +2957,7 @@ const AdminPanel = () => {
                                                     setBroadcastMsg(t.msg); setBroadcastType(t.type);
                                                     if (t.icon) setBroadcastIcon(t.icon); if (t.theme) setBroadcastTheme(t.theme);
                                                     if (t.link) setBroadcastLink(t.link);
-                                                }} className="soft-card bc-template-btn">
+                                                }} className="soft-card bc-template-btn" style={{ borderRadius: '8px', fontWeight: '550' }}>
                                                     {t.label}
                                                 </button>
                                             ))}
@@ -2941,7 +2970,7 @@ const AdminPanel = () => {
                                             {Object.entries(THEMES).map(([id, theme]) => (
                                                 <button key={id} onClick={() => setBroadcastTheme(id)} title={theme.name}
                                                     className="bc-theme-swatch"
-                                                    style={{ background: theme.primary, border: broadcastTheme === id ? '2px solid #fff' : 'none', boxShadow: broadcastTheme === id ? '0 0 8px ' + theme.primary + '66' : 'none' }}
+                                                    style={{ background: theme.primary, borderRadius: '8px', border: broadcastTheme === id ? '2px solid #fff' : 'none', boxShadow: broadcastTheme === id ? '0 0 8px ' + theme.primary + '66' : 'none' }}
                                                 />
                                             ))}
                                         </div>
@@ -2953,7 +2982,7 @@ const AdminPanel = () => {
                                             {Object.entries(ICON_MAP).map(([name, Icon]) => (
                                                 <button key={name} onClick={() => setBroadcastIcon(name)}
                                                     className="bc-icon-btn"
-                                                    style={{ background: broadcastIcon === name ? SOFT_UI.accent : 'transparent', color: broadcastIcon === name ? '#fff' : SOFT_UI.muted }}
+                                                    style={{ borderRadius: '8px', background: broadcastIcon === name ? SOFT_UI.accent : 'transparent', color: broadcastIcon === name ? '#fff' : SOFT_UI.muted }}
                                                 >
                                                     <Icon size={13} />
                                                 </button>
@@ -2964,17 +2993,17 @@ const AdminPanel = () => {
                             </div>
 
                             {/* Column 2: Content & Distribution */}
-                            <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '0' }}>
+                            <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                                     <div>
                                         <label style={{ ...labelStyle, fontSize: '0.6rem', marginBottom: '0.4rem', display: 'block' }}>Pulse Target</label>
-                                        <AdminSelect value={broadcastTarget} onChange={setBroadcastTarget} options={[{ id: 'all', label: `Everyone` }, { id: 'verified', label: `Verified` }, { id: 'new', label: `New Users` }]} icon={Users} width="100%" style={{ borderRadius: '0' }} />
+                                        <AdminSelect value={broadcastTarget} onChange={setBroadcastTarget} options={[{ id: 'all', label: `Everyone` }, { id: 'verified', label: `Verified` }, { id: 'new', label: `New Users` }]} icon={Users} width="100%" style={{ borderRadius: '12px' }} />
                                     </div>
                                     <div>
                                         <label style={{ ...labelStyle, fontSize: '0.6rem', marginBottom: '0.4rem', display: 'block' }}>Priority</label>
-                                        <div style={{ display: 'flex', gap: '0.3rem', background: '#fff', padding: '0.3rem', borderRadius: '0', boxShadow: SOFT_UI.recessed }}>
+                                        <div style={{ display: 'flex', gap: '0.3rem', background: '#fff', padding: '0.3rem', borderRadius: '8px', boxShadow: SOFT_UI.recessed }}>
                                             {['standard', 'priority', 'critical'].map(p => (
-                                                <button key={p} onClick={() => setBroadcastPriority(p)} style={{ flex: 1, height: '24px', borderRadius: '0', fontSize: '0.55rem', fontWeight: '950', textTransform: 'uppercase', background: broadcastPriority === p ? (p === 'critical' ? '#ef4444' : p === 'priority' ? SOFT_UI.accent : SOFT_UI.text) : 'transparent', color: broadcastPriority === p ? '#fff' : SOFT_UI.muted, cursor: 'pointer' }}>
+                                                <button key={p} onClick={() => setBroadcastPriority(p)} style={{ flex: 1, height: '24px', borderRadius: '6px', fontSize: '0.55rem', fontWeight: '650', textTransform: 'uppercase', border: 'none', background: broadcastPriority === p ? (p === 'critical' ? '#ef4444' : p === 'priority' ? SOFT_UI.accent : SOFT_UI.text) : 'transparent', color: broadcastPriority === p ? '#fff' : SOFT_UI.muted, cursor: 'pointer' }}>
                                                     {p[0]}
                                                 </button>
                                             ))}
@@ -2984,14 +3013,14 @@ const AdminPanel = () => {
 
                                 <div>
                                     <label style={{ ...labelStyle, fontSize: '0.6rem', marginBottom: '0.4rem', display: 'block' }}>Media (Optional)</label>
-                                    <input type="text" placeholder="Image URL..." value={broadcastImage} onChange={e => setBroadcastImage(e.target.value)} style={{ width: '100%', height: '34px', background: '#fff', border: 'none', borderRadius: '0', padding: '0 0.75rem', fontSize: '0.7rem', color: SOFT_UI.text, fontWeight: '600', boxShadow: SOFT_UI.recessed, outline: 'none' }} />
+                                    <input type="text" placeholder="Image URL..." value={broadcastImage} onChange={e => setBroadcastImage(e.target.value)} style={{ width: '100%', height: '36px', background: '#fff', border: 'none', borderRadius: '10px', padding: '0 0.75rem', fontSize: '0.75rem', color: SOFT_UI.text, fontWeight: '500', boxShadow: SOFT_UI.recessed, outline: 'none' }} />
                                 </div>
 
                                 <div>
                                     <label style={{ ...labelStyle, fontSize: '0.6rem', marginBottom: '0.4rem', display: 'block' }}>Message Content</label>
-                                    <textarea value={broadcastMsg} onChange={e => setBroadcastMsg(e.target.value)} placeholder="Broadcast message..." style={{ width: '100%', minHeight: '120px', background: '#fff', border: 'none', borderRadius: '0', padding: '1rem', fontSize: '0.9rem', color: SOFT_UI.text, fontWeight: '600', boxShadow: SOFT_UI.recessed, outline: 'none', resize: 'none' }} />
+                                    <textarea value={broadcastMsg} onChange={e => setBroadcastMsg(e.target.value)} placeholder="Broadcast message..." style={{ width: '100%', minHeight: '120px', background: '#fff', border: 'none', borderRadius: '12px', padding: '1rem', fontSize: '0.85rem', color: SOFT_UI.text, fontWeight: '500', boxShadow: SOFT_UI.recessed, outline: 'none', resize: 'none' }} />
                                     <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.2rem' }}>
-                                        <span style={{ fontSize: '0.55rem', fontWeight: '900', color: broadcastMsg.length > 250 ? '#ef4444' : SOFT_UI.muted }}>{broadcastMsg.length} / 250</span>
+                                        <span style={{ fontSize: '0.55rem', fontWeight: '650', color: broadcastMsg.length > 250 ? '#ef4444' : SOFT_UI.muted }}>{broadcastMsg.length} / 250</span>
                                     </div>
                                 </div>
 
@@ -3016,7 +3045,7 @@ const AdminPanel = () => {
                                         ]}
                                         icon={Globe}
                                         width="100%"
-                                        style={{ borderRadius: '0' }}
+                                        style={{ borderRadius: '12px' }}
                                     />
                                 </div>
 
@@ -3028,14 +3057,14 @@ const AdminPanel = () => {
                                             value={pulseScheduledDate} 
                                             onChange={e => setPulseScheduledDate(e.target.value)} 
                                             style={{ 
-                                                flex: 1, height: '34px', background: '#fff', border: 'none', borderRadius: '0', 
-                                                padding: '0 0.75rem', fontSize: '0.7rem', color: SOFT_UI.text, fontWeight: '700', 
+                                                flex: 1, height: '36px', background: '#fff', border: 'none', borderRadius: '10px', 
+                                                padding: '0 0.75rem', fontSize: '0.75rem', color: SOFT_UI.text, fontWeight: '500', 
                                                 boxShadow: SOFT_UI.recessed, outline: 'none' 
                                             }} 
                                         />
                                         <button 
                                             onClick={() => setPulseScheduledDate('')}
-                                            style={{ height: '34px', padding: '0 0.75rem', background: '#f1f5f9', border: 'none', cursor: 'pointer', fontSize: '0.6rem', fontWeight: '900' }}
+                                            style={{ height: '36px', padding: '0 0.85rem', background: '#f1f5f9', border: 'none', cursor: 'pointer', fontSize: '0.62rem', fontWeight: '650', borderRadius: '10px' }}
                                         >
                                             RESET
                                         </button>
@@ -3044,11 +3073,11 @@ const AdminPanel = () => {
 
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                                     <button onClick={() => handleGlobalBroadcast(true)} disabled={broadcasting || !broadcastMsg.trim()}
-                                        className="btn-pill" style={{ height: '42px', fontSize: '0.75rem', width: '100%', fontWeight: '950', background: '#1e293b', color: '#fff', borderRadius: '0' }}>
+                                        className="btn-pill" style={{ height: '42px', fontSize: '0.75rem', width: '100%', fontWeight: '650', background: '#1e293b', color: '#fff', borderRadius: '12px' }}>
                                         {broadcasting ? <ButtonLoader /> : <Send size={14} />} {editingScheduledId ? 'SEND NOW' : 'SEND NOW'}
                                     </button>
                                     <button onClick={() => handleGlobalBroadcast(false)} disabled={broadcasting || !broadcastMsg.trim() || !pulseScheduledDate}
-                                        className="btn-pill" style={{ height: '42px', fontSize: '0.75rem', width: '100%', fontWeight: '950', background: pulseScheduledDate ? SOFT_UI.accent : '#cbd5e1', color: '#fff', borderRadius: '0' }}>
+                                        className="btn-pill" style={{ height: '42px', fontSize: '0.75rem', width: '100%', fontWeight: '650', background: pulseScheduledDate ? SOFT_UI.accent : '#cbd5e1', color: '#fff', borderRadius: '12px' }}>
                                         <Clock size={14} /> {editingScheduledId ? 'UPDATE SCHEDULE' : 'SCHEDULE PULSE'}
                                     </button>
                                 </div>
@@ -3057,13 +3086,13 @@ const AdminPanel = () => {
                             {/* Live Preview Panel */}
                             <div className="admin-preview-sticky" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                 {/* Compact Last Pulse KPI */}
-                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '0' }}>
-                                    <div style={{ width: '36px', height: '36px', borderRadius: '0', background: SOFT_UI.secondary, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                                <div className="soft-card" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.75rem', borderRadius: '14px' }}>
+                                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: SOFT_UI.secondary, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
                                         <History size={17} strokeWidth={2.5} color="#fff" />
                                     </div>
                                     <div style={{ minWidth: 0 }}>
-                                        <p style={{ fontSize: '0.5rem', fontWeight: '950', color: SOFT_UI.muted, textTransform: 'uppercase' }}>Last Pulse</p>
-                                        <p style={{ fontSize: '0.85rem', fontWeight: '900', color: SOFT_UI.text, lineHeight: 1 }}>
+                                        <p style={{ fontSize: '0.55rem', fontWeight: '600', color: SOFT_UI.muted, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Last Pulse</p>
+                                        <p style={{ fontSize: '0.85rem', fontWeight: '700', color: SOFT_UI.text, lineHeight: 1 }}>
                                             {broadcastHistory[0]?.sentAt ? new Date(broadcastHistory[0].sentAt.toMillis()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Standby'}
                                         </p>
                                     </div>
@@ -3072,41 +3101,41 @@ const AdminPanel = () => {
                                 {/* Preview Panel */}
                                 <div>
                                     <div style={{ marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                        <div style={{ width: '8px', height: '8px', background: SOFT_UI.accent, borderRadius: '0', boxShadow: '0 0 8px rgba(0,0,0,0.1)' }} />
-                                        <span style={{ fontSize: '0.6rem', fontWeight: '950', color: SOFT_UI.text, textTransform: 'uppercase' }}>Preview Monitor</span>
+                                        <div style={{ width: '8px', height: '8px', background: SOFT_UI.accent, borderRadius: '50%', boxShadow: '0 0 8px rgba(0,0,0,0.1)' }} />
+                                        <span style={{ fontSize: '0.62rem', fontWeight: '650', color: SOFT_UI.text, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Preview Monitor</span>
                                     </div>
                                     <div style={{
-                                        background: '#fff', borderRadius: '0', overflow: 'hidden',
+                                        background: '#fff', borderRadius: '16px', overflow: 'hidden',
                                         boxShadow: SOFT_UI.elevation, border: '1px solid rgba(0,0,0,0.03)'
                                     }}>
                                         {/* Header */}
                                         <div style={{ padding: '0.85rem 1rem', background: THEMES[broadcastTheme]?.bg, borderBottom: '1px solid ' + THEMES[broadcastTheme]?.border, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                                <div style={{ width: '32px', height: '32px', borderRadius: '0', background: THEMES[broadcastTheme]?.primary, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                                                <div style={{ width: '32px', height: '32px', borderRadius: '10px', background: THEMES[broadcastTheme]?.primary, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
                                                     {React.createElement(ICON_MAP[broadcastIcon] || Bell, { size: 16, strokeWidth: 2.5, color: '#fff' })}
                                                 </div>
                                                 <div>
-                                                    <span style={{ fontSize: '0.7rem', fontWeight: '950', color: THEMES[broadcastTheme]?.primary, display: 'block', lineHeight: 1.1 }}>
+                                                    <span style={{ fontSize: '0.75rem', fontWeight: '650', color: THEMES[broadcastTheme]?.primary, display: 'block', lineHeight: 1.1 }}>
                                                         {broadcastType === 'alert' ? 'System Alert' : broadcastType === 'promo' ? 'Special Gift' : 'System Update'}
                                                     </span>
                                                 </div>
                                             </div>
                                             {broadcastPriority !== 'standard' && (
-                                                <div style={{ fontSize: '0.5rem', fontWeight: '950', color: '#fff', background: broadcastPriority === 'critical' ? '#ef4444' : (broadcastPriority === 'priority' ? SOFT_UI.accent : SOFT_UI.text), padding: '0.25rem 0.5rem', borderRadius: '0', textTransform: 'uppercase' }}>{broadcastPriority[0]}</div>
+                                                <div style={{ fontSize: '0.5rem', fontWeight: '650', color: '#fff', background: broadcastPriority === 'critical' ? '#ef4444' : (broadcastPriority === 'priority' ? SOFT_UI.accent : SOFT_UI.text), padding: '0.25rem 0.5rem', borderRadius: '6px', textTransform: 'uppercase' }}>{broadcastPriority[0]}</div>
                                             )}
                                         </div>
 
                                         {/* Body */}
                                         <div style={{ padding: '1rem' }}>
                                             {broadcastImage && (
-                                                <div style={{ width: '100%', height: '110px', borderRadius: '14px', overflow: 'hidden', marginBottom: '0.85rem', boxShadow: SOFT_UI.recessed }}>
-                                                    <img src={broadcastImage} alt={broadcastMsg ? `Broadcast: ${broadcastMsg.slice(0, 30)}...` : "Broadcast image preview"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => e.target.style.display = 'none'} />
+                                                <div style={{ width: '100%', height: '110px', borderRadius: '12px', overflow: 'hidden', marginBottom: '0.85rem', boxShadow: SOFT_UI.recessed }}>
+                                                    <img src={broadcastImage} alt={broadcastMsg ? `Broadcast: ${broadcastMsg.slice(0, 30)}...` : "Broadcast image preview"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => e.target.style.display = 'none'} loading="lazy" />
                                                 </div>
                                             )}
-                                            <p style={{ fontSize: '0.825rem', color: SOFT_UI.text, lineHeight: 1.5, fontWeight: '700', whiteSpace: 'pre-wrap' }}>{broadcastMsg || 'Broadcast standby...'}</p>
+                                            <p style={{ fontSize: '0.825rem', color: SOFT_UI.text, lineHeight: 1.5, fontWeight: '450', whiteSpace: 'pre-wrap' }}>{broadcastMsg || 'Broadcast standby...'}</p>
                                             {broadcastLink && (
                                                 <div style={{ marginTop: '0.85rem', padding: '0.6rem', borderRadius: '10px', background: THEMES[broadcastTheme]?.bg, border: '1px solid ' + THEMES[broadcastTheme]?.border, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
-                                                    <span style={{ fontSize: '0.6rem', fontWeight: '950', color: THEMES[broadcastTheme]?.primary }}>DETAILS</span>
+                                                    <span style={{ fontSize: '0.62rem', fontWeight: '650', color: THEMES[broadcastTheme]?.primary }}>DETAILS</span>
                                                     <ChevronRight size={12} color={THEMES[broadcastTheme]?.primary} strokeWidth={3} />
                                                 </div>
                                             )}
@@ -3124,7 +3153,7 @@ const AdminPanel = () => {
                                     <SectionTitle style={{ color: '#10b981', marginBottom: '0.25rem' }}>
                                         <Sparkles size={18} /> Global Modal Pop-up
                                     </SectionTitle>
-                                    <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '700' }}>
+                                    <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '500' }}>
                                         Configure a high-priority premium pop-up modal displayed to all users.
                                     </p>
                                 </div>
@@ -3132,11 +3161,11 @@ const AdminPanel = () => {
                                 {/* Real-time Status Badge */}
                                 {(() => {
                                     const b = siteConfig.broadcast;
-                                    if (!b || !b.active) return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#64748b', background: '#e2e8f0', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🔴 DISABLED</span>;
+                                    if (!b || !b.active) return <span style={{ fontSize: '0.65rem', fontWeight: '650', color: '#64748b', background: '#e2e8f0', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🔴 DISABLED</span>;
                                     const now = Date.now();
-                                    if (b.expiresAt && now > b.expiresAt) return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#ef4444', background: '#fee2e2', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>⚪ EXPIRED</span>;
-                                    if (b.scheduledTime && now < b.scheduledTime) return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#f59e0b', background: '#fef3c7', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🟡 SCHEDULED</span>;
-                                    return <span style={{ fontSize: '0.65rem', fontWeight: '950', color: '#10b981', background: '#d1fae5', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🟢 LIVE & ACTIVE</span>;
+                                    if (b.expiresAt && now > b.expiresAt) return <span style={{ fontSize: '0.65rem', fontWeight: '650', color: '#ef4444', background: '#fee2e2', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>⚪ EXPIRED</span>;
+                                    if (b.scheduledTime && now < b.scheduledTime) return <span style={{ fontSize: '0.65rem', fontWeight: '650', color: '#f59e0b', background: '#fef3c7', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🟡 SCHEDULED</span>;
+                                    return <span style={{ fontSize: '0.65rem', fontWeight: '650', color: '#10b981', background: '#d1fae5', padding: '0.35rem 0.75rem', borderRadius: '100px', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', letterSpacing: '0.5px' }}>🟢 LIVE & ACTIVE</span>;
                                 })()}
                             </div>
 
@@ -3148,14 +3177,14 @@ const AdminPanel = () => {
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                                         <div>
                                             <label style={labelStyle}>Modal Title</label>
-                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '8px' }}
+                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '10px' }}
                                                 placeholder="e.g., Scheduled Maintenance"
                                                 value={siteConfig.broadcast?.title || ''}
                                                 onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, title: e.target.value } }))} />
                                         </div>
                                         <div>
                                             <label style={labelStyle}>Button Text</label>
-                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '8px' }}
+                                            <input type="text" className="soft-input" style={{ ...inpStyle, borderRadius: '10px' }}
                                                 placeholder="e.g., Got it"
                                                 value={siteConfig.broadcast?.buttonText || ''}
                                                 onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, buttonText: e.target.value } }))} />
@@ -3163,7 +3192,7 @@ const AdminPanel = () => {
                                     </div>
                                     <div>
                                         <label style={labelStyle}>Modal Message</label>
-                                        <textarea className="soft-input" style={{ ...inpStyle, height: '110px', paddingTop: '0.75rem', resize: 'none', borderRadius: '8px' }}
+                                        <textarea className="soft-input" style={{ ...inpStyle, height: '110px', paddingTop: '0.75rem', resize: 'none', borderRadius: '10px' }}
                                             placeholder="Write the message that will be shown inside the pop-up modal..."
                                             value={siteConfig.broadcast?.message || ''}
                                             onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, message: e.target.value } }))} />
@@ -3193,7 +3222,7 @@ const AdminPanel = () => {
                                             ]}
                                             icon={Globe}
                                             width="100%"
-                                            style={{ borderRadius: '8px' }}
+                                            style={{ borderRadius: '10px' }}
                                         />
                                     </div>
 
@@ -3203,7 +3232,7 @@ const AdminPanel = () => {
                                             <input 
                                                 type="datetime-local" 
                                                 className="soft-input" 
-                                                style={{ ...inpStyle, height: '42px', borderRadius: '8px', fontSize: '0.75rem' }}
+                                                style={{ ...inpStyle, height: '42px', borderRadius: '10px', fontSize: '0.75rem' }}
                                                 value={siteConfig.broadcast?.scheduledTime ? new Date(siteConfig.broadcast.scheduledTime - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''}
                                                 onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, scheduledTime: e.target.value ? new Date(e.target.value).getTime() : null } }))} 
                                             />
@@ -3213,7 +3242,7 @@ const AdminPanel = () => {
                                             <input 
                                                 type="datetime-local" 
                                                 className="soft-input" 
-                                                style={{ ...inpStyle, height: '42px', borderRadius: '8px', fontSize: '0.75rem' }}
+                                                style={{ ...inpStyle, height: '42px', borderRadius: '10px', fontSize: '0.75rem' }}
                                                 value={siteConfig.broadcast?.expiresAt ? new Date(siteConfig.broadcast.expiresAt - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''}
                                                 onChange={e => setSiteConfig(p => ({ ...p, broadcast: { ...p.broadcast, expiresAt: e.target.value ? new Date(e.target.value).getTime() : null } }))} 
                                             />
@@ -3228,7 +3257,7 @@ const AdminPanel = () => {
                                 <button 
                                     onClick={() => setShowModalPreview(true)}
                                     style={{ 
-                                        height: '46px', background: '#1a1a1a', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        height: '46px', background: '#1a1a1a', color: '#fff', fontWeight: '650', borderRadius: '12px', border: 'none', cursor: 'pointer',
                                         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', transition: 'transform 0.1s'
                                     }}
                                 >
@@ -3239,7 +3268,7 @@ const AdminPanel = () => {
                                     onClick={handlePushLive} 
                                     disabled={saving} 
                                     style={{ 
-                                        height: '46px', background: '#10b981', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        height: '46px', background: '#10b981', color: '#fff', fontWeight: '650', borderRadius: '12px', border: 'none', cursor: 'pointer',
                                         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(16,185,129,0.2)', transition: 'transform 0.1s'
                                     }}
                                 >
@@ -3250,7 +3279,7 @@ const AdminPanel = () => {
                                     onClick={handleScheduleLaunch} 
                                     disabled={saving} 
                                     style={{ 
-                                        height: '46px', background: '#4f46e5', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        height: '46px', background: '#4f46e5', color: '#fff', fontWeight: '650', borderRadius: '12px', border: 'none', cursor: 'pointer',
                                         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(79,70,229,0.2)', transition: 'transform 0.1s'
                                     }}
                                 >
@@ -3261,7 +3290,7 @@ const AdminPanel = () => {
                                     onClick={handleClearGlobalModal}
                                     disabled={saving}
                                     style={{ 
-                                        height: '46px', background: '#ef4444', color: '#fff', fontWeight: '950', borderRadius: '8px', border: 'none', cursor: 'pointer',
+                                        height: '46px', background: '#ef4444', color: '#fff', fontWeight: '650', borderRadius: '12px', border: 'none', cursor: 'pointer',
                                         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.78rem', boxShadow: '0 4px 12px rgba(239,68,68,0.2)', transition: 'transform 0.1s'
                                     }}
                                 >
@@ -3271,7 +3300,7 @@ const AdminPanel = () => {
                         </div>
 
                         {/* ── Broadcast History (Transmission Logs) ── */}
-                        <div className="soft-card" style={{ padding: '1.25rem', marginTop: '1.5rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '0' }}>
+                        <div className="soft-card" style={{ padding: '1.25rem', marginTop: '1.5rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
                                 <SectionTitle style={{ fontSize: '0.85rem', marginBottom: 0 }}>
                                     <History size={16} strokeWidth={2.5} /> TRANSMISSION LOGS
@@ -3282,7 +3311,7 @@ const AdminPanel = () => {
                                             key={f} 
                                             onClick={() => setLogFilter(f)}
                                             style={{ 
-                                                padding: '0.3rem 0.75rem', borderRadius: '8px', fontSize: '0.6rem', fontWeight: '950', 
+                                                padding: '0.3rem 0.75rem', borderRadius: '8px', fontSize: '0.6rem', fontWeight: '650', 
                                                 textTransform: 'uppercase', cursor: 'pointer', border: 'none',
                                                 background: logFilter === f ? SOFT_UI.accent : 'transparent',
                                                 color: logFilter === f ? '#fff' : SOFT_UI.muted,
@@ -3310,7 +3339,7 @@ const AdminPanel = () => {
 
                                     if (processedLogs.length === 0) {
                                         return (
-                                            <div style={{ padding: '2rem', textAlign: 'center', color: SOFT_UI.muted, fontSize: '0.8rem', background: '#fff', borderRadius: '14px', boxShadow: SOFT_UI.recessed, gridColumn: '1 / -1' }}>
+                                            <div style={{ padding: '2rem', textAlign: 'center', color: SOFT_UI.muted, fontSize: '0.8rem', background: '#fff', borderRadius: '14px', boxShadow: SOFT_UI.recessed, gridColumn: '1 / -1', fontWeight: '500' }}>
                                                 No {logFilter === 'scheduled' ? 'upcoming' : 'previous'} records found.
                                             </div>
                                         );
@@ -3318,7 +3347,7 @@ const AdminPanel = () => {
 
                                     return processedLogs.map((h, i) => (
                                     <div key={h.id || i} style={{
-                                        padding: '0.85rem 1rem', borderRadius: '0', background: logFilter === 'scheduled' ? 'rgba(99,102,241,0.03)' : '#fff',
+                                        padding: '0.85rem 1rem', borderRadius: '12px', background: logFilter === 'scheduled' ? 'rgba(99,102,241,0.03)' : '#fff',
                                         display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem',
                                         boxShadow: '0 2px 8px rgba(0,0,0,0.02)', border: logFilter === 'scheduled' ? '1px solid rgba(99,102,241,0.1)' : '1px solid #f0f0f0',
                                         minWidth: 0
@@ -3333,10 +3362,10 @@ const AdminPanel = () => {
                                             </div>
                                             <div style={{ minWidth: 0 }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                    <p style={{ fontSize: '0.75rem', fontWeight: '800', color: SOFT_UI.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.message}</p>
+                                                    <p style={{ fontSize: '0.75rem', fontWeight: '600', color: SOFT_UI.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.message}</p>
                                                     {logFilter === 'scheduled' && (
                                                         <span style={{ 
-                                                            fontSize: '0.4rem', fontWeight: '950', 
+                                                            fontSize: '0.45rem', fontWeight: '650', 
                                                             color: h.scheduledTime <= Date.now() ? '#10b981' : SOFT_UI.accent, 
                                                             border: '1px solid currentColor', padding: '0.05rem 0.25rem', borderRadius: '4px' 
                                                         }}>
@@ -3344,7 +3373,7 @@ const AdminPanel = () => {
                                                         </span>
                                                     )}
                                                 </div>
-                                                <p style={{ fontSize: '0.62rem', fontWeight: '800', color: SOFT_UI.muted }}>
+                                                <p style={{ fontSize: '0.62rem', fontWeight: '450', color: SOFT_UI.muted }}>
                                                     {logFilter === 'scheduled' ? `Auto-release: ${new Date(h.scheduledTime).toLocaleString()}` : `${h.audienceCount} Reached • ${h.sentAt ? new Date(h.sentAt.toMillis()).toLocaleDateString() : 'Just now'}`}
                                                 </p>
                                             </div>
@@ -3356,7 +3385,7 @@ const AdminPanel = () => {
                                                     style={{
                                                         padding: '0.5rem', background: 'transparent', border: 'none',
                                                         color: SOFT_UI.muted, cursor: 'pointer', opacity: 0.6,
-                                                        transition: 'all 0.2s'
+                                                        transition: 'all 0.2s', borderRadius: '6px'
                                                     }}
                                                     onMouseOver={e => e.currentTarget.style.color = SOFT_UI.accent}
                                                     onMouseOut={e => e.currentTarget.style.color = SOFT_UI.muted}
@@ -3378,7 +3407,7 @@ const AdminPanel = () => {
                                                 style={{
                                                     padding: '0.5rem', background: 'transparent', border: 'none',
                                                     color: SOFT_UI.muted, cursor: 'pointer', opacity: 0.6,
-                                                    transition: 'all 0.2s'
+                                                    transition: 'all 0.2s', borderRadius: '6px'
                                                 }}
                                                 onMouseOver={e => e.currentTarget.style.color = '#ef4444'}
                                                 onMouseOut={e => e.currentTarget.style.color = SOFT_UI.muted}
@@ -3404,13 +3433,13 @@ const AdminPanel = () => {
                             {/* Column 1: Identity & SEO */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                                        <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>1. Site Identity &amp; SEO</p>
+                                        <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>1. Site Identity &amp; SEO</p>
                                         <button
                                             onClick={() => setResetConfirm('seo')}
                                             className="soft-card"
-                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '950', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap', borderRadius: '8px' }}
                                         >
                                             <RefreshCw size={10} /> Reset
                                         </button>
@@ -3455,13 +3484,13 @@ const AdminPanel = () => {
                             {/* Column 2: Design & Subjects */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                                 {/* Design System */}
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                                        <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>2. Global Design System</p>
+                                        <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>2. Global Design System</p>
                                         <button
                                             onClick={() => setResetConfirm('design')}
                                             className="soft-card"
-                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '950', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap', borderRadius: '8px' }}
                                         >
                                             <RefreshCw size={10} /> Reset
                                         </button>
@@ -3476,11 +3505,11 @@ const AdminPanel = () => {
                                                         <input type="color" value={siteConfig[key]}
                                                             onChange={e => setSiteConfig(p => ({ ...p, [key]: e.target.value }))}
                                                             style={{ position: 'absolute', opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }} />
-                                                        <div style={{ height: '36px', background: siteConfig[key], border: '2px solid #fff', boxShadow: '0 2px 5px rgba(0,0,0,0.1)' }} />
+                                                        <div style={{ height: '36px', background: siteConfig[key], borderRadius: '8px', border: '2px solid #fff', boxShadow: '0 2px 5px rgba(0,0,0,0.1)' }} />
                                                     </div>
                                                 ))}
                                             </div>
-                                            <p style={{ fontSize: '0.55rem', color: 'var(--text-muted)', marginTop: '4px', textAlign: 'center', fontWeight: '800' }}>Primary / Accent / Background</p>
+                                            <p style={{ fontSize: '0.55rem', color: 'var(--text-muted)', marginTop: '4px', textAlign: 'center', fontWeight: '600' }}>Primary / Accent / Background</p>
                                         </div>
                                         <div>
                                             <label style={labelStyle}>Global Typography</label>
@@ -3488,9 +3517,9 @@ const AdminPanel = () => {
                                                 <button
                                                     onClick={() => setShowFontDropdown(!showFontDropdown)}
                                                     className="soft-input"
-                                                    style={{ ...inpStyle, height: '42.5px', paddingLeft: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', textAlign: 'left' }}
+                                                    style={{ ...inpStyle, height: '42.5px', paddingLeft: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', textAlign: 'left', borderRadius: '12px' }}
                                                 >
-                                                    <span style={{ fontSize: '0.8rem', fontWeight: '850' }}>
+                                                    <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>
                                                         {[
                                                             { value: "'Outfit', sans-serif", label: "Outfit (Default Modern)" },
                                                             { value: "'Inter', sans-serif", label: "Inter (Clean UI)" },
@@ -3508,7 +3537,7 @@ const AdminPanel = () => {
                                                             exit={{ opacity: 0, scale: 0.92 }}
                                                             style={{
                                                                 position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 100,
-                                                                marginTop: '0.5rem', background: 'rgba(255,255,255,0.9)', borderRadius: '14px',
+                                                                marginTop: '0.5rem', background: 'rgba(255,255,255,0.95)', borderRadius: '14px',
                                                                 boxShadow: '0 10px 30px rgba(0,0,0,0.1)', overflow: 'hidden', padding: '0.4rem',
                                                                 backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.5)'
                                                             }}
@@ -3526,8 +3555,8 @@ const AdminPanel = () => {
                                                                         setShowFontDropdown(false);
                                                                     }}
                                                                     style={{
-                                                                        padding: '0.6rem 0.8rem', borderRadius: '10px', fontSize: '0.78rem',
-                                                                        fontWeight: siteConfig.fontFamily === f.value ? '950' : '700',
+                                                                        padding: '0.6rem 0.8rem', borderRadius: '8px', fontSize: '0.78rem',
+                                                                        fontWeight: siteConfig.fontFamily === f.value ? '650' : '500',
                                                                         color: siteConfig.fontFamily === f.value ? 'var(--primary)' : 'var(--text-main)',
                                                                         background: siteConfig.fontFamily === f.value ? 'rgba(99,102,241,0.05)' : 'transparent',
                                                                         cursor: 'pointer', transition: 'all 0.2s'
@@ -3547,13 +3576,13 @@ const AdminPanel = () => {
                                     </div>
 
                                 {/* Subject Manager */}
-                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)' }}>
+                                <div className="soft-card" style={{ padding: '1.25rem', border: '1px solid rgba(0,0,0,0.02)', borderRadius: '16px' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                                        <p style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>3. Subject Taxonomy</p>
+                                        <p style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>3. Subject Taxonomy</p>
                                         <button
                                             onClick={() => setResetConfirm('subjects')}
                                             className="soft-card"
-                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '950', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                            style={{ padding: '0.3rem 0.75rem', fontSize: '0.55rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--bg-main)', border: 'none', cursor: 'pointer', whiteSpace: 'nowrap', borderRadius: '8px' }}
                                         >
                                             <RefreshCw size={10} /> Reset
                                         </button>
@@ -3562,16 +3591,17 @@ const AdminPanel = () => {
                                         <input type="text" placeholder="Add new subject..."
                                             value={subjectInput} onChange={e => setSubjectInput(e.target.value)}
                                             onKeyDown={e => e.key === 'Enter' && handleAddSubject()}
-                                            className="soft-input" style={{ flex: 1, height: '42px', fontSize: '0.8rem' }} />
+                                            className="soft-input" style={{ flex: 1, height: '42px', fontSize: '0.8rem', borderRadius: '12px' }} />
                                         <button onClick={handleAddSubject} disabled={!subjectInput.trim()}
-                                            className="btn-pill btn-dark" style={{ height: '42px', padding: '0 1rem', fontSize: '0.75rem' }}><Plus size={14} /> ADD</button>
+                                            className="btn-pill btn-dark" style={{ height: '42px', padding: '0 1rem', fontSize: '0.75rem', borderRadius: '12px', fontWeight: '600' }}><Plus size={14} /> ADD</button>
                                     </div>
                                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
                                         {(siteConfig.subjects || []).map((sub, i) => (
                                             <div key={i} className="soft-card subject-tag" style={{
                                                 padding: '0.35rem 0.75rem', background: 'var(--bg-main)',
                                                 display: 'flex', alignItems: 'center', gap: '0.4rem',
-                                                fontSize: '0.7rem', fontWeight: '900', color: 'var(--primary)'
+                                                fontSize: '0.7rem', fontWeight: '600', color: 'var(--primary)',
+                                                borderRadius: '8px'
                                             }}>
                                                 {sub}
                                                 <X size={12} style={{ cursor: 'pointer', color: '#dc2626' }}
@@ -3582,7 +3612,7 @@ const AdminPanel = () => {
                                 </div>
 
                                 <button onClick={() => setShowSaveModal(true)} disabled={saving} className="btn-pill btn-dark"
-                                    style={{ height: '52px', fontSize: '1rem', width: '100%', fontWeight: '950', background: 'var(--primary)', boxShadow: '0 10px 20px rgba(0,0,0,0.1)' }}>
+                                    style={{ height: '52px', fontSize: '0.95rem', width: '100%', fontWeight: '650', background: 'var(--primary)', boxShadow: '0 10px 20px rgba(0,0,0,0.1)', borderRadius: '14px' }}>
                                     {saving ? <ButtonLoader /> : <Save size={18} />}
                                     {saving ? 'UPDATING...' : 'SAVE & APPLY CUSTOMIZATION'}
                                 </button>
@@ -3592,14 +3622,14 @@ const AdminPanel = () => {
                             <div className="admin-preview-sticky">
                                 <div style={{ marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                     <div style={{ width: '8px', height: '8px', background: '#10b981', borderRadius: '50%' }} />
-                                    <span style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', textTransform: 'uppercase' }}>High-Fidelity Preview</span>
+                                    <span style={{ fontSize: '0.65rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase' }}>High-Fidelity Preview</span>
                                 </div>
 
                                 <div className="soft-card" style={{
                                     padding: '0',
                                     overflow: 'hidden',
                                     background: siteConfig.bgColor,
-                                    borderRadius: '0',
+                                    borderRadius: '16px',
                                     border: '3px solid rgba(255,255,255,0.2)',
                                     boxShadow: '0 20px 40px rgba(0,0,0,0.08)',
                                     fontFamily: siteConfig.fontFamily
@@ -3607,20 +3637,20 @@ const AdminPanel = () => {
                                     {/* Mock Header */}
                                     <div style={{ padding: '1rem', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(0,0,0,0.05)' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                            <div style={{ width: '24px', height: '24px', background: siteConfig.primaryColor, borderRadius: '0' }} />
-                                            <span style={{ fontWeight: '950', fontSize: '0.85rem', color: siteConfig.primaryColor }}>{siteConfig.siteName}</span>
+                                            <div style={{ width: '24px', height: '24px', background: siteConfig.primaryColor, borderRadius: '6px' }} />
+                                            <span style={{ fontWeight: '700', fontSize: '0.85rem', color: siteConfig.primaryColor }}>{siteConfig.siteName}</span>
                                         </div>
                                         <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: 'var(--bg-main)' }} />
                                     </div>
 
                                     {/* Mock Hero */}
                                     <div style={{ padding: '2rem 1rem', textAlign: 'center' }}>
-                                        <span style={{ fontSize: '0.55rem', fontWeight: '950', color: siteConfig.accentColor, letterSpacing: '1px' }}>{siteConfig.brandingTagline}</span>
-                                        <h3 style={{ fontSize: '1.25rem', fontWeight: '950', color: siteConfig.primaryColor, marginTop: '8px', marginInline: 'auto', maxWidth: '200px', lineHeight: 1.2 }}>{siteConfig.heroTitle}</h3>
-                                        <p style={{ fontSize: '0.45rem', fontWeight: '600', color: 'var(--text-muted)', marginTop: '4px' }}>{siteConfig.heroSubtitle}</p>
+                                        <span style={{ fontSize: '0.55rem', fontWeight: '650', color: siteConfig.accentColor, letterSpacing: '1px' }}>{siteConfig.brandingTagline}</span>
+                                        <h3 style={{ fontSize: '1.25rem', fontWeight: '700', color: siteConfig.primaryColor, marginTop: '8px', marginInline: 'auto', maxWidth: '200px', lineHeight: 1.2 }}>{siteConfig.heroTitle}</h3>
+                                        <p style={{ fontSize: '0.45rem', fontWeight: '450', color: 'var(--text-muted)', marginTop: '4px' }}>{siteConfig.heroSubtitle}</p>
                                         <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center', marginTop: '1.25rem' }}>
-                                            <div style={{ padding: '0.6rem 1.25rem', background: siteConfig.primaryColor, color: '#fff', borderRadius: '100px', fontSize: '0.65rem', fontWeight: '900' }}>Get Started</div>
-                                            <div style={{ padding: '0.6rem 1.25rem', background: '#fff', color: siteConfig.primaryColor, borderRadius: '100px', border: `1px solid ${siteConfig.primaryColor}`, fontSize: '0.65rem', fontWeight: '900' }}>Explore</div>
+                                            <div style={{ padding: '0.6rem 1.25rem', background: siteConfig.primaryColor, color: '#fff', borderRadius: '100px', fontSize: '0.65rem', fontWeight: '600' }}>Get Started</div>
+                                            <div style={{ padding: '0.6rem 1.25rem', background: '#fff', color: siteConfig.primaryColor, borderRadius: '100px', border: `1px solid ${siteConfig.primaryColor}`, fontSize: '0.65rem', fontWeight: '600' }}>Explore</div>
                                         </div>
                                     </div>
 
@@ -3629,18 +3659,18 @@ const AdminPanel = () => {
                                         {[1, 2].map(i => (
                                             <div key={i} style={{
                                                 background: '#fff', padding: '0.75rem',
-                                                borderRadius: '0',
+                                                borderRadius: '10px',
                                                 boxShadow: '0 4px 10px rgba(0,0,0,0.02)'
                                             }}>
-                                                <div style={{ height: '40px', background: 'var(--bg-main)', borderRadius: '0', marginBottom: '0.5rem' }} />
-                                                <div style={{ height: '8px', width: '70%', background: 'var(--bg-main)', borderRadius: '0' }} />
+                                                <div style={{ height: '40px', background: 'var(--bg-main)', borderRadius: '6px', marginBottom: '0.5rem' }} />
+                                                <div style={{ height: '8px', width: '70%', background: 'var(--bg-main)', borderRadius: '4px' }} />
                                             </div>
                                         ))}
                                     </div>
                                 </div>
 
-                                <p style={{ fontSize: '0.6rem', color: 'var(--text-muted)', marginTop: '1rem', textAlign: 'center', fontWeight: '700', padding: '0 1rem', lineHeight: 1.4 }}>
-                                    This preview reflects the current Industrial UI Tokens (Edges: SHARP, Font: {siteConfig.fontFamily.split(',')[0].replace(/'/g, '')})
+                                <p style={{ fontSize: '0.6rem', color: 'var(--text-muted)', marginTop: '1rem', textAlign: 'center', fontWeight: '500', padding: '0 1rem', lineHeight: 1.4 }}>
+                                    This preview reflects the current Modern UI Tokens (Edges: SMOOTH, Font: {siteConfig.fontFamily.split(',')[0].replace(/'/g, '')})
                                 </p>
                             </div>
                         </div>
@@ -3653,18 +3683,18 @@ const AdminPanel = () => {
                     {userToEdit && (
                         <div style={{ position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.7)', backdropFilter: 'blur(12px)', zIndex: 10000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
                             <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                                className="soft-card" style={{ padding: '0', width: '100%', maxWidth: '440px', overflow: 'hidden', boxShadow: '0 30px 60px rgba(0,0,0,0.15)', borderRadius: '0' }}>
+                                className="soft-card" style={{ padding: '0', width: '100%', maxWidth: '440px', overflow: 'hidden', boxShadow: '0 30px 60px rgba(0,0,0,0.15)', borderRadius: '20px' }}>
 
                                 {/* Modal Header */}
                                 <div style={{ padding: '1.5rem', background: 'linear-gradient(135deg, var(--bg-main) 0%, #fff 100%)', borderBottom: '1px solid rgba(0,0,0,0.05)', position: 'relative' }}>
                                     <button onClick={() => setUserToEdit(null)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}><X size={20} /></button>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                                        <div style={{ width: '50px', height: '50px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.25rem', fontWeight: '900', color: 'var(--primary)' }}>
+                                        <div style={{ width: '50px', height: '50px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.25rem', fontWeight: '700', color: 'var(--primary)' }}>
                                             {(userToEdit.name || userToEdit.email || '?')[0].toUpperCase()}
                                         </div>
                                         <div>
-                                            <h2 style={{ fontSize: '1.1rem', fontWeight: '900', color: 'var(--primary)', lineHeight: 1.2 }}>{userToEdit.name || 'Anonymous'}</h2>
-                                            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '600' }}>{userToEdit.email}</p>
+                                            <h2 style={{ fontSize: '1.1rem', fontWeight: '700', color: 'var(--primary)', lineHeight: 1.2 }}>{userToEdit.name || 'Anonymous'}</h2>
+                                            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '450' }}>{userToEdit.email}</p>
                                         </div>
                                     </div>
                                 </div>
@@ -3676,46 +3706,32 @@ const AdminPanel = () => {
                                         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
                                             <input
                                                 type="number"
-                                                defaultValue={userToEdit.credits || 0}
-                                                id="admin-credit-input"
+                                                value={editUserForm.credits}
+                                                onChange={e => setEditUserForm(p => ({ ...p, credits: parseInt(e.target.value) || 0 }))}
                                                 className="soft-input"
-                                                style={{ flex: 1, height: '42px', fontSize: '0.9rem', fontWeight: '800' }}
+                                                style={{ flex: 1, height: '42px', fontSize: '0.9rem', fontWeight: '600', borderRadius: '10px' }}
                                             />
                                             <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                                <button onClick={() => {
-                                                    const val = parseInt(document.getElementById('admin-credit-input').value);
-                                                    document.getElementById('admin-credit-input').value = val + 5;
-                                                }} className="soft-card" style={{ width: '36px', height: '36px', borderRadius: '0', fontSize: '0.7rem', fontWeight: '900', color: '#10b981' }}>+5</button>
-                                                <button onClick={() => {
-                                                    const val = parseInt(document.getElementById('admin-credit-input').value);
-                                                    document.getElementById('admin-credit-input').value = Math.max(0, val - 5);
-                                                }} className="soft-card" style={{ width: '36px', height: '36px', borderRadius: '0', fontSize: '0.7rem', fontWeight: '900', color: '#dc2626' }}>-5</button>
+                                                <button onClick={() => setEditUserForm(p => ({ ...p, credits: (p.credits || 0) + 5 }))} className="soft-card" style={{ width: '36px', height: '36px', borderRadius: '8px', fontSize: '0.7rem', fontWeight: '700', color: '#10b981' }}>+5</button>
+                                                <button onClick={() => setEditUserForm(p => ({ ...p, credits: Math.max(0, (p.credits || 0) - 5) }))} className="soft-card" style={{ width: '36px', height: '36px', borderRadius: '8px', fontSize: '0.7rem', fontWeight: '700', color: '#dc2626' }}>-5</button>
                                             </div>
                                         </div>
                                     </div>
 
                                     {/* Verification Status */}
-                                    <div style={{ padding: '1rem', background: 'var(--bg-main)', borderRadius: '0', boxShadow: 'var(--shadow-inset)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <div style={{ padding: '1rem', background: 'var(--bg-main)', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                         <div>
-                                            <p style={{ fontSize: '0.85rem', fontWeight: '850', color: 'var(--primary)' }}>Identity Verification</p>
-                                            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '600' }}>Enable "Verified" badge for this user.</p>
+                                            <p style={{ fontSize: '0.85rem', fontWeight: '650', color: 'var(--primary)' }}>Identity Verification</p>
+                                            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '450' }}>Enable "Verified" badge for this user.</p>
                                         </div>
                                         <button
-                                            onClick={() => {
-                                                const btn = document.getElementById('admin-verify-btn');
-                                                const active = btn.dataset.active === 'true';
-                                                btn.dataset.active = !active;
-                                                btn.style.background = !active ? '#10b981' : '#cdd5db';
-                                                btn.children[0].style.left = !active ? '26px' : '3px';
-                                            }}
-                                            id="admin-verify-btn"
-                                            data-active={userToEdit.verified}
+                                            onClick={() => setEditUserForm(p => ({ ...p, verified: !p.verified }))}
                                             style={{
                                                 width: '52px', height: '28px', borderRadius: '50px', position: 'relative', border: 'none', cursor: 'pointer',
-                                                background: userToEdit.verified ? '#10b981' : '#cdd5db', transition: 'all 0.3s'
+                                                background: editUserForm.verified ? '#10b981' : '#cdd5db', transition: 'all 0.3s'
                                             }}
                                         >
-                                            <span style={{ position: 'absolute', top: '3px', left: userToEdit.verified ? '26px' : '3px', width: '22px', height: '22px', borderRadius: '50%', background: '#fff', transition: 'all 0.3s', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }} />
+                                            <span style={{ position: 'absolute', top: '3px', left: editUserForm.verified ? '26px' : '3px', width: '22px', height: '22px', borderRadius: '50%', background: '#fff', transition: 'all 0.3s', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }} />
                                         </button>
                                     </div>
 
@@ -3723,29 +3739,26 @@ const AdminPanel = () => {
                                     <div>
                                         <label style={labelStyle}>Internal Admin Note</label>
                                         <textarea
-                                            id="admin-user-note"
-                                            defaultValue={userToEdit.adminNote || ''}
+                                            value={editUserForm.adminNote}
+                                            onChange={e => setEditUserForm(p => ({ ...p, adminNote: e.target.value }))}
                                             placeholder="Keep a private note about this user..."
                                             className="soft-input"
-                                            style={{ width: '100%', minHeight: '80px', borderRadius: '0', paddingTop: '0.75rem', fontSize: '0.82rem', resize: 'none' }}
+                                            style={{ width: '100%', minHeight: '80px', borderRadius: '10px', paddingTop: '0.75rem', fontSize: '0.82rem', resize: 'none', fontWeight: '500' }}
                                         />
                                     </div>
 
                                     {/* Footer Actions */}
                                     <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
-                                        <button onClick={() => setUserToEdit(null)} className="btn-pill" style={{ flex: 1, height: '48px', justifyContent: 'center', background: 'var(--bg-main)', color: 'var(--text-muted)', fontWeight: '800', borderRadius: '0' }}>Cancel</button>
+                                        <button onClick={() => setUserToEdit(null)} className="btn-pill" style={{ flex: 1, height: '48px', justifyContent: 'center', background: 'var(--bg-main)', color: 'var(--text-muted)', fontWeight: '600', borderRadius: '12px' }}>Cancel</button>
                                         <button
                                             onClick={() => {
-                                                const updatedCredits = parseInt(document.getElementById('admin-credit-input').value);
-                                                const updatedVerified = document.getElementById('admin-verify-btn').dataset.active === 'true';
-                                                const updatedNote = document.getElementById('admin-user-note').value;
                                                 handleSaveUserDetails({
-                                                    credits: updatedCredits,
-                                                    verified: updatedVerified,
-                                                    adminNote: updatedNote
+                                                    credits: editUserForm.credits,
+                                                    verified: editUserForm.verified,
+                                                    adminNote: editUserForm.adminNote
                                                 });
                                             }}
-                                            className="btn-pill btn-dark" style={{ flex: 1, height: '48px', justifyContent: 'center', fontWeight: '800', borderRadius: '0' }}
+                                            className="btn-pill btn-dark" style={{ flex: 1, height: '48px', justifyContent: 'center', fontWeight: '600', borderRadius: '12px' }}
                                         >
                                             Save Changes
                                         </button>
@@ -3760,7 +3773,7 @@ const AdminPanel = () => {
                     {selectedUserDetails && (
                         <div style={{ position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.7)', backdropFilter: 'blur(12px)', zIndex: 10000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
                             <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                                className="soft-card" style={{ padding: '0', width: '100%', maxWidth: '440px', overflow: 'hidden', boxShadow: '0 30px 60px rgba(0,0,0,0.15)', borderRadius: '0' }}>
+                                className="soft-card" style={{ padding: '0', width: '100%', maxWidth: '440px', overflow: 'hidden', boxShadow: '0 30px 60px rgba(0,0,0,0.15)', borderRadius: '20px' }}>
 
                                 <div style={{ padding: '1.5rem', background: 'linear-gradient(135deg, var(--bg-main) 0%, #fff 100%)', borderBottom: '1px solid rgba(0,0,0,0.05)', position: 'relative' }}>
                                     <button onClick={() => setSelectedUserDetails(null)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}><X size={20} /></button>
@@ -3771,52 +3784,53 @@ const AdminPanel = () => {
                                                 alt={`${selectedUserDetails.name || 'User'}'s profile picture`}
                                                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                                                 onError={(e) => { e.target.src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(selectedUserDetails.email || selectedUserDetails.id)}`; }}
+                                                loading="lazy"
                                             />
                                         </div>
                                         <div>
-                                            <h2 style={{ fontSize: '1.25rem', fontWeight: '900', color: 'var(--primary)', lineHeight: 1.2, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                            <h2 style={{ fontSize: '1.25rem', fontWeight: '700', color: 'var(--primary)', lineHeight: 1.2, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px', display: 'inline-block' }}>{selectedUserDetails.name || 'Anonymous'}</span>
                                                 {selectedUserDetails.verified && <VerifiedBadge size={14} />}
                                             </h2>
-                                            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>{selectedUserDetails.email}</p>
+                                            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: '450', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>{selectedUserDetails.email}</p>
                                         </div>
                                     </div>
                                 </div>
 
                                 <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                                        <div style={{ background: 'var(--bg-main)', padding: '1rem', borderRadius: '0', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
-                                            <p style={{ fontSize: '1.2rem', fontWeight: '950', color: 'var(--primary)' }}>{selectedUserDetails.credits || 0}</p>
-                                            <p style={{ fontSize: '0.6rem', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Credits</p>
+                                        <div style={{ background: 'var(--bg-main)', padding: '1rem', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
+                                            <p style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--primary)' }}>{selectedUserDetails.credits || 0}</p>
+                                            <p style={{ fontSize: '0.6rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Credits</p>
                                         </div>
-                                        <div style={{ background: 'var(--bg-main)', padding: '1rem', borderRadius: '0', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
-                                            <p style={{ fontSize: '1.2rem', fontWeight: '950', color: '#6366f1' }}>{selectedUserDetails.noteCount || 0}</p>
-                                            <p style={{ fontSize: '0.6rem', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Uploads</p>
+                                        <div style={{ background: 'var(--bg-main)', padding: '1rem', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', textAlign: 'center' }}>
+                                            <p style={{ fontSize: '1.2rem', fontWeight: '700', color: '#6366f1' }}>{selectedUserDetails.noteCount || 0}</p>
+                                            <p style={{ fontSize: '0.6rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Uploads</p>
                                         </div>
                                     </div>
 
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.85rem', background: 'var(--bg-main)', borderRadius: '0' }}>
-                                            <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--text-muted)' }}>Status</span>
-                                            <span style={{ fontSize: '0.75rem', fontWeight: '900', color: selectedUserDetails.reports >= 5 ? '#dc2626' : '#10b981' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.85rem', background: 'var(--bg-main)', borderRadius: '10px' }}>
+                                            <span style={{ fontSize: '0.75rem', fontWeight: '500', color: 'var(--text-muted)' }}>Status</span>
+                                            <span style={{ fontSize: '0.75rem', fontWeight: '650', color: selectedUserDetails.reports >= 5 ? '#dc2626' : '#10b981' }}>
                                                 {selectedUserDetails.reports >= 5 ? 'Suspended' : 'In Good Standing'}
                                             </span>
                                         </div>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.85rem', background: 'var(--bg-main)', borderRadius: '0' }}>
-                                            <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--text-muted)' }}>Joined</span>
-                                            <span style={{ fontSize: '0.75rem', fontWeight: '900', color: 'var(--text-main)' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.85rem', background: 'var(--bg-main)', borderRadius: '10px' }}>
+                                            <span style={{ fontSize: '0.75rem', fontWeight: '500', color: 'var(--text-muted)' }}>Joined</span>
+                                            <span style={{ fontSize: '0.75rem', fontWeight: '650', color: 'var(--text-main)' }}>
                                                 {selectedUserDetails.createdAt ? new Date(selectedUserDetails.createdAt.toMillis ? selectedUserDetails.createdAt.toMillis() : selectedUserDetails.createdAt).toLocaleDateString() : 'Unknown'}
                                             </span>
                                         </div>
                                         {selectedUserDetails.adminNote && (
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', padding: '0.85rem', background: 'rgba(245, 158, 11, 0.1)', borderRadius: '0', borderLeft: '3px solid #f59e0b' }}>
-                                                <span style={{ fontSize: '0.65rem', fontWeight: '950', textTransform: 'uppercase', color: '#f59e0b' }}>Admin Note</span>
-                                                <p style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--text-main)', margin: 0 }}>{selectedUserDetails.adminNote}</p>
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', padding: '0.85rem', background: 'rgba(245, 158, 11, 0.1)', borderRadius: '10px', borderLeft: '3px solid #f59e0b' }}>
+                                                <span style={{ fontSize: '0.65rem', fontWeight: '650', textTransform: 'uppercase', color: '#f59e0b' }}>Admin Note</span>
+                                                <p style={{ fontSize: '0.75rem', fontWeight: '450', color: 'var(--text-main)', margin: 0 }}>{selectedUserDetails.adminNote}</p>
                                             </div>
                                         )}
                                     </div>
 
-                                    <button onClick={() => setSelectedUserDetails(null)} className="btn-pill btn-dark" style={{ width: '100%', height: '48px', justifyContent: 'center', fontWeight: '800', borderRadius: '0' }}>
+                                    <button onClick={() => setSelectedUserDetails(null)} className="btn-pill btn-dark" style={{ width: '100%', height: '48px', justifyContent: 'center', fontWeight: '600', borderRadius: '12px' }}>
                                         Close Details
                                     </button>
                                 </div>
@@ -3829,22 +3843,22 @@ const AdminPanel = () => {
                     {targetedUser && (
                         <div style={{ position: 'fixed', inset: 0, background: 'rgba(255,255,255,0.7)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
                             <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
-                                className="soft-card" style={{ padding: '2rem', width: '100%', maxWidth: '400px', position: 'relative', boxShadow: '0 20px 40px rgba(0,0,0,0.2)' }}>
+                                className="soft-card" style={{ padding: '2rem', width: '100%', maxWidth: '400px', position: 'relative', boxShadow: '0 20px 40px rgba(0,0,0,0.2)', borderRadius: '20px' }}>
                                 <button onClick={() => { setTargetedUser(null); setDirectMsg(''); }} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}><X size={20} /></button>
-                                <h2 style={{ fontSize: '1.25rem', fontWeight: '900', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}><MessageSquare size={18} color="var(--primary)" /> Direct Message</h2>
-                                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1.25rem', fontWeight: '500' }}>To: {targetedUser.name || targetedUser.email}</p>
+                                <h2 style={{ fontSize: '1.25rem', fontWeight: '700', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}><MessageSquare size={18} color="var(--primary)" /> Direct Message</h2>
+                                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1.25rem', fontWeight: '450' }}>To: {targetedUser.name || targetedUser.email}</p>
 
                                 <textarea
                                     value={directMsg}
                                     onChange={e => setDirectMsg(e.target.value)}
                                     placeholder="Write your message..."
                                     className="soft-input"
-                                    style={{ ...inpStyle, width: '100%', minHeight: '100px', borderRadius: '14px', paddingTop: '1rem', resize: 'vertical', marginBottom: '1.25rem', fontSize: '0.9rem' }}
+                                    style={{ ...inpStyle, width: '100%', minHeight: '100px', borderRadius: '12px', paddingTop: '1rem', resize: 'vertical', marginBottom: '1.25rem', fontSize: '0.85rem' }}
                                 />
 
                                 <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                    <button onClick={() => { setTargetedUser(null); setDirectMsg(''); }} className="btn-pill" style={{ flex: 1, padding: '0.75rem', background: 'var(--bg-main)', color: 'var(--text-muted)', fontWeight: '700', justifyContent: 'center' }}>Cancel</button>
-                                    <button onClick={() => setShowDMConfirm(true)} disabled={!directMsg.trim()} className="btn-pill btn-dark" style={{ flex: 1, padding: '0.75rem', fontWeight: '800', justifyContent: 'center' }}>Send Message</button>
+                                    <button onClick={() => { setTargetedUser(null); setDirectMsg(''); }} className="btn-pill" style={{ flex: 1, padding: '0.75rem', background: 'var(--bg-main)', color: 'var(--text-muted)', fontWeight: '600', justifyContent: 'center', borderRadius: '12px' }}>Cancel</button>
+                                    <button onClick={() => setShowDMConfirm(true)} disabled={!directMsg.trim()} className="btn-pill btn-dark" style={{ flex: 1, padding: '0.75rem', fontWeight: '600', justifyContent: 'center', borderRadius: '12px' }}>Send Message</button>
                                 </div>
                             </motion.div>
                         </div>
@@ -3975,13 +3989,6 @@ const AdminPanel = () => {
                         <Toast key="toast" msg={toast.msg} type={toast.type} />
                     )}
                 </AnimatePresence>
-
-                {/* Toast */}
-                <AnimatePresence>
-                    {toast && (
-                        <Toast key="toast" msg={toast.msg} type={toast.type} />
-                    )}
-                </AnimatePresence>
             </div> {/* Close admin-main-viewport */}
         </div> {/* Close admin-content-area */}
 
@@ -4007,11 +4014,11 @@ const AdminPanel = () => {
 
 /* ── Shared input styles ── */
 const labelStyle = {
-    fontSize: '0.7rem', fontWeight: '800', textTransform: 'uppercase',
+    fontSize: '0.7rem', fontWeight: '600', textTransform: 'uppercase',
     letterSpacing: '0.8px', color: 'var(--text-muted)', marginBottom: '0.4rem', display: 'block'
 };
 const inpStyle = {
-    borderRadius: '16px', paddingLeft: '1rem', fontSize: '0.9rem'
+    borderRadius: '12px', paddingLeft: '1rem', fontSize: '0.85rem', fontWeight: '500'
 };
 
 export default AdminPanel;

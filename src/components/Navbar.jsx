@@ -1,13 +1,13 @@
-import React, { useState, useRef, useEffect, memo } from 'react';
+import React, { useState, useEffect, useMemo, memo } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { BookOpen, Upload, User, LogOut, Home, Shield, Zap, Trophy, Bell, AlertTriangle, Download, MessageSquare, Search, LayoutGrid, HelpCircle } from 'lucide-react';
+import { Upload, Shield, Zap, Trophy, Bell, MessageSquare, Search, LayoutGrid, HelpCircle } from 'lucide-react';
 import Avatar from './Avatar';
 import { useConfig } from '../context/ConfigContext';
 import { ConfirmModal } from './Feedback';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { collection, query, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { motion, AnimatePresence } from 'framer-motion';
+import { getPrefetchProps } from '../routes/routeLoaders';
 
 const ADMIN_EMAIL = 'mrsipun476@gmail.com';
 
@@ -36,47 +36,46 @@ const Navbar = ({ hidden }) => {
     }, []);
 
     const [scheduledPending, setScheduledPending] = useState([]);
-    const [currentTime, setCurrentTime] = useState(Date.now());
+    const [currentTime, setCurrentTime] = useState(() => Date.now());
 
-    // Tick for time-sensitive releases
+    // Tick only when scheduled broadcasts exist
     useEffect(() => {
-        const timer = setInterval(() => setCurrentTime(Date.now()), 15000); // Higher frequency tick
+        if (!scheduledPending.length) return undefined;
+        const timer = setInterval(() => setCurrentTime(Date.now()), 30000);
         return () => clearInterval(timer);
-    }, []);
+    }, [scheduledPending.length]);
 
     useEffect(() => {
         if (!currentUser) return;
-        // Fetch all pending broadcasts and filter in JS to avoid index issues
         const q = query(collection(db, 'scheduled_broadcasts'));
         return onSnapshot(q, s => {
             setScheduledPending(s.docs.map(d => ({ ...d.data(), id: d.id })));
         });
     }, [currentUser]);
 
-    const notifications = [
-        ...(userProfile?.notifications || []),
-        ...scheduledPending.filter(d => {
-            // 1. Must be a pulse (not a modal)
-            if (d.isModal) return false;
-            // 2. Must be scheduled for now or past
-            if (!d.scheduledTime || d.scheduledTime > currentTime) return false;
-            // 3. Must match audience target
-            if (d.target === 'verified' && !userProfile?.verified) return false;
-            if (d.target === 'new') {
-                const isNew = userProfile?.createdAt && (Date.now() - userProfile.createdAt.toMillis()) < 604800000;
-                if (!isNew) return false;
-            }
-            return true;
-        })
-    ]
-        .filter((n, index, self) => self.findIndex(t => t.id === n.id) === index)
-        .sort((a, b) => {
-            const timeA = a.scheduledTime || new Date(a.time).getTime();
-            const timeB = b.scheduledTime || new Date(b.time).getTime();
-            return timeB - timeA;
-        })
-        .slice(0, 50);
-    const unreadCount = notifications.filter(n => !n.read).length;
+    const unreadCount = useMemo(() => {
+        const list = [
+            ...(userProfile?.notifications || []),
+            ...scheduledPending.filter(d => {
+                if (d.isModal) return false;
+                if (!d.scheduledTime || d.scheduledTime > currentTime) return false;
+                if (d.target === 'verified' && !userProfile?.verified) return false;
+                if (d.target === 'new') {
+                    const isNew = userProfile?.createdAt && (currentTime - userProfile.createdAt.toMillis()) < 604800000;
+                    if (!isNew) return false;
+                }
+                return true;
+            })
+        ];
+        const seen = new Set();
+        let unread = 0;
+        for (const n of list) {
+            if (seen.has(n.id)) continue;
+            seen.add(n.id);
+            if (!n.read) unread += 1;
+        }
+        return unread;
+    }, [userProfile?.notifications, userProfile?.verified, userProfile?.createdAt, scheduledPending, currentTime]);
 
     const handleConfirmLogout = async () => {
         try {
@@ -190,7 +189,8 @@ const Navbar = ({ hidden }) => {
                 boxShadow: '5px 5px 10px rgba(0, 0, 0, 0.15), inset 0 4px 10px rgba(255, 255, 255, 1)',
                 gap: '1rem'
             }}>
-                <Link to="/" className="nav-brand-link" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0, textDecoration: 'none' }}>
+                <Link to="/" className="nav-brand-link" 
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0, textDecoration: 'none' }}>
 
                     {/* ── Logo Icon Wrap ── */}
                     <div className="nav-logo-wrap" style={{
@@ -244,37 +244,41 @@ const Navbar = ({ hidden }) => {
 
                 {/* Desktop links */}
                 <div style={{ display: 'flex', gap: 'var(--nav-gap)', alignItems: 'center' }}>
-                    <Link to="/" className="hide-on-mobile nav-link-depth" style={{
+                    <Link to="/" {...getPrefetchProps('/')} className="hide-on-mobile nav-link-depth" 
+                        style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/') ? 'var(--primary)' : 'var(--text-muted)',
                         background: isActive('/') ? '#ffffff' : 'transparent',
                         boxShadow: isActive('/') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
                         border: isActive('/') ? '1px solid rgba(0,0,0,0.02)' : '1px solid transparent',
-                        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
+                        transition: 'background 0.14s ease, color 0.14s ease, transform 0.12s ease'
                     }}>Browse</Link>
 
-                    <Link to="/search" className="hide-on-mobile nav-link-depth" style={{
+                    <Link to="/search" {...getPrefetchProps('/search')} className="hide-on-mobile nav-link-depth" 
+                        style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/search') ? 'var(--primary)' : 'var(--text-muted)',
                         background: isActive('/search') ? '#ffffff' : 'transparent',
                         boxShadow: isActive('/search') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
                         border: isActive('/search') ? '1px solid rgba(0,0,0,0.02)' : '1px solid transparent',
-                        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', alignItems: 'center', gap: '0.4rem'
+                        transition: 'background 0.14s ease, color 0.14s ease, transform 0.12s ease', display: 'flex', alignItems: 'center', gap: '0.4rem'
                     }}><Search size={14} /> Search</Link>
 
-                    <Link to="/bounties" className="hide-on-mobile nav-link-depth" style={{
+                    <Link to="/bounties" {...getPrefetchProps('/bounties')} className="hide-on-mobile nav-link-depth" 
+                        style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/bounties') ? 'var(--primary)' : 'var(--text-muted)',
                         background: isActive('/bounties') ? '#ffffff' : 'transparent',
                         boxShadow: isActive('/bounties') ? '0 8px 16px -4px rgba(0,0,0,0.1), 0 4px 8px -2px rgba(0,0,0,0.05), inset 0 2px 4px rgba(255,255,255,1)' : '0 2px 4px transparent',
                         border: isActive('/bounties') ? '1px solid rgba(0,0,0,0.02)' : '1px solid transparent',
-                        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', alignItems: 'center', gap: '0.4rem'
+                        transition: 'background 0.15s ease, color 0.15s ease', display: 'flex', alignItems: 'center', gap: '0.4rem'
                     }}><HelpCircle size={14} /> Bounties</Link>
 
-                    <Link to="/workspace" className="hide-on-mobile nav-link-depth" style={{
+                    <Link to="/workspace" {...getPrefetchProps('/workspace')} className="hide-on-mobile nav-link-depth" 
+                        style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
                         color: isActive('/workspace') ? 'var(--primary)' : 'var(--text-muted)',
@@ -304,7 +308,8 @@ const Navbar = ({ hidden }) => {
                     </Link>
 
                     {showLeaderboard && (
-                        <Link to="/rank" className="hide-on-mobile nav-link-depth" style={{
+                        <Link to="/rank" {...getPrefetchProps('/rank')} className="hide-on-mobile nav-link-depth" 
+                            style={{
                             padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                             fontWeight: '800', fontSize: 'var(--nav-font-size)',
                             color: isActive('/rank') ? '#f59e0b' : 'var(--text-muted)',
@@ -318,7 +323,7 @@ const Navbar = ({ hidden }) => {
                     {currentUser ? (
                         <>
                             {currentUser.email === ADMIN_EMAIL && (
-                                <Link to="/admin" className="hide-on-mobile" style={{
+                                <Link to="/admin" {...getPrefetchProps('/admin')} className="hide-on-mobile" style={{
                                     padding: '0.5rem 1rem',
                                     borderRadius: 'var(--radius-pill)',
                                     fontWeight: '700', fontSize: '0.8rem',
@@ -330,7 +335,8 @@ const Navbar = ({ hidden }) => {
                                     <Shield size={14} /> Console
                                 </Link>
                             )}
-                            <Link to="/credits" style={{
+                            <Link to="/credits" {...getPrefetchProps('/credits')}
+                                style={{
                                 display: 'flex', alignItems: 'center', gap: '6px',
                                 background: 'linear-gradient(135deg, #ecfdf5, #d1fae5)',
                                 color: '#059669', padding: '0.45rem 1rem', borderRadius: '50px',
@@ -344,12 +350,13 @@ const Navbar = ({ hidden }) => {
                                 title="Manage Credits">
                                 <Zap size={14} fill="currentColor" /> {userProfile?.credits ?? 5}
                             </Link>
-                            <Link to="/upload" className="hide-on-mobile btn-pill btn-dark" style={{ padding: 'var(--nav-padding-y) var(--nav-padding-x)', fontSize: 'var(--nav-font-size)' }}>
+                            <Link to="/upload" {...getPrefetchProps('/upload')} className="hide-on-mobile btn-pill btn-dark" 
+                                style={{ padding: 'var(--nav-padding-y) var(--nav-padding-x)', fontSize: 'var(--nav-font-size)' }}>
                                 <Upload size={15} /> Upload
                             </Link>
 
                             {/* Messages Link */}
-                            <Link to="/messages"
+                            <Link to="/messages" {...getPrefetchProps('/messages')}
                                 style={{
                                     position: 'relative', width: '36px', height: '36px', borderRadius: '50%',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -374,7 +381,7 @@ const Navbar = ({ hidden }) => {
                             </Link>
 
                             {/* Notification Bell */}
-                            <Link to="/notifications"
+                            <Link to="/notifications" {...getPrefetchProps('/notifications')}
                                 style={{
                                     position: 'relative', width: '36px', height: '36px', borderRadius: '50%',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -397,7 +404,7 @@ const Navbar = ({ hidden }) => {
                                     </span>
                                 )}
                             </Link>
-                            <Link to="/profile">
+                            <Link to="/profile" {...getPrefetchProps('/profile')}>
                                 <Avatar
                                     src={currentUser?.photoURL || userProfile?.profilePic || userProfile?.photoURL}
                                     name={userProfile?.name || currentUser?.displayName}
@@ -408,7 +415,8 @@ const Navbar = ({ hidden }) => {
 
                         </>
                     ) : (
-                        <Link to="/login" className="btn-pill btn-dark" style={{ padding: '0.55rem 1.25rem', fontSize: '0.875rem' }}>
+                        <Link to="/login" className="btn-pill btn-dark" 
+                            style={{ padding: '0.55rem 1.25rem', fontSize: '0.875rem' }}>
                             Get Started
                         </Link>
                     )}

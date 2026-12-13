@@ -6,10 +6,7 @@ Disallow: /admin
 Disallow: /admin/
 Disallow: /dashboard
 
-# Block legacy note ID route (redirects to /notes/:slug — causes redirect signal in GSC)
-Disallow: /note/
-
-# Block private/auth-required routes (save crawl budget for real content)
+# Block private/auth-required routes (save crawl budget for public notes & tools)
 Disallow: /login
 Disallow: /signup
 Disallow: /profile

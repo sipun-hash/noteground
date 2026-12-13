@@ -1,5 +1,5 @@
-import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigationType } from 'react-router-dom';
+import React, { Suspense, lazy } from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigationType, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ConfigProvider, useConfig } from './context/ConfigContext';
 import { NotesProvider } from './context/NotesContext';
@@ -8,52 +8,76 @@ import BottomBar from './components/BottomBar';
 import Banner from './components/Banner';
 import Home from './pages/Home';
 import AuthPage from './pages/AuthPage';
-import Upload from './pages/Upload';
-import Profile from './pages/Profile';
 import NoteDetails from './pages/NoteDetails';
-import AdminPanel from './pages/AdminPanel';
-import Leaderboard from './pages/Leaderboard';
-import Notifications from './pages/Notifications';
-import Messages from './pages/Messages';
-import ChatRoom from './pages/ChatRoom';
-import ManageCredits from './pages/ManageCredits';
-import Maintenance from './pages/Maintenance';
 import SearchPage from './pages/Search';
-import MigrateSlugs from './pages/MigrateSlugs';
-import Support from './pages/Support';
-import PrivacyPolicy from './pages/PrivacyPolicy';
-import Guidelines from './pages/Guidelines';
-import Suspended from './pages/Suspended';
-import NotFound from './pages/NotFound';
-import Activity from './pages/Activity';
-import Settings from './pages/Settings';
-import Workspace from './pages/Workspace';
-import PdfRearrange from './pages/tools/PdfRearrange';
-import PdfMerge from './pages/tools/PdfMerge';
-import PdfSplit from './pages/tools/PdfSplit';
-import PdfToImg from './pages/tools/PdfToImg';
-import ImgToPdf from './pages/tools/ImgToPdf';
-import Scanner from './pages/tools/Scanner';
-import MicroPdf from './pages/tools/MicroPdf';
-import ImgCompressor from './pages/tools/ImgCompressor';
-import PdfCompressor from './pages/tools/PdfCompressor';
-
-import PdfUnlock from './pages/tools/PdfUnlock';
-import PdfProtect from './pages/tools/PdfProtect';
-import PdfWatermark from './pages/tools/PdfWatermark';
-import Bounties from './pages/Bounties';
-import { UniqueLoader } from './components/Feedback';
+import { subscribeLaunchedPdf } from './services/pdfLaunchHandler';
+import RouteSkeleton from './components/Skeleton';
 import ToolErrorBoundary from './components/ToolErrorBoundary';
+import GlobalErrorBoundary from './components/GlobalErrorBoundary';
+import { routeLoaders, scheduleIdlePrefetch } from './routes/routeLoaders';
+
+// Lazy-loaded heavy routes & PDF workspace tools so core feed & NoteDetails stay fast on mobile
+const Upload = lazy(routeLoaders['/upload']);
+const Profile = lazy(routeLoaders['/profile']);
+const AdminPanel = lazy(routeLoaders['/admin']);
+const Leaderboard = lazy(routeLoaders['/rank']);
+const Notifications = lazy(routeLoaders['/notifications']);
+const Messages = lazy(routeLoaders['/messages']);
+const ChatRoom = lazy(routeLoaders['/chat']);
+const ManageCredits = lazy(routeLoaders['/credits']);
+const Maintenance = lazy(routeLoaders['/maintenance']);
+const MigrateSlugs = lazy(routeLoaders['/admin/migrate-slugs']);
+const Support = lazy(routeLoaders['/support']);
+const PrivacyPolicy = lazy(routeLoaders['/privacy']);
+const Guidelines = lazy(routeLoaders['/guidelines']);
+const Suspended = lazy(routeLoaders['/suspended']);
+const NotFound = lazy(routeLoaders['/not-found']);
+const Activity = lazy(routeLoaders['/activity']);
+const Settings = lazy(routeLoaders['/settings']);
+const Bounties = lazy(routeLoaders['/bounties']);
+const Workspace = lazy(routeLoaders['/workspace']);
+const PdfRearrange = lazy(routeLoaders['/workspace/pdf-rearrange']);
+const PdfMerge = lazy(routeLoaders['/workspace/pdf-merge']);
+const PdfSplit = lazy(routeLoaders['/workspace/pdf-split']);
+const PdfToImg = lazy(routeLoaders['/workspace/pdf-to-img']);
+const ImgToPdf = lazy(routeLoaders['/workspace/img-to-pdf']);
+const Scanner = lazy(routeLoaders['/workspace/scanner']);
+const MicroPdf = lazy(routeLoaders['/workspace/micro-pdf']);
+const ImgCompressor = lazy(routeLoaders['/workspace/img-compressor']);
+const PdfCompressor = lazy(routeLoaders['/workspace/pdf-compressor']);
+const PdfUnlock = lazy(routeLoaders['/workspace/pdf-unlock']);
+const PdfProtect = lazy(routeLoaders['/workspace/pdf-protect']);
+const PdfWatermark = lazy(routeLoaders['/workspace/pdf-watermark']);
+const PdfViewer = lazy(routeLoaders['/workspace/pdf-viewer']);
 
 
 import HelpButton from './components/HelpButton';
 import LiveToast from './components/LiveToast';
 import BroadcastModal from './components/BroadcastModal';
+import InstallPwaPrompt from './components/InstallPwaPrompt';
+import { throttle } from './utils/throttle';
+
+const ADMIN_EMAIL = 'mrsipun476@gmail.com';
 
 // Protected Route Component
 const PrivateRoute = ({ children }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, loading } = useAuth();
+  if (loading) return null;
   return currentUser ? children : <Navigate to="/login" />;
+};
+
+// Admin Only Route Component
+const AdminRoute = ({ children }) => {
+  const { currentUser, loading } = useAuth();
+  if (loading) return null;
+  if (!currentUser) return <Navigate to="/login" />;
+  if (currentUser.email !== ADMIN_EMAIL) return <Navigate to="/" />;
+  return children;
+};
+
+const RouteSuspenseFallback = () => {
+  const { pathname } = useLocation();
+  return <RouteSkeleton pathname={pathname} embedded />;
 };
 
 const ScrollManager = () => {
@@ -173,46 +197,67 @@ function LogicWrapper({ children }) {
   const config = useConfig();
   const { currentUser, userProfile, loading } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
+
+  React.useEffect(() => {
+    return subscribeLaunchedPdf(() => {
+      if (location.pathname !== '/workspace/pdf-viewer') {
+        navigate('/workspace/pdf-viewer');
+      }
+    });
+  }, [location.pathname, navigate]);
   const [navHidden, setNavHidden] = React.useState(false);
   const [isMobile, setIsMobile] = React.useState(window.innerWidth < 768);
   const lastScrollY = React.useRef(0);
   const scrollTimeout = React.useRef(null);
 
   React.useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth < 768);
+    const handleResize = throttle(() => setIsMobile(window.innerWidth < 768), 150);
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      handleResize.cancel();
+    };
   }, []);
 
-  const handleScroll = (e) => {
-    const currentScrollY = e.currentTarget.scrollTop;
-    const delta = currentScrollY - lastScrollY.current;
+  const handleScroll = React.useCallback(
+    throttle((e) => {
+      const target = e?.currentTarget || e?.target || document.getElementById('main-content');
+      if (!target) return;
+      const currentScrollY = target.scrollTop ?? 0;
+      const delta = currentScrollY - lastScrollY.current;
 
-    // Professional Scroll Rules:
-    // 1. Hide on scroll down if past threshold (80px)
-    // 2. Show immediately on scroll up
-    // 3. Always show near top
-    if (delta > 5 && currentScrollY > 80) {
-      setNavHidden(true);
-    } else if (delta < -10 || currentScrollY < 50) {
-      setNavHidden(false);
-    }
+      // Professional Scroll Rules:
+      // 1. Hide on scroll down if past threshold (80px)
+      // 2. Show immediately on scroll up
+      // 3. Always show near top
+      if (delta > 5 && currentScrollY > 80) {
+        setNavHidden(true);
+      } else if (delta < -10 || currentScrollY < 50) {
+        setNavHidden(false);
+      }
 
-    lastScrollY.current = currentScrollY;
+      lastScrollY.current = currentScrollY;
 
-    // 4. Show when scrolling stops (0.8s delay for cleaner experience)
-    if (scrollTimeout.current) clearTimeout(scrollTimeout.current);
-    scrollTimeout.current = setTimeout(() => {
-      setNavHidden(false);
-    }, 800);
-  };
+      // 4. Show when scrolling stops (0.8s delay for cleaner experience)
+      if (scrollTimeout.current) clearTimeout(scrollTimeout.current);
+      scrollTimeout.current = setTimeout(() => {
+        setNavHidden(false);
+      }, 800);
+    }, 60),
+    []
+  );
 
-  const isAdminPage = location.pathname === '/admin';
+  React.useEffect(() => {
+    return () => handleScroll.cancel();
+  }, [handleScroll]);
+
+  const isAdminPage = location.pathname.startsWith('/admin');
   const isSupportPage = location.pathname === '/support';
   const isLoginPage = location.pathname === '/login';
   const isSignUpPage = location.pathname === '/signup';
   const isCreditsPage = location.pathname === '/credits';
-  const isNotePage = location.pathname.startsWith('/note/');
+  const isNotePage = location.pathname.startsWith('/note/') || location.pathname.startsWith('/notes/');
   const isPrivacyPage = location.pathname === '/privacy';
   const isGuidelinesPage = location.pathname === '/guidelines';
   const isMessagesPage = location.pathname === '/messages';
@@ -220,11 +265,16 @@ function LogicWrapper({ children }) {
   const isNotificationsPage = location.pathname === '/notifications';
   const isSettingsPage = location.pathname === '/settings';
   const isToolPage = location.pathname.startsWith('/workspace/');
+  const isUploadPage = location.pathname === '/upload';
+  const hideNav = isAdminPage || isSupportPage || isCreditsPage || isNotePage || isPrivacyPage || isGuidelinesPage || isMessagesPage || isChatPage || isNotificationsPage || isSettingsPage || isToolPage || isUploadPage;
 
-  const hideNav = isAdminPage || isSupportPage || isCreditsPage || isNotePage || isPrivacyPage || isGuidelinesPage || isMessagesPage || isChatPage || isNotificationsPage || isSettingsPage || isToolPage;
-
-  const ADMIN_EMAIL = 'mrsipun476@gmail.com';
   const isActualAdmin = currentUser?.email === ADMIN_EMAIL;
+
+  React.useEffect(() => {
+    if (!location.pathname.startsWith('/chat/') && location.pathname !== '/messages') {
+      sessionStorage.setItem('last_app_page', location.pathname + location.search);
+    }
+  }, [location.pathname, location.search]);
 
   React.useEffect(() => {
     // Apply CSS variables only — title and meta description are managed
@@ -237,27 +287,37 @@ function LogicWrapper({ children }) {
     }
   }, [config]);
 
-  // Global Auth Loader: Prevents "flickering" login page on refresh
-  if (loading) {
-    return (
-      <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-main)' }}>
-        <UniqueLoader label="Securing session..." />
-      </div>
-    );
-  }
+  React.useEffect(() => {
+    if (loading || !config?.configLoaded) return undefined;
+    return scheduleIdlePrefetch();
+  }, [loading, config?.configLoaded]);
 
-  // Global Config Loader: Prevents race conditions with guest access guards
-  if (!config?.configLoaded) {
-    return (
-      <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-main)' }}>
-        <UniqueLoader label="Syncing config..." />
-      </div>
-    );
+  const isProtectedRoute = (
+    isAdminPage ||
+    isUploadPage ||
+    location.pathname === '/profile' ||
+    isNotificationsPage ||
+    location.pathname === '/activity' ||
+    isMessagesPage ||
+    isChatPage ||
+    isCreditsPage ||
+    isSettingsPage
+  );
+
+  // Only block protected/private routes while auth & site config bootstrap.
+  // Public SEO pages (/, /notes/*, /workspace/*, /bounties, /search, /rank) render immediately
+  // so Googlebot and first-time visitors never hit an empty skeleton.
+  if (isProtectedRoute && (loading || !config?.configLoaded)) {
+    return <RouteSkeleton pathname={location.pathname} />;
   }
 
   // Maintenance Mode Guard
   if (config?.maintenanceMode && !isActualAdmin) {
-    return <Maintenance />;
+    return (
+      <Suspense fallback={<RouteSkeleton pathname={location.pathname} />}>
+        <Maintenance />
+      </Suspense>
+    );
   }
 
   // Guest Access Guard
@@ -267,7 +327,11 @@ function LogicWrapper({ children }) {
 
   // Account Suspension Guard (5 Strikes)
   if (userProfile?.reports >= 5 && !isActualAdmin) {
-    return <Suspended />;
+    return (
+      <Suspense fallback={<RouteSkeleton pathname={location.pathname} />}>
+        <Suspended />
+      </Suspense>
+    );
   }
 
 
@@ -296,13 +360,20 @@ function LogicWrapper({ children }) {
         }}
       >
         <div style={{ flex: 1, paddingBottom: hideNav ? 0 : '80px', paddingTop: hideNav ? 0 : '70px' }}>
-          {children}
+          <GlobalErrorBoundary>
+            <Suspense fallback={<RouteSuspenseFallback />}>
+              {children}
+            </Suspense>
+          </GlobalErrorBoundary>
         </div>
       </div>
       {!hideNav && <BottomBar hidden={navHidden} />}
-      <HelpButton />
-      <LiveToast />
-      <BroadcastModal />
+      <GlobalErrorBoundary>
+        <HelpButton />
+        <LiveToast />
+        <BroadcastModal />
+        <InstallPwaPrompt />
+      </GlobalErrorBoundary>
     </div>
   );
 }
@@ -315,13 +386,13 @@ function App() {
           <Router>
             <ScrollManager />
             <LogicWrapper>
-            <Routes>
-              <Route path="/" element={<Home />} />
+              <Routes>
+                <Route path="/" element={<Home />} />
               <Route path="/search" element={<SearchPage />} />
               <Route path="/bounties" element={<Bounties />} />
               <Route path="/rank" element={<Leaderboard />} />
               <Route path="/login" element={<AuthPage />} />
-              <Route path="/admin/migrate-slugs" element={<MigrateSlugs />} />
+              <Route path="/admin/migrate-slugs" element={<AdminRoute><MigrateSlugs /></AdminRoute>} />
               <Route path="/notes/:slug" element={<NoteDetails />} />
               <Route path="/note/:id" element={<NoteDetails />} />
               <Route
@@ -359,9 +430,9 @@ function App() {
               <Route
                 path="/admin"
                 element={
-                  <PrivateRoute>
+                  <AdminRoute>
                     <AdminPanel />
-                  </PrivateRoute>
+                  </AdminRoute>
                 }
               />
               <Route
@@ -413,8 +484,9 @@ function App() {
               <Route path="/workspace/pdf-unlock" element={<ToolErrorBoundary><PdfUnlock /></ToolErrorBoundary>} />
               <Route path="/workspace/pdf-protect" element={<ToolErrorBoundary><PdfProtect /></ToolErrorBoundary>} />
               <Route path="/workspace/pdf-watermark" element={<ToolErrorBoundary><PdfWatermark /></ToolErrorBoundary>} />
-               <Route path="*" element={<NotFound />} />
-            </Routes>
+              <Route path="/workspace/pdf-viewer" element={<ToolErrorBoundary><PdfViewer /></ToolErrorBoundary>} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
 
             {/* Spacer for mobile bottom nav */}
             <div style={{ height: '0' }} />

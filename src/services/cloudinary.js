@@ -23,7 +23,7 @@ if (import.meta.env.DEV && (!CLOUD_NAME || !UPLOAD_PRESET)) {
   );
 }
 
-export const uploadToCloudinary = async (file) => {
+export const uploadToCloudinary = async (file, onProgress) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('upload_preset', UPLOAD_PRESET);
@@ -31,6 +31,12 @@ export const uploadToCloudinary = async (file) => {
     try {
         const response = await axios.post(CLOUDINARY_URL, formData, {
             headers: { 'Content-Type': 'multipart/form-data' },
+            onUploadProgress: (progressEvent) => {
+                if (onProgress && progressEvent.total) {
+                    const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+                    onProgress(percentCompleted);
+                }
+            }
         });
         return {
             url: response.data.secure_url,

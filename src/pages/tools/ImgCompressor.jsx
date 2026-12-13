@@ -44,7 +44,6 @@ const CustomSelect = ({ value, onChange, options, style, className }) => {
 
     return (
         <div className={`custom-select-wrapper ${className || ''}`} ref={wrapperRef} style={style}>
-            <SEO title="Image Compressor Online – Optimize JPG/PNG Size" description="Image Compressor Online – Optimize JPG/PNG Size quickly and securely right in your browser. No installation required. Free tools by Noteground." />
             <div 
                 className={`custom-select-trigger ${isOpen ? 'open' : ''}`} 
                 onClick={() => setIsOpen(!isOpen)}
@@ -150,7 +149,7 @@ const ImgCompressor = () => {
         setOriginalSize(selectedFile.size);
 
         // Strip out the extension to initialize custom output name
-        const rawName = (selectedFile.name.substring(0, selectedFile.name.lastIndexOf('.')) || 'optimized_image').replace(/[^a-zA-Z0-9_\-]/g, '_');
+        const rawName = (selectedFile.name.substring(0, selectedFile.name.lastIndexOf('.')) || 'optimized_image').replace(/[^a-zA-Z0-9_-]/g, '_');
         setOutputName(`${rawName}_optimized`);
 
         const img = new Image();
@@ -408,6 +407,8 @@ const ImgCompressor = () => {
 
     return (
         <main className="container pop-in" style={{ paddingBottom: '4rem', paddingTop: '1rem' }}>
+            <SEO title="Image Compressor Online – Optimize JPG/PNG Size" description="Image Compressor Online – Optimize JPG/PNG Size quickly and securely right in your browser. No installation required. Free tools by Noteground." />
+            {/* Top Navigation */}
             <div className="compact-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', background: 'white', padding: '0.75rem 1.25rem', border: '1px solid #e2e8f0', borderInlineStart: '4px solid #f43f5e', borderRadius: '0', boxShadow: '0 4px 12px rgba(0,0,0,0.02)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <button onClick={() => navigate('/workspace')} style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#475569', fontWeight: '800', fontSize: '0.75rem', background: '#f1f5f9', border: 'none', padding: '0.45rem 0.85rem', borderRadius: '0', cursor: 'pointer', transition: 'all 0.2s' }} className="btn-back-compact">
