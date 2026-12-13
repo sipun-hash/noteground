@@ -139,7 +139,11 @@ export function buildSiteSchemas() {
       logo: {
         '@type': 'ImageObject',
         url: `${BASE_URL}/pwa-512x512.png`
-      }
+      },
+      sameAs: [
+        'https://github.com/sipun-hash/noteground',
+        'https://www.linkedin.com/company/noteground'
+      ]
     },
     {
       '@type': 'WebSite',
@@ -261,15 +265,15 @@ export function buildFallbackBodyHtml({ h1, description, items = [], links = [] 
   const safeH1 = sanitizeHtml(h1);
   const safeDesc = sanitizeHtml(description);
   const listHtml = items.length
-    ? `<ul>${items.map((item) => `<li>${sanitizeHtml(item)}</li>`).join('')}</ul>`
+    ? `<ul class="ng-ssr-list">${items.map((item) => `<li>${sanitizeHtml(item)}</li>`).join('')}</ul>`
     : '';
   const linksHtml = links.length
-    ? `<nav aria-label="Related links">${links
+    ? `<nav class="ng-ssr-links" aria-label="Related links">${links
         .map((l) => `<a href="${sanitizeHtml(l.href)}">${sanitizeHtml(l.label)}</a>`)
-        .join(' · ')}</nav>`
+        .join('')}</nav>`
     : '';
 
-  return `<main style="max-width:760px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif;color:#0f172a"><h1>${safeH1}</h1><p>${safeDesc}</p>${listHtml}${linksHtml}</main>`;
+  return `<div class="ng-ssr-wrap"><style>.ng-ssr-wrap{min-height:100svh;background:linear-gradient(180deg,#f8fafc 0%,#ffffff 100%);font-family:'Outfit',system-ui,-apple-system,sans-serif;color:#0f172a;padding:1.25rem 1rem 3rem;box-sizing:border-box}.ng-ssr-bar{max-width:1100px;margin:0 auto 2rem;height:54px;border-radius:999px;background:rgba(255,255,255,.92);border:1px solid rgba(15,23,42,.06);box-shadow:0 8px 24px rgba(15,23,42,.05);display:flex;align-items:center;justify-content:space-between;padding:0 1.25rem}.ng-ssr-brand{font-weight:800;font-size:1.05rem;letter-spacing:-.03em;color:#3b0764;text-decoration:none}.ng-ssr-pill{height:10px;width:72px;border-radius:999px;background:#e2e8f0}.ng-ssr-main{max-width:860px;margin:0 auto;background:#ffffff;border:1px solid rgba(15,23,42,.06);border-radius:24px;padding:1.75rem 1.5rem;box-shadow:0 12px 32px rgba(15,23,42,.05)}.ng-ssr-main h1{margin:0 0 .55rem;font-size:clamp(1.35rem,3vw,1.95rem);font-weight:800;letter-spacing:-.03em;line-height:1.18;color:#0f172a}.ng-ssr-main p{margin:0 0 1rem;font-size:.92rem;line-height:1.6;color:#475569}.ng-ssr-list{list-style:none;margin:0 0 1.1rem;padding:0;display:grid;gap:.45rem}.ng-ssr-list li{font-size:.84rem;color:#334155;background:#f8fafc;border:1px solid rgba(15,23,42,.05);border-radius:10px;padding:.55rem .8rem}.ng-ssr-links{display:flex;flex-wrap:wrap;gap:.45rem}.ng-ssr-links a{text-decoration:none;font-size:.78rem;font-weight:700;color:#4338ca;background:#eef2ff;border:1px solid rgba(99,102,241,.18);padding:.36rem .78rem;border-radius:999px}</style><header class="ng-ssr-bar"><a class="ng-ssr-brand" href="/">Noteground</a><span class="ng-ssr-pill" aria-hidden="true"></span></header><main class="ng-ssr-main"><h1>${safeH1}</h1><p>${safeDesc}</p>${listHtml}${linksHtml}</main></div>`;
 }
 
 export function handleRewriter(response, metadata, requestUrl) {
