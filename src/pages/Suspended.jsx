@@ -4,6 +4,7 @@ import { Octagon, LogOut, ShieldAlert, Send, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/firebase';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import SEO from '../components/SEO';
 
 const Suspended = () => {
     const { currentUser, logout, userProfile } = useAuth();
@@ -47,6 +48,11 @@ const Suspended = () => {
             textAlign: 'center', 
             padding: '2rem' 
         }}>
+            <SEO
+                title="Account Suspended"
+                description="Your Noteground account has been suspended due to community guideline violations."
+                noindex={true}
+            />
             <AnimatePresence mode="wait">
                 {!isAppealing ? (
                     <motion.div 

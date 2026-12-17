@@ -1,24 +1,40 @@
 import SEO from '../../components/SEO';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
 import React, { useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-    Upload, FileText, Download, 
-    X, Trash2, RotateCw, 
+    Upload, FileText, Download, ArrowRight,
+    X, RotateCw, RotateCcw, Trash2,
     ChevronLeft, ChevronRight, LayoutGrid, AlertCircle,
-    Plus, Combine, GripVertical, Check, Maximize2
+    Plus, Combine, GripVertical, Check, Maximize2,
+    Eye, Minimize2, Droplets, Lock, Unlock
 } from 'lucide-react';
+import {
+    isPdfFile,
+    computeThumbnailScale,
+    reorderPagesByFileOrder,
+    formatBytesCompact,
+    buildMergedOutputFilename,
+    canvasToThumbnailUrl,
+    restoreDeletedPageEntry,
+    restoreAllDeletedEntries,
+    computeRotatedStageSize
+} from '../../utils/pdfMergeHelpers';
+import { getChainTargets, setHandoffFiles } from '../../services/toolHandoffStore';
 import { useNavigate } from 'react-router-dom';
 import { PDFDocument, degrees } from 'pdf-lib';
+import { loadEditablePdfDoc } from '../../utils/pdfLoadSafe';
 import * as pdfjsLib from 'pdfjs-dist';
+import { configurePdfWorker } from '../../utils/pdfWorker';
 
-// Set up PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+// Set up bundled local PDF.js worker
+configurePdfWorker(pdfjsLib);
 
 // DND Kit Imports
 import {
     DndContext, 
-    pointerWithin,
+    closestCenter,
     KeyboardSensor,
     MouseSensor,
     TouchSensor,
@@ -30,12 +46,11 @@ import {
     arrayMove,
     SortableContext,
     sortableKeyboardCoordinates,
-    verticalListSortingStrategy,
-    rectSortingStrategy,
+    horizontalListSortingStrategy,
     useSortable
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
+import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
 
 const SortableFileItem = ({ file, index, onRemove }) => {
     const {
@@ -48,46 +63,50 @@ const SortableFileItem = ({ file, index, onRemove }) => {
     } = useSortable({ id: file.id });
 
     const style = {
-        transform: CSS.Translate.toString(transform),
+        transform: CSS.Transform.toString(transform),
         transition,
-        opacity: isDragging ? 0.35 : 1,
+        opacity: isDragging ? 0.3 : 1,
         zIndex: isDragging ? 100 : 1,
-        cursor: isDragging ? 'grabbing' : 'grab'
+        willChange: 'transform'
     };
 
     return (
-        <div 
-            ref={setNodeRef} 
-            style={style} 
-            className="file-item-card"
+        <div
+            ref={setNodeRef}
+            style={style}
+            className="pm-file-card"
             {...attributes}
             {...listeners}
+            onContextMenu={(e) => e.preventDefault()}
         >
-            <div className="drag-handle" style={{ cursor: isDragging ? 'grabbing' : 'grab', color: '#94a3b8', padding: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <GripVertical size={18} />
+            <span
+                className="pm-file-drag-handle"
+                title="Press and hold to reorder file"
+                aria-hidden="true"
+            >
+                <GripVertical size={13} />
+            </span>
+            <span className="pm-file-index" aria-hidden="true">#{index + 1}</span>
+            <div className="pm-file-icon">
+                <FileText size={16} />
             </div>
-            
-            <div className="file-info">
-                <div className="file-icon">
-                    <FileText size={18} />
-                </div>
-                <div className="file-details">
-                    <p className="file-name">{file.name}</p>
-                    <p className="file-meta">{(file.size / 1024 / 1024).toFixed(2)} MB • PDF</p>
-                </div>
+            <div className="pm-file-details">
+                <p className="pm-file-name" title={file.name}>{file.name}</p>
+                <p className="pm-file-meta">{formatBytesCompact(file.size)}</p>
             </div>
-
-            <button 
+            <button
+                type="button"
                 onClick={(e) => {
                     e.stopPropagation();
                     onRemove(file.id);
-                }} 
+                }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="btn-remove-file"
+                className="pm-remove-btn"
+                aria-label={`Remove ${file.name}`}
             >
-                <X size={16} />
+                <X size={15} />
             </button>
         </div>
     );
@@ -97,10 +116,10 @@ const SortablePageItem = ({
     page,
     idx,
     files,
-    togglePageSelected,
+    deletePage,
     swapPages,
     rotatePage,
-    setFullscreenPage,
+    openFullscreen,
     pagesLength
 }) => {
     const {
@@ -113,130 +132,130 @@ const SortablePageItem = ({
     } = useSortable({ id: page.id });
 
     const style = {
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition,
-        opacity: isDragging ? 0.35 : 1,
+        opacity: isDragging ? 0.3 : 1,
         zIndex: isDragging ? 100 : 1,
-        cursor: isDragging ? 'grabbing' : 'grab'
+        willChange: 'transform'
     };
 
     const preventDrag = (e) => {
         e.stopPropagation();
     };
 
+    const isRotatedSideways = page.rotation % 180 !== 0;
+
     return (
-        <div 
-            ref={setNodeRef} 
-            style={style} 
-            className={`pdf-preview-page-card ${!page.selected ? 'skipped' : ''}`}
+        <div
+            ref={setNodeRef}
+            style={style}
+            className="pm-page-card"
             {...attributes}
             {...listeners}
+            onContextMenu={(e) => e.preventDefault()}
         >
-            {/* Left shift arrow */}
-            <button 
-                disabled={idx === 0} 
-                onClick={(e) => {
-                    e.stopPropagation();
-                    swapPages(idx, idx - 1);
-                }} 
-                onPointerDown={preventDrag}
-                onMouseDown={preventDrag}
-                onTouchStart={preventDrag}
-                className="shift-page-btn left"
-                title="Move Page Back"
-            >
-                <ChevronLeft size={14} />
-            </button>
-
-            {/* Right shift arrow */}
-            <button 
-                disabled={idx === pagesLength - 1} 
-                onClick={(e) => {
-                    e.stopPropagation();
-                    swapPages(idx, idx + 1);
-                }} 
-                onPointerDown={preventDrag}
-                onMouseDown={preventDrag}
-                onTouchStart={preventDrag}
-                className="shift-page-btn right"
-                title="Move Page Forward"
-            >
-                <ChevronRight size={14} />
-            </button>
-
-            {/* Visual indicator badge & checkbox */}
-            <div className="card-header">
-                <div 
-                    className="page-drag-handle" 
-                    style={{ 
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        gap: '2px', 
-                        flex: 1,
-                        minWidth: 0
-                    }}
+            {/* Top bar */}
+            <div className="pm-card-header">
+                <span
+                    className="pm-page-drag-handle"
+                    title="Press and hold to reorder page"
                 >
                     <GripVertical size={12} style={{ flexShrink: 0, color: '#94a3b8' }} />
-                    <span className="source-file-badge" title={page.fileName} style={{ margin: 0 }}>
+                    <span className="pm-source-badge" title={page.fileName}>
                         File {files.findIndex(f => f.id === page.fileId) + 1}
                     </span>
-                </div>
-                <div 
-                    className={`page-checkbox ${page.selected ? 'checked' : ''}`} 
+                </span>
+                <button
+                    type="button"
+                    className="pm-page-delete-btn"
                     onClick={(e) => {
                         e.stopPropagation();
-                        togglePageSelected(page.id);
+                        deletePage(page.id);
                     }}
                     onPointerDown={preventDrag}
                     onMouseDown={preventDrag}
                     onTouchStart={preventDrag}
+                    title="Delete Page"
+                    aria-label={`Delete page ${idx + 1}`}
                 >
-                    {page.selected && <Check size={10} strokeWidth={4} />}
-                </div>
+                    <Trash2 size={11} strokeWidth={2.2} />
+                </button>
             </div>
 
-            {/* Render Canvas Image Preview */}
-            <div 
-                className="thumbnail-container" 
+            {/* Thumbnail (100% unobstructed page content) */}
+            <div
+                className="pm-thumb-box"
                 onClick={(e) => {
                     e.stopPropagation();
-                    setFullscreenPage(page);
+                    openFullscreen(page);
                 }}
-                style={{ cursor: 'grab' }}
             >
-                <img 
-                    src={page.thumbnail} 
+                <img
+                    src={page.thumbnail}
                     alt={`Page ${page.pageNumber}`}
+                    draggable={false}
                     style={{
                         transform: `rotate(${page.rotation}deg)`,
-                        opacity: page.selected ? 1 : 0.35,
-                        cursor: 'grab'
-                    }} 
+                        maxWidth: isRotatedSideways ? '80%' : '100%',
+                        maxHeight: isRotatedSideways ? '80%' : '100%'
+                    }}
                 />
-                {!page.selected && (
-                    <div className="skipped-label">SKIPPED</div>
-                )}
             </div>
 
-            {/* Metadata details and rotate action */}
-            <div className="card-footer">
-                <span className="page-number-label">Page {idx + 1}</span>
-                <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
-                    <button 
-                        className="fullscreen-page-btn" 
+            {/* Footer with compact page label + inline reorder/fullscreen/rotate actions */}
+            <div className="pm-card-footer">
+                <span className="pm-page-num" title={`Page ${idx + 1}`}>P{idx + 1}</span>
+                <div className="pm-footer-actions">
+                    <button
+                        type="button"
+                        disabled={idx === 0}
                         onClick={(e) => {
                             e.stopPropagation();
-                            setFullscreenPage(page);
+                            swapPages(idx, idx - 1);
+                        }}
+                        onPointerDown={preventDrag}
+                        onMouseDown={preventDrag}
+                        onTouchStart={preventDrag}
+                        className="pm-mini-action pm-shift-inline"
+                        title="Move Page Back"
+                        aria-label={`Move page ${idx + 1} back`}
+                    >
+                        <ChevronLeft size={12} />
+                    </button>
+                    <button
+                        type="button"
+                        disabled={idx === pagesLength - 1}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            swapPages(idx, idx + 1);
+                        }}
+                        onPointerDown={preventDrag}
+                        onMouseDown={preventDrag}
+                        onTouchStart={preventDrag}
+                        className="pm-mini-action pm-shift-inline"
+                        title="Move Page Forward"
+                        aria-label={`Move page ${idx + 1} forward`}
+                    >
+                        <ChevronRight size={12} />
+                    </button>
+                    <button
+                        type="button"
+                        className="pm-mini-action"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            openFullscreen(page);
                         }}
                         onPointerDown={preventDrag}
                         onMouseDown={preventDrag}
                         onTouchStart={preventDrag}
                         title="View Fullscreen"
+                        aria-label={`View page ${idx + 1} fullscreen`}
                     >
                         <Maximize2 size={11} />
                     </button>
-                    <button 
-                        className="rotate-page-btn" 
+                    <button
+                        type="button"
+                        className="pm-mini-action"
                         onClick={(e) => {
                             e.stopPropagation();
                             rotatePage(page.id);
@@ -245,6 +264,7 @@ const SortablePageItem = ({
                         onMouseDown={preventDrag}
                         onTouchStart={preventDrag}
                         title="Rotate 90°"
+                        aria-label={`Rotate page ${idx + 1} 90 degrees`}
                     >
                         <RotateCw size={11} />
                     </button>
@@ -259,17 +279,231 @@ const PdfMerge = () => {
     const [files, setFiles] = useState([]);
     const [pages, setPages] = useState([]);
     const [uploadProgress, setUploadProgress] = useState(0);
-    const [loadingStatus, setLoadingStatus] = useState('');
+    const [loadingMeta, setLoadingMeta] = useState({ phase: 'idle', title: '', fileName: '' });
     const [loadingPages, setLoadingPages] = useState(false);
+    const [pendingPageCount, setPendingPageCount] = useState(0);
     const [processing, setProcessing] = useState(false);
     const [error, setError] = useState(null);
-    const [success, setSuccess] = useState(null);
     const [activeId, setActiveId] = useState(null);
     const [activePageId, setActivePageId] = useState(null);
     const [outputName, setOutputName] = useState('');
     const fileInputRef = useRef(null);
     const [fullscreenPage, setFullscreenPage] = useState(null);
-    const lastSelectionActionRef = useRef('all');
+    const [fullscreenDir, setFullscreenDir] = useState(0);
+    const [fullscreenHiRes, setFullscreenHiRes] = useState({ pageId: null, url: null });
+    const [fullscreenImgLoaded, setFullscreenImgLoaded] = useState(false);
+    const [fullscreenFallbackOnly, setFullscreenFallbackOnly] = useState(false);
+    const [fullscreenNaturalSize, setFullscreenNaturalSize] = useState({ pageId: null, width: 0, height: 0 });
+    const [fullscreenStageBox, setFullscreenStageBox] = useState(() => ({
+        width: typeof window !== 'undefined' ? Math.max(240, window.innerWidth - 28) : 340,
+        height: typeof window !== 'undefined' ? Math.max(260, window.innerHeight - 150) : 520
+    }));
+    const fullscreenTouchStartX = useRef(null);
+    const fullscreenBodyRef = useRef(null);
+    const hiResCacheRef = useRef(new Map());
+    const filesRef = useRef(files);
+    filesRef.current = files;
+
+    const openFullscreen = (targetPage) => {
+        setFullscreenDir(0);
+        setFullscreenImgLoaded(false);
+        setFullscreenFallbackOnly(false);
+        setFullscreenPage(targetPage);
+    };
+
+    const stepFullscreen = (delta) => {
+        if (!fullscreenPage) return;
+        const idx = pages.findIndex((p) => p.id === fullscreenPage.id);
+        const nextIdx = idx + delta;
+        if (idx === -1 || nextIdx < 0 || nextIdx >= pages.length) return;
+        setFullscreenDir(delta >= 0 ? 1 : -1);
+        setFullscreenImgLoaded(false);
+        setFullscreenFallbackOnly(false);
+        setFullscreenPage(pages[nextIdx]);
+    };
+
+    React.useEffect(() => {
+        if (!fullscreenPage) return undefined;
+        const updateStage = () => {
+            const bodyEl = fullscreenBodyRef.current;
+            if (bodyEl) {
+                const cs = window.getComputedStyle(bodyEl);
+                const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+                const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+                setFullscreenStageBox({
+                    width: Math.max(200, Math.floor(bodyEl.clientWidth - padX)),
+                    height: Math.max(220, Math.floor(bodyEl.clientHeight - padY))
+                });
+            } else {
+                setFullscreenStageBox({
+                    width: Math.max(240, window.innerWidth - 28),
+                    height: Math.max(260, window.innerHeight - 150)
+                });
+            }
+        };
+        const raf = window.requestAnimationFrame(updateStage);
+        window.addEventListener('resize', updateStage);
+        let ro;
+        if (typeof ResizeObserver === 'function' && fullscreenBodyRef.current) {
+            ro = new ResizeObserver(updateStage);
+            ro.observe(fullscreenBodyRef.current);
+        }
+        return () => {
+            window.cancelAnimationFrame(raf);
+            window.removeEventListener('resize', updateStage);
+            ro?.disconnect();
+        };
+    }, [fullscreenPage]);
+    const [mergedResult, setMergedResult] = useState(null);
+    const [handoffBusyId, setHandoffBusyId] = useState(null);
+    const [isDraggingOver, setIsDraggingOver] = useState(false);
+    const [deletedHistory, setDeletedHistory] = useState([]);
+    const uploadSessionRef = useRef(0);
+    const removedFileIdsRef = useRef(new Set());
+    const objectUrlsRef = useRef(new Map());
+    const mergedUrlRef = useRef(null);
+    const undoTimerRef = useRef(null);
+    const pagesRef = useRef(pages);
+    pagesRef.current = pages;
+
+    const MAX_UNDO_HISTORY = 15;
+
+    const clearUndoTimer = () => {
+        if (undoTimerRef.current) {
+            clearTimeout(undoTimerRef.current);
+            undoTimerRef.current = null;
+        }
+    };
+
+    const revokeOrphanEntries = (entries, livePages) => {
+        if (typeof URL?.revokeObjectURL !== 'function' || !Array.isArray(entries)) return;
+        for (const entry of entries) {
+            const thumb = entry?.page?.thumbnail;
+            if (!thumb?.startsWith('blob:')) continue;
+            if (!livePages.some((p) => p.thumbnail === thumb)) {
+                URL.revokeObjectURL(thumb);
+                const tracked = objectUrlsRef.current.get(entry.page.fileId);
+                if (tracked) {
+                    objectUrlsRef.current.set(
+                        entry.page.fileId,
+                        tracked.filter((u) => u !== thumb)
+                    );
+                }
+            }
+        }
+    };
+
+    const revokeUrlsForIds = (fileIds) => {
+        for (const id of fileIds) {
+            const urls = objectUrlsRef.current.get(id);
+            if (urls) {
+                for (const u of urls) {
+                    if (typeof URL?.revokeObjectURL === 'function') URL.revokeObjectURL(u);
+                }
+                objectUrlsRef.current.delete(id);
+            }
+        }
+    };
+
+    React.useEffect(() => {
+        const urlsMap = objectUrlsRef.current;
+        const hiResMap = hiResCacheRef.current;
+        return () => {
+            clearUndoTimer();
+            for (const urls of urlsMap.values()) {
+                for (const u of urls) {
+                    if (typeof URL?.revokeObjectURL === 'function') URL.revokeObjectURL(u);
+                }
+            }
+            urlsMap.clear();
+            for (const cachedUrl of hiResMap.values()) {
+                if (typeof URL?.revokeObjectURL === 'function' && cachedUrl?.startsWith('blob:')) {
+                    URL.revokeObjectURL(cachedUrl);
+                }
+            }
+            hiResMap.clear();
+            if (mergedUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(mergedUrlRef.current);
+                mergedUrlRef.current = null;
+            }
+        };
+    }, []);
+
+    // Render crisp high-resolution preview on demand & cache safely so transitions never revoke live URLs
+    React.useEffect(() => {
+        if (!fullscreenPage) return undefined;
+        const targetId = fullscreenPage.id;
+        const cachedHiRes = hiResCacheRef.current.get(targetId);
+        if (cachedHiRes) {
+            setFullscreenHiRes({ pageId: targetId, url: cachedHiRes });
+            return undefined;
+        }
+
+        let cancelled = false;
+        const sourceEntry = filesRef.current.find((f) => f.id === fullscreenPage.fileId);
+        if (!sourceEntry) return undefined;
+
+        (async () => {
+            try {
+                const buffer = await sourceEntry.file.arrayBuffer();
+                if (cancelled) return;
+                const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+                const page = await pdf.getPage(fullscreenPage.originalIndex + 1);
+                const hdScale = Math.max(2.1, Math.min(2.8, Math.round((window.devicePixelRatio || 1.5) * 1.35 * 100) / 100));
+                const viewport = page.getViewport({ scale: hdScale });
+                const canvas = document.createElement('canvas');
+                canvas.width = viewport.width;
+                canvas.height = viewport.height;
+                const ctx = canvas.getContext('2d', { alpha: false });
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                await page.render({ canvasContext: ctx, viewport }).promise;
+                page.cleanup?.();
+                pdf.destroy?.();
+
+                if (cancelled) return;
+                const { url, isObjectUrl } = await canvasToThumbnailUrl(canvas);
+                if (cancelled) {
+                    if (isObjectUrl && typeof URL?.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+                    return;
+                }
+                if (isObjectUrl) {
+                    const list = objectUrlsRef.current.get(fullscreenPage.fileId);
+                    if (list) list.push(url);
+                    else objectUrlsRef.current.set(fullscreenPage.fileId, [url]);
+                }
+                hiResCacheRef.current.set(targetId, url);
+                setFullscreenHiRes({ pageId: targetId, url });
+            } catch {
+                // Keep lightweight thumbnail fallback if hi-res render fails
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [fullscreenPage?.id, fullscreenPage?.fileId, fullscreenPage?.originalIndex]);
+
+    const handleDragOver = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isDraggingOver) setIsDraggingOver(true);
+    };
+
+    const handleDragLeave = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDraggingOver(false);
+    };
+
+    const handleDrop = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDraggingOver(false);
+        if (e.dataTransfer?.files?.length) {
+            handleFileSelect({ target: { files: e.dataTransfer.files } });
+        }
+    };
 
     // Keyboard navigation helper for Fullscreen preview mode
     React.useEffect(() => {
@@ -281,9 +515,13 @@ const PdfMerge = () => {
             if (e.key === 'Escape') {
                 setFullscreenPage(null);
             } else if (e.key === 'ArrowLeft' && idx > 0) {
+                setFullscreenDir(-1);
                 setFullscreenPage(pages[idx - 1]);
             } else if (e.key === 'ArrowRight' && idx < pages.length - 1) {
+                setFullscreenDir(1);
                 setFullscreenPage(pages[idx + 1]);
+            } else if (e.key === 'r' || e.key === 'R') {
+                rotatePage(fullscreenPage.id);
             }
         };
 
@@ -306,13 +544,13 @@ const PdfMerge = () => {
     const sensors = useSensors(
         useSensor(MouseSensor, {
             activationConstraint: {
-                distance: 5,
+                distance: 6,
             },
         }),
         useSensor(TouchSensor, {
             activationConstraint: {
-                delay: 250,
-                tolerance: 5,
+                delay: 260,
+                tolerance: 8,
             },
         }),
         useSensor(KeyboardSensor, {
@@ -321,105 +559,186 @@ const PdfMerge = () => {
     );
 
     const handleFileSelect = async (e) => {
-        const selectedFiles = Array.from(e.target.files);
-        const validFiles = selectedFiles.filter(f => f.type === 'application/pdf');
-        
+        const selectedFiles = Array.from(e.target?.files || []);
+        const validFiles = selectedFiles.filter(isPdfFile);
+
         if (validFiles.length < selectedFiles.length) {
             setError("Some files were skipped. Only PDF files are supported.");
         }
 
-        const newFiles = validFiles.map(file => ({
-            id: Math.random().toString(36).substring(2, 11),
+        const newFiles = validFiles.map((file) => ({
+            id: `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 9)}`,
             name: file.name,
             size: file.size,
-            file: file
+            file
         }));
 
         if (newFiles.length === 0) return;
 
-        setFiles(prev => [...prev, ...newFiles]);
+        const currentSession = ++uploadSessionRef.current;
+        setFiles((prev) => [...prev, ...newFiles]);
         if (fileInputRef.current) fileInputRef.current.value = '';
 
         setLoadingPages(true);
-        setUploadProgress(0);
-        setLoadingStatus('Initializing PDFs...');
-        
+        setUploadProgress(5);
+        setPendingPageCount(newFiles.length * 2);
+        setLoadingMeta({
+            phase: 'parsing',
+            title: 'Preparing PDF previews...',
+            fileName: newFiles.length === 1 ? newFiles[0].name : `${newFiles.length} PDF files`
+        });
+
+        const sharedCanvas = document.createElement('canvas');
+        const sharedCtx = sharedCanvas.getContext('2d', { alpha: false });
+        const loadedDocs = [];
+
         try {
-            let totalPages = 0;
-            const filePdfs = [];
-            for (const fileObj of newFiles) {
-                setLoadingStatus(`Reading ${fileObj.name} metadata...`);
-                const arrayBuffer = await fileObj.file.arrayBuffer();
-                const data = new Uint8Array(arrayBuffer);
-                const loadingTask = pdfjsLib.getDocument({ data });
-                const pdf = await loadingTask.promise;
-                totalPages += pdf.numPages;
-                filePdfs.push({ fileObj, pdf });
+            // Load all PDF headers in parallel instead of sequentially
+            const parsedResults = await Promise.all(
+                newFiles.map(async (fileObj) => {
+                    const buffer = await fileObj.file.arrayBuffer();
+                    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+                    return { fileObj, pdf };
+                })
+            );
+
+            if (uploadSessionRef.current !== currentSession) {
+                parsedResults.forEach(({ pdf }) => pdf.destroy?.());
+                return;
             }
 
-            let renderedPagesCount = 0;
-            for (const { fileObj, pdf } of filePdfs) {
-                const sessionPrefix = Math.random().toString(36).substring(2, 9);
-                let batch = [];
-                const BATCH_SIZE = 3;
+            let totalPages = 0;
+            for (const entry of parsedResults) {
+                if (!removedFileIdsRef.current.has(entry.fileObj.id)) {
+                    totalPages += entry.pdf.numPages;
+                    loadedDocs.push(entry);
+                } else {
+                    entry.pdf.destroy?.();
+                }
+            }
 
-                for (let i = 1; i <= pdf.numPages; i++) {
-                    setLoadingStatus(`Rendering page ${renderedPagesCount + 1} of ${totalPages} (${fileObj.name})...`);
-                    const page = await pdf.getPage(i);
-                    const viewport = page.getViewport({ scale: 2.5 });
-                    const canvas = document.createElement('canvas');
-                    const context = canvas.getContext('2d');
-                    canvas.height = viewport.height;
-                    canvas.width = viewport.width;
+            if (totalPages === 0) {
+                setPendingPageCount(0);
+                setUploadProgress(100);
+                return;
+            }
 
-                    context.fillStyle = 'white';
-                    context.fillRect(0, 0, canvas.width, canvas.height);
+            setPendingPageCount(totalPages);
+            let renderedCount = 0;
+            const CHUNK_SIZE = 3;
 
-                    await page.render({ canvasContext: context, viewport }).promise;
-
-                    const pageData = {
-                        id: `page-${sessionPrefix}-${i}`,
-                        fileId: fileObj.id,
-                        fileName: fileObj.name,
-                        pageNumber: i,
-                        originalIndex: i - 1,
-                        thumbnail: canvas.toDataURL('image/webp', 0.9),
-                        width: viewport.width,
-                        height: viewport.height,
-                        rotation: 0,
-                        selected: lastSelectionActionRef.current !== 'none'
-                    };
-
-                    batch.push(pageData);
-                    renderedPagesCount++;
-                    setUploadProgress(Math.round((renderedPagesCount / totalPages) * 100));
-
-                    if (batch.length === BATCH_SIZE) {
-                        const currentBatch = [...batch];
-                        setPages(prev => [...prev, ...currentBatch]);
-                        batch = [];
-                    }
+            for (const { fileObj, pdf } of loadedDocs) {
+                if (uploadSessionRef.current !== currentSession || removedFileIdsRef.current.has(fileObj.id)) {
+                    continue;
                 }
 
-                if (batch.length > 0) {
-                    const currentBatch = [...batch];
-                    setPages(prev => [...prev, ...currentBatch]);
+                const sessionPrefix = Math.random().toString(36).substring(2, 8);
+                if (!objectUrlsRef.current.has(fileObj.id)) {
+                    objectUrlsRef.current.set(fileObj.id, []);
+                }
+
+                for (let start = 1; start <= pdf.numPages; start += CHUNK_SIZE) {
+                    if (uploadSessionRef.current !== currentSession || removedFileIdsRef.current.has(fileObj.id)) {
+                        break;
+                    }
+
+                    const end = Math.min(pdf.numPages, start + CHUNK_SIZE - 1);
+                    setLoadingMeta({
+                        phase: 'rendering',
+                        title: `Rendering pages ${start}–${end} of ${pdf.numPages}`,
+                        fileName: fileObj.name
+                    });
+
+                    const chunkPages = [];
+                    for (let pageNum = start; pageNum <= end; pageNum++) {
+                        const page = await pdf.getPage(pageNum);
+                        const baseVp = page.getViewport({ scale: 1 });
+                        const thumbScale = computeThumbnailScale(baseVp.width, 400);
+                        const viewport = page.getViewport({ scale: thumbScale });
+
+                        sharedCanvas.width = Math.max(1, Math.round(viewport.width));
+                        sharedCanvas.height = Math.max(1, Math.round(viewport.height));
+                        sharedCtx.fillStyle = '#ffffff';
+                        sharedCtx.fillRect(0, 0, sharedCanvas.width, sharedCanvas.height);
+
+                        await page.render({ canvasContext: sharedCtx, viewport }).promise;
+                        page.cleanup?.();
+
+                        const { url, isObjectUrl } = await canvasToThumbnailUrl(sharedCanvas);
+                        if (isObjectUrl) {
+                            const urlList = objectUrlsRef.current.get(fileObj.id);
+                            if (urlList) urlList.push(url);
+                        }
+
+                        chunkPages.push({
+                            id: `page-${sessionPrefix}-${pageNum}`,
+                            fileId: fileObj.id,
+                            fileName: fileObj.name,
+                            pageNumber: pageNum,
+                            originalIndex: pageNum - 1,
+                            thumbnail: url,
+                            width: sharedCanvas.width,
+                            height: sharedCanvas.height,
+                            rotation: 0
+                        });
+
+                        renderedCount++;
+                    }
+
+                    if (uploadSessionRef.current === currentSession && !removedFileIdsRef.current.has(fileObj.id)) {
+                        setPages((prev) => [...prev, ...chunkPages]);
+                        setPendingPageCount((prev) => Math.max(0, prev - chunkPages.length));
+                        setUploadProgress(Math.round((renderedCount / totalPages) * 100));
+                    }
+
+                    // Yield frame between small batches to keep scrolling & touch responsive
+                    await new Promise((resolve) => setTimeout(resolve, 0));
                 }
             }
         } catch (err) {
-            console.error("Error during sequential PDF load:", err);
+            console.error("Error during fast PDF preview extraction:", err);
             setError(`Failed to extract previews: ${err.message}`);
         } finally {
-            setLoadingPages(false);
+            for (const { pdf } of loadedDocs) {
+                pdf.destroy?.();
+            }
+            if (uploadSessionRef.current === currentSession) {
+                setLoadingPages(false);
+                setPendingPageCount(0);
+                setUploadProgress(0);
+                setLoadingMeta({ phase: 'idle', title: '', fileName: '' });
+            }
         }
     };
 
     const removeFile = (id) => {
+        removedFileIdsRef.current.add(id);
+        for (const p of pages) {
+            if (p.fileId === id) hiResCacheRef.current.delete(p.id);
+        }
+        revokeUrlsForIds([id]);
         setFiles(prev => prev.filter(f => f.id !== id));
         setPages(prev => prev.filter(p => p.fileId !== id));
+        setDeletedHistory(prev => prev.filter(entry => entry.page.fileId !== id));
     };
 
     const handleClearAll = () => {
+        uploadSessionRef.current += 1;
+        clearUndoTimer();
+        files.forEach((f) => removedFileIdsRef.current.add(f.id));
+        hiResCacheRef.current.clear();
+        setFullscreenHiRes({ pageId: null, url: null });
+        revokeUrlsForIds(Array.from(objectUrlsRef.current.keys()));
+        if (mergedUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(mergedUrlRef.current);
+            mergedUrlRef.current = null;
+        }
+        setDeletedHistory([]);
+        setMergedResult(null);
+        setLoadingPages(false);
+        setPendingPageCount(0);
+        setUploadProgress(0);
+        setLoadingMeta({ phase: 'idle', title: '', fileName: '' });
         setFiles([]);
         setPages([]);
     };
@@ -428,30 +747,13 @@ const PdfMerge = () => {
     const handleDragEnd = (e) => {
         const { active, over } = e;
         if (over && active.id !== over.id) {
-            setFiles((prev) => {
-                const oldIndex = prev.findIndex((f) => f.id === active.id);
-                const newIndex = prev.findIndex((f) => f.id === over.id);
-                const reorderedFiles = arrayMove(prev, oldIndex, newIndex);
-                
-                // Keep pages array sequence perfectly aligned to new file order
-                setPages(currentPages => {
-                    const sortedPages = [];
-                    const pagesByFile = {};
-                    currentPages.forEach(p => {
-                        if (!pagesByFile[p.fileId]) pagesByFile[p.fileId] = [];
-                        pagesByFile[p.fileId].push(p);
-                    });
-                    
-                    reorderedFiles.forEach(fileObj => {
-                        if (pagesByFile[fileObj.id]) {
-                            sortedPages.push(...pagesByFile[fileObj.id]);
-                        }
-                    });
-                    return sortedPages;
-                });
-                
-                return reorderedFiles;
-            });
+            const oldIndex = files.findIndex((f) => f.id === active.id);
+            const newIndex = files.findIndex((f) => f.id === over.id);
+            if (oldIndex !== -1 && newIndex !== -1) {
+                const reorderedFiles = arrayMove(files, oldIndex, newIndex);
+                setFiles(reorderedFiles);
+                setPages((currentPages) => reorderPagesByFileOrder(currentPages, reorderedFiles));
+            }
         }
         setActiveId(null);
     };
@@ -486,29 +788,139 @@ const PdfMerge = () => {
         ));
     };
 
-    const togglePageSelected = (pageId) => {
-        setPages(prev => {
-            const nextPages = prev.map(p =>
-                p.id === pageId ? { ...p, selected: !p.selected } : p
-            );
-            const allSel = nextPages.length > 0 && nextPages.every(p => p.selected);
-            const noneSel = nextPages.length > 0 && nextPages.every(p => !p.selected);
-            if (allSel) lastSelectionActionRef.current = 'all';
-            else if (noneSel) lastSelectionActionRef.current = 'none';
-            else lastSelectionActionRef.current = 'custom';
-            return nextPages;
+    const dismissUndoHistory = React.useCallback(() => {
+        clearUndoTimer();
+        setDeletedHistory((prev) => {
+            if (prev.length > 0) {
+                revokeOrphanEntries(prev, pagesRef.current);
+            }
+            return [];
         });
+    }, []);
+
+    const scheduleUndoAutoDismiss = React.useCallback(() => {
+        clearUndoTimer();
+        undoTimerRef.current = setTimeout(() => {
+            setDeletedHistory((prev) => {
+                if (prev.length > 0) {
+                    revokeOrphanEntries(prev, pagesRef.current);
+                }
+                return [];
+            });
+            undoTimerRef.current = null;
+        }, 9000);
+    }, []);
+
+    const deletePage = (pageId) => {
+        const pageIndex = pages.findIndex((p) => p.id === pageId);
+        if (pageIndex === -1) return;
+
+        const targetPage = pages[pageIndex];
+        const nextPages = pages.filter((p) => p.id !== pageId);
+        const hasRemainingForFile = nextPages.some((p) => p.fileId === targetPage.fileId);
+        const shouldPruneFile = !loadingPages && !hasRemainingForFile;
+        const fileIndex = files.findIndex((f) => f.id === targetPage.fileId);
+        const fileObj = shouldPruneFile && fileIndex !== -1 ? files[fileIndex] : null;
+
+        setPages(nextPages);
+
+        if (fullscreenPage?.id === pageId) {
+            const nextActive = nextPages[Math.min(pageIndex, nextPages.length - 1)] || null;
+            setFullscreenDir(0);
+            setFullscreenPage(nextActive);
+        }
+
+        if (shouldPruneFile) {
+            setFiles((prev) => prev.filter((f) => f.id !== targetPage.fileId));
+        }
+
+        const historyEntry = {
+            page: targetPage,
+            pageIndex,
+            fileObj,
+            fileIndex
+        };
+
+        setDeletedHistory((prev) => {
+            const nextHistory = [...prev, historyEntry];
+            if (nextHistory.length > MAX_UNDO_HISTORY) {
+                const evicted = nextHistory.slice(0, nextHistory.length - MAX_UNDO_HISTORY);
+                revokeOrphanEntries(evicted, nextPages);
+                return nextHistory.slice(nextHistory.length - MAX_UNDO_HISTORY);
+            }
+            return nextHistory;
+        });
+
+        scheduleUndoAutoDismiss();
     };
 
-    const selectAllPages = (val) => {
-        lastSelectionActionRef.current = val ? 'all' : 'none';
-        setPages(prev => prev.map(p => ({ ...p, selected: val })));
-    };
+    const handleUndoDelete = React.useCallback(() => {
+        if (deletedHistory.length === 0) return;
+
+        const lastEntry = deletedHistory[deletedHistory.length - 1];
+        const remainingHistory = deletedHistory.slice(0, -1);
+
+        if (lastEntry.fileObj) {
+            removedFileIdsRef.current.delete(lastEntry.fileObj.id);
+        }
+
+        const { pages: nextPages, files: nextFiles } = restoreDeletedPageEntry({
+            pages,
+            files,
+            entry: lastEntry
+        });
+
+        setPages(nextPages);
+        setFiles(nextFiles);
+        setDeletedHistory(remainingHistory);
+
+        if (remainingHistory.length > 0) {
+            scheduleUndoAutoDismiss();
+        } else {
+            clearUndoTimer();
+        }
+    }, [deletedHistory, files, pages, scheduleUndoAutoDismiss]);
+
+    const handleRestoreAllDeleted = React.useCallback(() => {
+        if (deletedHistory.length === 0) return;
+
+        for (const entry of deletedHistory) {
+            if (entry.fileObj) {
+                removedFileIdsRef.current.delete(entry.fileObj.id);
+            }
+        }
+
+        const { pages: nextPages, files: nextFiles } = restoreAllDeletedEntries({
+            pages,
+            files,
+            history: deletedHistory
+        });
+
+        setPages(nextPages);
+        setFiles(nextFiles);
+        clearUndoTimer();
+        setDeletedHistory([]);
+    }, [deletedHistory, files, pages]);
+
+    React.useEffect(() => {
+        const handleUndoShortcut = (e) => {
+            if (mergedResult || deletedHistory.length === 0) return;
+            const targetTag = e.target?.tagName?.toLowerCase();
+            if (targetTag === 'input' || targetTag === 'textarea' || e.target?.isContentEditable) {
+                return;
+            }
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+                e.preventDefault();
+                handleUndoDelete();
+            }
+        };
+        window.addEventListener('keydown', handleUndoShortcut);
+        return () => window.removeEventListener('keydown', handleUndoShortcut);
+    }, [deletedHistory.length, handleUndoDelete, mergedResult]);
 
     const handleMerge = async () => {
-        const activePages = pages.filter(p => p.selected);
-        if (activePages.length === 0) {
-            setError("No pages are selected for merging. Please select at least one page.");
+        if (pages.length === 0) {
+            setError("No pages remaining to merge. Please upload at least one PDF.");
             return;
         }
 
@@ -517,15 +929,17 @@ const PdfMerge = () => {
 
         try {
             const mergedPdf = await PDFDocument.create();
-            
+            const neededFileIds = new Set(pages.map((p) => p.fileId));
+
             // Map fileIds to pre-loaded pdf-lib documents to avoid reading files multiple times
             const loadedPdfs = {};
             for (const f of files) {
+                if (!neededFileIds.has(f.id)) continue;
                 const arrayBuffer = await f.file.arrayBuffer();
-                loadedPdfs[f.id] = await PDFDocument.load(arrayBuffer);
+                loadedPdfs[f.id] = await loadEditablePdfDoc(arrayBuffer, f.name);
             }
 
-            for (const pageItem of activePages) {
+            for (const pageItem of pages) {
                 const srcPdf = loadedPdfs[pageItem.fileId];
                 if (!srcPdf) continue;
 
@@ -541,18 +955,32 @@ const PdfMerge = () => {
             }
 
             const pdfBytes = await mergedPdf.save();
+            const finalFileName = buildMergedOutputFilename(outputName, 'merged_document');
             const blob = new Blob([pdfBytes], { type: 'application/pdf' });
             const url = URL.createObjectURL(blob);
+
+            if (mergedUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(mergedUrlRef.current);
+            }
+            mergedUrlRef.current = url;
+
             const link = document.createElement('a');
             link.href = url;
-            link.download = `${outputName.trim() || 'merged_document'}.pdf`;
+            link.download = finalFileName;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
 
-            setSuccess("PDF files successfully combined!");
-            setTimeout(() => setSuccess(null), 3000);
+            const usedFileCount = new Set(pages.map((p) => p.fileId)).size;
+            setMergedResult({
+                fileName: finalFileName,
+                blob,
+                downloadUrl: url,
+                sizeBytes: pdfBytes.byteLength,
+                pageCount: pages.length,
+                fileCount: usedFileCount,
+                previewThumb: pages[0]?.thumbnail || null
+            });
         } catch (err) {
             console.error("PDF Merge Studio Failure:", err);
             setError("Failed to compile final PDF document. Ensure no source files are password protected.");
@@ -561,204 +989,435 @@ const PdfMerge = () => {
         }
     };
 
+    const handleDownloadAgain = () => {
+        if (!mergedResult?.downloadUrl) return;
+        const link = document.createElement('a');
+        link.href = mergedResult.downloadUrl;
+        link.download = mergedResult.fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    };
+
+    const handleSendToTool = async (tool) => {
+        if (!mergedResult?.blob || handoffBusyId) return;
+        setHandoffBusyId(tool.id);
+        try {
+            const outFile = new File([mergedResult.blob], mergedResult.fileName, {
+                type: 'application/pdf',
+                lastModified: Date.now()
+            });
+            setHandoffFiles([outFile], 'pdf-merge');
+            navigate(`${tool.route}?handoff=1`);
+        } catch {
+            setError('Failed to open tool with merged PDF.');
+        } finally {
+            setHandoffBusyId(null);
+        }
+    };
+
+    const chainTools = getChainTargets('pdf-merge', 1);
+    const TOOL_CARD_META = {
+        'pdf-viewer': { icon: Eye, desc: 'Read & annotate' },
+        'pdf-compressor': { icon: Minimize2, desc: 'Reduce file size' },
+        'pdf-watermark': { icon: Droplets, desc: 'Add text or stamp' },
+        'pdf-protect': { icon: Lock, desc: 'Set password lock' },
+        'pdf-unlock': { icon: Unlock, desc: 'Remove security' }
+    };
+
     const activeFile = files.find(f => f.id === activeId);
-    const allSelected = pages.length > 0 && pages.every(p => p.selected);
-    const noneSelected = pages.length > 0 && pages.every(p => !p.selected);
 
     return (
-        <main className="container pop-in pdf-merge-container" style={{ paddingBottom: '8rem' }}>
-            <SEO title="Merge PDF Files Online for Free – PDF Merger" description="Merge PDF Files Online for Free quickly and securely right in your browser. No installation required. Free tools by Noteground." />
-            <div className="compact-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'white', border: '1px solid #e2e8f0', borderInlineStart: '4px solid #f43f5e', boxShadow: '0 4px 12px rgba(0,0,0,0.02)', borderRadius: '16px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <button onClick={() => navigate('/workspace')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', background: '#f1f5f9', border: 'none', borderRadius: '50%', cursor: 'pointer', transition: 'all 0.2s' }} className="btn-back-compact" title="Back">
-                        <ChevronLeft size={16} />
+        <main className="container pop-in pdf-merge-container">
+            <SEO
+                title="Merge PDF - Combine PDF Files Online Free"
+                description="Combine multiple PDF files into one single document quickly and easily online. No file limits, safe, secure, and 100% free on Noteground."
+                canonicalPath="/workspace/pdf-merge"
+                structuredData={buildToolStructuredData({
+                    name: 'Merge PDF - Combine PDF Files Online Free',
+                    description: 'Combine multiple PDF files into one single document quickly and easily online. No file limits, safe, secure, and 100% free on Noteground.',
+                    path: '/workspace/pdf-merge'
+                })}
+            />
+
+            <header className="pm-header">
+                <div className="pm-header-left">
+                    <button
+                        type="button"
+                        onClick={() => (mergedResult ? setMergedResult(null) : navigate('/workspace'))}
+                        className="pm-bare-back-btn"
+                        aria-label={mergedResult ? 'Back to Editor' : 'Back to Workspace'}
+                        title="Back"
+                    >
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ background: '#ffe4e6', color: '#f43f5e', borderRadius: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: '28px', height: '28px' }}>
-                            <Combine size={16} />
-                        </div>
-                        <h1 className="studio-title">Merge PDF Studio</h1>
+                    <div className="pm-header-brand">
+                        <Combine size={17} strokeWidth={2} className="pm-brand-icon" />
+                        <h1 className="pm-title">Merge PDF</h1>
                     </div>
                 </div>
+
                 {files.length > 0 && (
-                    <button 
-                        onClick={handleClearAll} 
-                        style={{ 
-                            color: '#ef4444', 
-                            background: '#fee2e2', 
-                            border: 'none', 
-                            borderRadius: '50%', 
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            justifyContent: 'center', 
-                            cursor: 'pointer',
-                            transition: 'all 0.2s'
-                        }} 
-                        className="btn-clear-compact"
+                    <button
+                        type="button"
+                        onClick={handleClearAll}
+                        className="pm-bare-clear-btn"
                         title="Clear All"
                     >
-                        <X size={16} strokeWidth={2.5} />
+                        <X size={14} strokeWidth={2.1} />
+                        <span>{mergedResult ? 'New Merge' : 'Clear'}</span>
                     </button>
                 )}
-            </div>
+            </header>
 
-            <div className={`merge-layout-grid ${files.length > 0 ? 'has-files' : ''}`}>
-                <div className="merge-main">
-                    <div 
-                        onClick={() => fileInputRef.current.click()}
-                        className={`dropzone ${files.length > 0 ? 'compact' : ''}`}
-                    >
-                        <input type="file" ref={fileInputRef} onChange={handleFileSelect} multiple accept="application/pdf" style={{ display: 'none' }} />
-                        <div className="upload-icon-box">
-                            <Plus size={files.length > 0 ? 16 : 24} />
+            <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileSelect}
+                multiple
+                accept="application/pdf"
+                style={{ display: 'none' }}
+            />
+
+            {mergedResult ? (
+                <section className="pm-complete-wrap" aria-label="Merged PDF Ready">
+                    <div className="pm-complete-card">
+                        <div className="pm-complete-top">
+                            <span className="pm-complete-badge">
+                                <Check size={13} strokeWidth={2.5} />
+                                <span>Download Complete</span>
+                            </span>
+                            <h2 className="pm-complete-heading">Your PDF is ready</h2>
                         </div>
-                        <h3>{files.length > 0 ? 'Add More PDF Files' : 'Add PDF Files'}</h3>
-                        <p>Click to browse or drag and drop your PDFs</p>
+
+                        <div className="pm-final-file-well">
+                            <div className="pm-final-file-row">
+                                <div className="pm-final-thumb">
+                                    {mergedResult.previewThumb ? (
+                                        <img src={mergedResult.previewThumb} alt={`${mergedResult.fileName} cover`} />
+                                    ) : (
+                                        <FileText size={22} color="#ef4444" />
+                                    )}
+                                </div>
+                                <div className="pm-final-meta-col">
+                                    <p className="pm-final-filename">{mergedResult.fileName}</p>
+                                    <p className="pm-final-specs">
+                                        {mergedResult.fileCount} {mergedResult.fileCount === 1 ? 'file' : 'files'} · {mergedResult.pageCount} {mergedResult.pageCount === 1 ? 'page' : 'pages'} · {formatBytesCompact(mergedResult.sizeBytes)}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="pm-complete-actions">
+                            <button
+                                type="button"
+                                onClick={handleDownloadAgain}
+                                className="pm-merge-btn pm-download-again-btn"
+                            >
+                                <Download size={15} />
+                                <span>Download Again</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setMergedResult(null)}
+                                className="pm-secondary-pill-btn"
+                            >
+                                <ChevronLeft size={14} />
+                                <span>Edit Pages</span>
+                            </button>
+                        </div>
                     </div>
 
-                    {files.length === 0 && (
-                        <div className="studio-info-section">
-                            <div className="studio-info-header">
-                                <h3>Engineered for Security & Speed</h3>
-                                <p>Combine pages locally in seconds without sending your data to any cloud service.</p>
+                    <div className="pm-other-tools-section">
+                        <div className="pm-other-tools-header">
+                            <h3>Other Tools</h3>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/workspace')}
+                                className="pm-all-tools-link"
+                            >
+                                <span>All Tools</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        </div>
+
+                        <div className="pm-other-tools-grid">
+                            {chainTools.map((tool) => {
+                                const meta = TOOL_CARD_META[tool.id] || { icon: FileText, desc: 'Continue editing' };
+                                const ToolIcon = meta.icon;
+                                const isBusy = handoffBusyId === tool.id;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => handleSendToTool(tool)}
+                                        disabled={Boolean(handoffBusyId)}
+                                        className="pm-other-tool-card"
+                                    >
+                                        <span className="pm-other-tool-icon">
+                                            {isBusy ? <RotateCw size={16} className="spin" /> : <ToolIcon size={16} strokeWidth={2} />}
+                                        </span>
+                                        <span className="pm-other-tool-text">
+                                            <strong>{tool.label}</strong>
+                                            <span>{meta.desc}</span>
+                                        </span>
+                                        <ArrowRight size={13} className="pm-other-tool-arrow" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            ) : files.length === 0 ? (
+                <section className="pm-empty-wrap">
+                    <div
+                        onClick={() => fileInputRef.current?.click()}
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDrop}
+                        className={`pm-dropzone ${isDraggingOver ? 'is-dragging' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                fileInputRef.current?.click();
+                            }
+                        }}
+                    >
+                        <div className="pm-hero-emblem" aria-hidden="true">
+                            <div className="pm-paper-card pm-paper-back">
+                                <span className="pm-mini-num">1</span>
+                                <span className="pm-mini-line" />
+                                <span className="pm-mini-line short" />
                             </div>
-                            <div className="studio-features-grid">
-                                <div className="studio-feature-card">
-                                    <div className="feature-icon-wrapper" style={{ background: '#ecfdf5', color: '#10b981' }}>
-                                        <Check size={18} strokeWidth={3} />
-                                    </div>
-                                    <h4>Local Processing</h4>
-                                    <p>Documents are compiled client-side in your sandbox. 100% private and GDPR-compliant.</p>
-                                </div>
-                                <div className="studio-feature-card">
-                                    <div className="feature-icon-wrapper" style={{ background: '#eff6ff', color: '#3b82f6' }}>
-                                        <LayoutGrid size={18} />
-                                    </div>
-                                    <h4>Page Level Control</h4>
-                                    <p>Exclude unwanted pages, rotate orientations, and drag-and-drop file order with ease.</p>
-                                </div>
-                                <div className="studio-feature-card">
-                                    <div className="feature-icon-wrapper" style={{ background: '#fff7ed', color: '#f97316' }}>
-                                        <Upload size={18} />
-                                    </div>
-                                    <h4>No File Limits</h4>
-                                    <p>Upload as many PDF files as your device memory can handle. No subscription needed.</p>
-                                </div>
+                            <div className="pm-paper-card pm-paper-front">
+                                <span className="pm-mini-num">2</span>
+                                <span className="pm-mini-line" />
+                                <span className="pm-mini-line short" />
+                            </div>
+                            <div className="pm-dropzone-icon">
+                                <Combine size={20} strokeWidth={2} />
                             </div>
                         </div>
-                    )}
 
-                    {files.length > 0 && (
-                        <div className="queue-section">
-                            <div className="section-subtitle-bar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <label className="control-label-header" style={{ marginBottom: 0 }}>Files Queue Order (Drag to Reorder)</label>
-                                <span style={{ fontSize: '0.65rem', color: '#94a3b8', fontWeight: 'bold' }}>{files.length} PDF(s) Uploaded</span>
+                        <h2 className="pm-dropzone-title">
+                            Drop PDFs here or <span>browse</span>
+                        </h2>
+                        <p className="pm-dropzone-sub">
+                            Combine, reorder, skip, or rotate pages
+                        </p>
+                    </div>
+
+                    <div className="pm-capabilities">
+                        <div className="pm-cap-item">
+                            <Check size={14} strokeWidth={2.2} className="pm-cap-bare-icon is-green" />
+                            <div className="pm-cap-text">
+                                <h3>Local Privacy</h3>
+                                <p>Private client-side merge</p>
                             </div>
-                            <DndContext 
-                                sensors={sensors} 
-                                collisionDetection={pointerWithin} 
-                                onDragStart={handleDragStart} 
-                                onDragEnd={handleDragEnd}
-                                modifiers={[restrictToVerticalAxis]}
+                        </div>
+
+                        <div className="pm-cap-item">
+                            <LayoutGrid size={14} className="pm-cap-bare-icon is-red" />
+                            <div className="pm-cap-text">
+                                <h3>Page Control</h3>
+                                <p>Reorder &amp; rotate pages</p>
+                            </div>
+                        </div>
+
+                        <div className="pm-cap-item">
+                            <Upload size={14} className="pm-cap-bare-icon is-amber" />
+                            <div className="pm-cap-text">
+                                <h3>No Limits</h3>
+                                <p>Combine PDFs freely</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            ) : (
+            <div
+                className={`merge-layout-grid has-files ${isDraggingOver ? 'is-dragging-drop' : ''}`}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+            >
+                <div className="merge-main">
+                    {/* Compact Files Queue */}
+                    <section className="queue-section">
+                        <div className="pm-section-bar">
+                            <div className="pm-section-title-group">
+                                <h2 className="pm-section-title">Files</h2>
+                                <span className="pm-count-badge">{files.length}</span>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => fileInputRef.current?.click()}
+                                className="pm-add-pill-btn"
                             >
-                                <div className="file-list">
-                                    <SortableContext items={files.map(f => f.id)} strategy={verticalListSortingStrategy}>
+                                <Plus size={14} strokeWidth={2.2} />
+                                <span>Add PDF</span>
+                            </button>
+                        </div>
+
+                        <DndContext 
+                            sensors={sensors} 
+                            collisionDetection={closestCenter} 
+                            onDragStart={handleDragStart} 
+                            onDragEnd={handleDragEnd}
+                            modifiers={[restrictToHorizontalAxis]}
+                        >
+                            <div className={`pm-files-well ${activeId ? 'is-sorting' : ''}`}>
+                                <SortableContext items={files.map(f => f.id)} strategy={horizontalListSortingStrategy}>
+                                    <div className="pm-files-track">
                                         {files.map((file, index) => (
                                             <SortableFileItem key={file.id} file={file} index={index} onRemove={removeFile} />
                                         ))}
-                                    </SortableContext>
-                                </div>
-                                <DragOverlay>
-                                    {activeId && activeFile ? (
-                                        <div className="file-item-card dragging">
-                                            <div className="drag-handle" style={{ color: '#94a3b8', padding: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                <GripVertical size={18} />
-                                            </div>
-                                            <div className="file-info">
-                                                <div className="file-icon"><FileText size={18} /></div>
-                                                <div className="file-details">
-                                                    <p className="file-name">{activeFile.name}</p>
-                                                    <p className="file-meta">{(activeFile.size / 1024 / 1024).toFixed(2)} MB • PDF</p>
-                                                </div>
-                                            </div>
-                                            <div className="btn-remove-file" style={{ opacity: 0.35 }}>
-                                                <X size={16} />
-                                            </div>
+                                    </div>
+                                </SortableContext>
+                            </div>
+                            <DragOverlay adjustScale={false} dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}>
+                                {activeId && activeFile ? (
+                                    <div className="pm-file-card dragging">
+                                        <span className="pm-file-index">#</span>
+                                        <div className="pm-file-icon"><FileText size={16} /></div>
+                                        <div className="pm-file-details">
+                                            <p className="pm-file-name">{activeFile.name}</p>
+                                            <p className="pm-file-meta">{formatBytesCompact(activeFile.size)}</p>
                                         </div>
-                                    ) : null}
-                                </DragOverlay>
-                            </DndContext>
-                        </div>
-                    )}
+                                    </div>
+                                ) : null}
+                            </DragOverlay>
+                        </DndContext>
+                    </section>
 
                     {(pages.length > 0 || loadingPages) && (
-                        <div className="preview-workspace-section">
-                            <div className="preview-toolbar-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                    <label className="control-label-header" style={{ marginBottom: '0.15rem' }}>Live Merged Pages & Customizations</label>
-                                    <span style={{ color: '#64748b', fontSize: '0.68rem', fontWeight: 600 }}>Uncheck to skip page, rotate with loop icon, or shift positions.</span>
+                        <section className="preview-workspace-section">
+                            {loadingPages && (
+                                <div className="pm-inline-progress" role="status" aria-live="polite">
+                                    <div className="pm-inline-progress-top">
+                                        <div className="pm-loader-head">
+                                            <span className="pm-loader-emblem" aria-hidden="true">
+                                                <FileText size={14} strokeWidth={2.2} />
+                                                <span className="pm-loader-scan" />
+                                            </span>
+                                            <div className="pm-loader-copy">
+                                                <span className="pm-loader-title">
+                                                    {loadingMeta.title || 'Rendering previews...'}
+                                                </span>
+                                                {loadingMeta.fileName && (
+                                                    <span className="pm-loader-file">{loadingMeta.fileName}</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <span className="pm-inline-progress-pct">{uploadProgress}%</span>
+                                    </div>
+                                    <div className="pm-inline-track">
+                                        <div className="pm-inline-fill" style={{ width: `${Math.max(8, uploadProgress)}%` }} />
+                                    </div>
                                 </div>
-                                <div style={{ display: 'flex', gap: '0.35rem' }}>
-                                    <button className={`btn-toggle-option ${allSelected ? 'active' : ''}`} style={{ padding: '0.3rem 0.60rem' }} onClick={() => selectAllPages(true)}>Select All</button>
-                                    <button className={`btn-toggle-option ${noneSelected ? 'active' : ''}`} style={{ padding: '0.3rem 0.60rem' }} onClick={() => selectAllPages(false)}>Select None</button>
+                            )}
+
+                            <div className="pm-section-bar">
+                                <div className="pm-section-title-group">
+                                    <h2 className="pm-section-title">Pages</h2>
+                                    <span className="pm-count-badge">{pages.length}</span>
                                 </div>
+                                {deletedHistory.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={handleUndoDelete}
+                                        className="pm-undo-inline-btn"
+                                        title="Restore deleted page (Ctrl+Z)"
+                                    >
+                                        <RotateCcw size={12} strokeWidth={2.2} />
+                                        <span>Undo</span>
+                                    </button>
+                                )}
                             </div>
 
-                            <div className="split-workspace">
+                            <div className={`pm-preview-well ${activePageId ? 'is-sorting' : ''}`}>
                                 {pages.length === 0 && loadingPages ? (
-                                    <div className="loader-container">
-                                        <RotateCw className="spin" size={24} />
-                                        <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>Preparing sheet previews...</p>
+                                    <div className="pm-pages-track" aria-label="Loading PDF page previews">
+                                        {Array.from({ length: Math.min(6, Math.max(3, pendingPageCount || 3)) }).map((_, idx) => (
+                                            <div key={`init-skel-${idx}`} className="pm-page-card pm-page-skeleton">
+                                                <div className="pm-card-header">
+                                                    <span className="pm-skel-pill" />
+                                                    <span className="pm-skel-box" />
+                                                </div>
+                                                <div className="pm-thumb-box pm-skel-body">
+                                                    <div className="pm-skel-lines">
+                                                        <span />
+                                                        <span />
+                                                        <span className="short" />
+                                                    </div>
+                                                </div>
+                                                <div className="pm-card-footer">
+                                                    <span className="pm-skel-label" />
+                                                </div>
+                                            </div>
+                                        ))}
                                     </div>
                                 ) : (
                                     <DndContext
                                         sensors={sensors}
-                                        collisionDetection={pointerWithin}
+                                        collisionDetection={closestCenter}
                                         onDragStart={handlePageDragStart}
                                         onDragEnd={handlePageDragEnd}
+                                        modifiers={[restrictToHorizontalAxis]}
                                     >
-                                        <SortableContext items={pages.map(p => p.id)} strategy={rectSortingStrategy}>
-                                            <div className={`preview-pages-grid ${activePageId ? 'dragging-active' : ''}`}>
+                                        <SortableContext items={pages.map(p => p.id)} strategy={horizontalListSortingStrategy}>
+                                            <div className={`pm-pages-track ${activePageId ? 'dragging-active' : ''}`}>
                                                 {pages.map((page, idx) => (
                                                     <SortablePageItem 
                                                         key={page.id} 
                                                         page={page} 
                                                         idx={idx} 
                                                         files={files}
-                                                        togglePageSelected={togglePageSelected}
+                                                        deletePage={deletePage}
                                                         swapPages={swapPages}
                                                         rotatePage={rotatePage}
-                                                        setFullscreenPage={setFullscreenPage}
+                                                        openFullscreen={openFullscreen}
                                                         pagesLength={pages.length}
                                                     />
                                                 ))}
 
-                                                {loadingPages && (
-                                                    <div className="pdf-preview-page-card skeleton-pulse-card">
-                                                        <div className="skeleton-thumbnail-shimmer">
-                                                            <RotateCw className="spin" size={18} />
-                                                            <span>Rendering...</span>
+                                                {loadingPages && Array.from({ length: Math.min(3, Math.max(1, pendingPageCount)) }).map((_, idx) => (
+                                                    <div key={`tail-skel-${idx}`} className="pm-page-card pm-page-skeleton">
+                                                        <div className="pm-card-header">
+                                                            <span className="pm-skel-pill" />
+                                                            <span className="pm-skel-box" />
+                                                        </div>
+                                                        <div className="pm-thumb-box pm-skel-body">
+                                                            <div className="pm-skel-lines">
+                                                                <span />
+                                                                <span />
+                                                                <span className="short" />
+                                                            </div>
+                                                        </div>
+                                                        <div className="pm-card-footer">
+                                                            <span className="pm-skel-label" />
                                                         </div>
                                                     </div>
-                                                )}
+                                                ))}
                                             </div>
                                         </SortableContext>
-                                        <DragOverlay adjustScale={true} dropAnimation={null}>
+                                        <DragOverlay adjustScale={false} dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}>
                                             {activePageId ? (() => {
                                                 const draggedPage = pages.find(p => p.id === activePageId);
                                                 if (!draggedPage) return null;
                                                 return (
                                                     <div style={{ pointerEvents: 'none' }}>
-                                                        <div className="pdf-preview-page-card dragging" style={{ transform: window.innerWidth < 768 ? 'scale(0.82) translateY(60px)' : 'scale(0.82) translateY(170px)', transformOrigin: 'center center', width: window.innerWidth < 768 ? '95px' : '115px', opacity: 0.9 }}>
-                                                            <div className="card-header">
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', color: '#94a3b8' }}>
-                                                                    <GripVertical size={12} />
-                                                                    <span className="source-file-badge">
+                                                        <div className="pm-page-card dragging" style={{ width: '124px', opacity: 0.92 }}>
+                                                            <div className="pm-card-header">
+                                                                <div className="pm-page-drag-handle">
+                                                                    <GripVertical size={12} style={{ color: '#94a3b8' }} />
+                                                                    <span className="pm-source-badge">
                                                                         File {files.findIndex(f => f.id === draggedPage.fileId) + 1}
                                                                     </span>
                                                                 </div>
                                                             </div>
-                                                            <div className="thumbnail-container">
+                                                            <div className="pm-thumb-box">
                                                                 <img 
                                                                     src={draggedPage.thumbnail} 
                                                                     alt="" 
@@ -770,8 +1429,8 @@ const PdfMerge = () => {
                                                                     }} 
                                                                 />
                                                             </div>
-                                                            <div className="card-footer">
-                                                                <span className="page-number-label">Page {pages.findIndex(p => p.id === draggedPage.id) + 1}</span>
+                                                            <div className="pm-card-footer">
+                                                                <span className="pm-page-num">Page {pages.findIndex(p => p.id === draggedPage.id) + 1}</span>
                                                             </div>
                                                         </div>
                                                     </div>
@@ -781,65 +1440,63 @@ const PdfMerge = () => {
                                     </DndContext>
                                 )}
                             </div>
-                        </div>
+                        </section>
                     )}
                 </div>
 
                 {files.length > 0 && (
                     <aside className="merge-sidebar">
-                        <div className="status-card">
-                            <h4>Merge Summary</h4>
-                            <div className="summary-row">
-                                <span>Uploaded Files:</span>
-                                <strong>{files.length}</strong>
-                            </div>
-                            <div className="summary-row">
-                                <span>Total Source Pages:</span>
-                                <strong>{pages.length}</strong>
-                            </div>
-                            <div className="summary-row">
-                                <span>Pages in Output:</span>
-                                <strong>{pages.filter(p => p.selected).length} / {pages.length}</strong>
-                            </div>
-                            <div className="summary-row" style={{ borderTop: '1px solid #f1f5f9', paddingTop: '0.5rem', marginTop: '0.5rem' }}>
-                                <span>Total Payload Size:</span>
-                                <strong>{(files.reduce((acc, f) => acc + f.size, 0) / 1024 / 1024).toFixed(2)} MB</strong>
-                            </div>
-
-                            <div className="control-group" style={{ marginTop: '1.25rem' }}>
-                                <label className="control-label-header" style={{ marginBottom: '0.4rem' }}>Output Filename</label>
-                                <div style={{ display: 'flex', alignItems: 'center' }}>
-                                    <input 
-                                        type="text" 
-                                        value={outputName} 
-                                        onChange={(e) => setOutputName(e.target.value)} 
-                                        placeholder="merged_document" 
-                                        className="soft-input-studio"
-                                        style={{ padding: '0.55rem 0.75rem', fontSize: '0.8rem', fontWeight: 'bold', borderRadius: 0 }}
-                                    />
-                                    <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: '#64748b', fontWeight: 'bold' }}>.pdf</span>
+                        <div className="pm-summary-card">
+                            <h4 className="pm-summary-title">Export</h4>
+                            <div className="pm-summary-grid">
+                                <div className="pm-summary-stat">
+                                    <span>Files</span>
+                                    <strong>{files.length}</strong>
+                                </div>
+                                <div className="pm-summary-stat">
+                                    <span>Pages</span>
+                                    <strong>{pages.length}</strong>
+                                </div>
+                                <div className="pm-summary-stat">
+                                    <span>Size</span>
+                                    <strong>{formatBytesCompact(files.reduce((acc, f) => acc + f.size, 0))}</strong>
                                 </div>
                             </div>
-                            
-                            <button 
-                                className="btn-split-primary"
+
+                            <div className="pm-filename-group">
+                                <label className="pm-field-label" htmlFor="pm-output-name">File name</label>
+                                <div className="pm-filename-row">
+                                    <input
+                                        id="pm-output-name"
+                                        type="text"
+                                        value={outputName}
+                                        onChange={(e) => setOutputName(e.target.value)}
+                                        placeholder="merged_document"
+                                        className="pm-filename-input"
+                                    />
+                                    <span className="pm-ext-badge">.pdf</span>
+                                </div>
+                            </div>
+
+                            <button
+                                className={`pm-merge-btn ${processing ? 'is-processing' : ''}`}
                                 onClick={handleMerge}
-                                disabled={processing || loadingPages || pages.filter(p => p.selected).length === 0}
-                                style={{ background: '#f43f5e', marginTop: '1.25rem' }}
+                                disabled={processing || loadingPages || pages.length === 0}
                             >
                                 {processing ? (
-                                    <RotateCw className="spin" size={16} />
+                                    <>
+                                        <RotateCw className="spin" size={15} />
+                                        <span>Merging PDF...</span>
+                                    </>
                                 ) : (
-                                    <><Combine size={16} /> Merge PDFs</>
+                                    <><Combine size={15} /> Merge PDFs</>
                                 )}
                             </button>
-                            {pages.filter(p => p.selected).length === 0 && (
-                                <p className="helper-text" style={{ color: '#ef4444', fontSize: '0.68rem', textAlign: 'center', marginTop: '0.5rem', fontWeight: 700 }}>Select at least 1 page to merge</p>
-                            )}
                         </div>
                     </aside>
                 )}
             </div>
+            )}
 
             {error && createPortal(
                 <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="error-toast">
@@ -850,11 +1507,46 @@ const PdfMerge = () => {
                 document.body
             )}
 
-            {success && createPortal(
-                <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="success-toast">
-                    <Check color="white" size={20} />
-                    <span>{success}</span>
-                </motion.div>,
+            {!mergedResult && deletedHistory.length > 0 && createPortal(
+                <div className="pm-undo-dock" role="status" aria-live="polite">
+                    <div className="pm-undo-dock-info">
+                        <span className="pm-undo-dock-icon">
+                            <RotateCcw size={13} strokeWidth={2.2} />
+                        </span>
+                        <span className="pm-undo-dock-text">
+                            {deletedHistory.length === 1
+                                ? `Removed Page ${deletedHistory[0].page.pageNumber}`
+                                : `${deletedHistory.length} pages deleted`}
+                        </span>
+                    </div>
+                    <div className="pm-undo-dock-actions">
+                        <button
+                            type="button"
+                            onClick={handleUndoDelete}
+                            className="pm-undo-dock-btn primary"
+                        >
+                            Undo
+                        </button>
+                        {deletedHistory.length > 1 && (
+                            <button
+                                type="button"
+                                onClick={handleRestoreAllDeleted}
+                                className="pm-undo-dock-btn subtle"
+                            >
+                                Restore all
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={dismissUndoHistory}
+                            className="pm-undo-dock-close"
+                            aria-label="Dismiss undo notice"
+                            title="Dismiss"
+                        >
+                            <X size={13} />
+                        </button>
+                    </div>
+                </div>,
                 document.body
             )}
 
@@ -863,66 +1555,242 @@ const PdfMerge = () => {
                     {fullscreenPage && (() => {
                         const fullscreenIdx = pages.findIndex(p => p.id === fullscreenPage.id);
                         const activePage = pages[fullscreenIdx] || fullscreenPage;
+                        const hasPrev = fullscreenIdx > 0;
+                        const hasNext = fullscreenIdx >= 0 && fullscreenIdx < pages.length - 1;
                         return (
-                            <motion.div 
+                            <motion.div
                                 initial={{ opacity: 0 }}
                                 animate={{ opacity: 1 }}
                                 exit={{ opacity: 0 }}
+                                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                                 className="fullscreen-modal-overlay"
                                 onClick={() => setFullscreenPage(null)}
                             >
-                                <button 
-                                    className="fullscreen-modal-close-btn"
-                                    onClick={() => setFullscreenPage(null)}
-                                    title="Close Preview"
+                                {/* Top Floating Glass Toolbar */}
+                                <motion.header
+                                    initial={{ opacity: 0, y: -12 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, y: -12 }}
+                                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                                    className="fullscreen-modal-header"
+                                    onClick={(e) => e.stopPropagation()}
                                 >
-                                    <X size={20} strokeWidth={2.5} />
-                                </button>
-
-                                {/* Main contents container with navigation buttons */}
-                                <div className="fullscreen-modal-body" onClick={(e) => e.stopPropagation()}>
-                                    {/* Prev Button */}
-                                    {fullscreenIdx > 0 && (
-                                        <button 
-                                            className="modal-nav-btn prev"
-                                            onClick={() => setFullscreenPage(pages[fullscreenIdx - 1])}
-                                        >
-                                            ‹
-                                        </button>
-                                    )}
-
-                                    {/* Center Preview Frame */}
-                                    <div className="modal-preview-frame">
-                                        <img 
-                                            src={activePage.thumbnail} 
-                                            alt={`Page ${activePage.pageNumber}`}
-                                            style={{
-                                                transform: `rotate(${activePage.rotation}deg)`,
-                                                transition: 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
-                                                maxWidth: (activePage.rotation % 180 !== 0) ? 'calc(100vh - 120px)' : '100%',
-                                                maxHeight: (activePage.rotation % 180 !== 0) ? '100vw' : 'calc(100vh - 120px)',
-                                            }}
-                                        />
-                                        {!activePage.selected && (
-                                            <div className="modal-skipped-watermark">SKIPPED FROM MERGE</div>
-                                        )}
+                                    <div className="fullscreen-header-meta">
+                                        <span className="modal-page-pill">
+                                            Page {Math.max(1, fullscreenIdx + 1)} <span style={{ opacity: 0.65 }}>/ {pages.length}</span>
+                                        </span>
+                                        <span className="modal-subtitle" title={activePage.fileName}>
+                                            {activePage.fileName}
+                                        </span>
                                     </div>
 
-                                    {/* Next Button */}
-                                    {fullscreenIdx < pages.length - 1 && (
-                                        <button 
-                                            className="modal-nav-btn next"
-                                            onClick={() => setFullscreenPage(pages[fullscreenIdx + 1])}
+                                    <div className="fullscreen-header-actions">
+                                        <button
+                                            type="button"
+                                            className="modal-action-btn"
+                                            onClick={() => rotatePage(activePage.id)}
+                                            title="Rotate 90° (R)"
+                                            aria-label="Rotate page 90 degrees"
                                         >
-                                            ›
+                                            <RotateCw size={14} />
+                                            <span className="modal-action-label">Rotate</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="modal-action-btn is-danger"
+                                            onClick={() => deletePage(activePage.id)}
+                                            title="Remove Page"
+                                            aria-label="Remove page"
+                                        >
+                                            <Trash2 size={14} />
+                                            <span className="modal-action-label">Remove</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="fullscreen-modal-close-btn"
+                                            onClick={() => setFullscreenPage(null)}
+                                            title="Close Preview (Esc)"
+                                            aria-label="Close Preview"
+                                        >
+                                            <X size={17} strokeWidth={2.4} />
+                                        </button>
+                                    </div>
+                                </motion.header>
+
+                                {/* Center Document Stage (Supports Click Arrows, Keyboard, and Touch Swipe) */}
+                                <div
+                                    ref={fullscreenBodyRef}
+                                    className="fullscreen-modal-body"
+                                    onClick={(e) => e.stopPropagation()}
+                                    onTouchStart={(e) => {
+                                        fullscreenTouchStartX.current = e.touches[0]?.clientX ?? null;
+                                    }}
+                                    onTouchEnd={(e) => {
+                                        if (fullscreenTouchStartX.current === null) return;
+                                        const endX = e.changedTouches[0]?.clientX ?? fullscreenTouchStartX.current;
+                                        const deltaX = endX - fullscreenTouchStartX.current;
+                                        fullscreenTouchStartX.current = null;
+                                        if (Math.abs(deltaX) > 48) {
+                                            if (deltaX < 0 && hasNext) stepFullscreen(1);
+                                            else if (deltaX > 0 && hasPrev) stepFullscreen(-1);
+                                        }
+                                    }}
+                                >
+                                    {hasPrev && (
+                                        <button
+                                            type="button"
+                                            className="modal-nav-btn prev"
+                                            onClick={() => stepFullscreen(-1)}
+                                            aria-label="Previous page"
+                                        >
+                                            <ChevronLeft size={22} strokeWidth={2.3} />
+                                        </button>
+                                    )}
+
+                                    <AnimatePresence mode="wait" custom={fullscreenDir}>
+                                        {(() => {
+                                            const cachedHi = hiResCacheRef.current.get(activePage.id);
+                                            const hiUrl = !fullscreenFallbackOnly
+                                                ? (cachedHi || (fullscreenHiRes.pageId === activePage.id ? fullscreenHiRes.url : null))
+                                                : null;
+                                            const displaySrc = hiUrl || activePage.thumbnail;
+                                            const natW = fullscreenNaturalSize.pageId === activePage.id && fullscreenNaturalSize.width > 0
+                                                ? fullscreenNaturalSize.width
+                                                : (activePage.width || 595);
+                                            const natH = fullscreenNaturalSize.pageId === activePage.id && fullscreenNaturalSize.height > 0
+                                                ? fullscreenNaturalSize.height
+                                                : (activePage.height || 842);
+                                            const stageSize = computeRotatedStageSize(
+                                                natW,
+                                                natH,
+                                                activePage.rotation,
+                                                fullscreenStageBox.width,
+                                                fullscreenStageBox.height,
+                                                12
+                                            );
+                                            return (
+                                                <motion.div
+                                                    key={activePage.id}
+                                                    custom={fullscreenDir}
+                                                    initial={{ opacity: 0, x: fullscreenDir * 44, scale: 0.965 }}
+                                                    animate={{ opacity: 1, x: 0, scale: 1 }}
+                                                    exit={{ opacity: 0, x: fullscreenDir * -44, scale: 0.965 }}
+                                                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                                                    className="modal-preview-frame"
+                                                    style={{
+                                                        width: `${stageSize.frameWidth}px`,
+                                                        height: `${stageSize.frameHeight}px`
+                                                    }}
+                                                >
+                                                    {(!displaySrc || !fullscreenImgLoaded) && (
+                                                        <div className="pm-fullscreen-loader" aria-label="Loading page preview">
+                                                            <div className="pm-fullscreen-loader-scan" />
+                                                            <div className="pm-fullscreen-loader-bar is-title" />
+                                                            <div className="pm-fullscreen-loader-bar" />
+                                                            <div className="pm-fullscreen-loader-bar is-mid" />
+                                                            <div className="pm-fullscreen-loader-bar" />
+                                                            <div className="pm-fullscreen-loader-bar is-short" />
+                                                        </div>
+                                                    )}
+                                                    {displaySrc && (
+                                                        <img
+                                                            ref={(el) => {
+                                                                if (el && el.complete && el.naturalWidth > 0) {
+                                                                    if (!fullscreenImgLoaded) setFullscreenImgLoaded(true);
+                                                                    if (fullscreenNaturalSize.pageId !== activePage.id || fullscreenNaturalSize.width !== el.naturalWidth) {
+                                                                        setFullscreenNaturalSize({ pageId: activePage.id, width: el.naturalWidth, height: el.naturalHeight });
+                                                                    }
+                                                                }
+                                                            }}
+                                                            src={displaySrc}
+                                                            alt={`Page ${activePage.pageNumber}`}
+                                                            onLoad={(e) => {
+                                                                const imgEl = e.currentTarget;
+                                                                setFullscreenImgLoaded(true);
+                                                                if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+                                                                    setFullscreenNaturalSize({
+                                                                        pageId: activePage.id,
+                                                                        width: imgEl.naturalWidth,
+                                                                        height: imgEl.naturalHeight
+                                                                    });
+                                                                }
+                                                            }}
+                                                            onError={() => {
+                                                                if (hiUrl && activePage.thumbnail) {
+                                                                    hiResCacheRef.current.delete(activePage.id);
+                                                                    setFullscreenFallbackOnly(true);
+                                                                } else {
+                                                                    setFullscreenImgLoaded(false);
+                                                                }
+                                                            }}
+                                                            style={{
+                                                                width: `${stageSize.imgWidth}px`,
+                                                                height: `${stageSize.imgHeight}px`,
+                                                                maxWidth: 'none',
+                                                                maxHeight: 'none',
+                                                                flexShrink: 0,
+                                                                transform: `rotate(${activePage.rotation}deg)`,
+                                                                transition: 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), width 0.26s cubic-bezier(0.22, 1, 0.36, 1), height 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease',
+                                                                opacity: fullscreenImgLoaded ? 1 : 0,
+                                                                position: fullscreenImgLoaded ? 'relative' : 'absolute'
+                                                            }}
+                                                        />
+                                                    )}
+                                                </motion.div>
+                                            );
+                                        })()}
+                                    </AnimatePresence>
+
+                                    {hasNext && (
+                                        <button
+                                            type="button"
+                                            className="modal-nav-btn next"
+                                            onClick={() => stepFullscreen(1)}
+                                            aria-label="Next page"
+                                        >
+                                            <ChevronRight size={22} strokeWidth={2.3} />
                                         </button>
                                     )}
                                 </div>
 
-                                {/* Bottom helper bar */}
-                                <div className="fullscreen-modal-footer" onClick={(e) => e.stopPropagation()}>
-                                    <span>Use Left/Right arrow keys to browse, ESC to close</span>
-                                </div>
+                                {/* Bottom Bar: Desktop Key Hints + Mobile Prev/Next Dock */}
+                                <motion.footer
+                                    initial={{ opacity: 0, y: 12 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, y: 12 }}
+                                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                                    className="fullscreen-modal-footer"
+                                    onClick={(e) => e.stopPropagation()}
+                                >
+                                    <span className="fullscreen-desktop-hint">
+                                        Use Left / Right arrows to browse · R to rotate · Esc to close
+                                    </span>
+                                    <div className="fullscreen-mobile-dock">
+                                        <button
+                                            type="button"
+                                            className="fullscreen-mobile-nav-btn"
+                                            disabled={!hasPrev}
+                                            onClick={() => stepFullscreen(-1)}
+                                            aria-label="Previous page"
+                                        >
+                                            <ChevronLeft size={16} />
+                                            <span>Prev</span>
+                                        </button>
+                                        <span className="fullscreen-mobile-counter">
+                                            {Math.max(1, fullscreenIdx + 1)} / {pages.length}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="fullscreen-mobile-nav-btn"
+                                            disabled={!hasNext}
+                                            onClick={() => stepFullscreen(1)}
+                                            aria-label="Next page"
+                                        >
+                                            <span>Next</span>
+                                            <ChevronRight size={16} />
+                                        </button>
+                                    </div>
+                                </motion.footer>
                             </motion.div>
                         );
                     })()}
@@ -930,315 +1798,7 @@ const PdfMerge = () => {
                 document.body
             )}
 
-            {createPortal(
-                <AnimatePresence>
-                    {loadingPages && (
-                        <motion.div 
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="upload-progress-overlay"
-                        >
-                            <motion.div 
-                                initial={{ scale: 0.9, y: 20 }}
-                                animate={{ scale: 1, y: 0 }}
-                                exit={{ scale: 0.9, y: 20 }}
-                                className="upload-progress-card"
-                            >
-                                <div className="progress-glow-effect"></div>
-                                <div className="premium-loader-spinner">
-                                    <div className="spinner-outer-ring"></div>
-                                    <div className="spinner-inner-ring"></div>
-                                    <div className="spinner-pulse-center">
-                                        <Upload size={20} className="pulse-icon" />
-                                    </div>
-                                </div>
-                                <h3>Processing Document</h3>
-                                <p className="progress-status-msg">{loadingStatus}</p>
-                                
-                                <div className="premium-progress-wrapper">
-                                    <div className="progress-bar-container">
-                                        <div 
-                                            className="progress-bar-fill" 
-                                            style={{ width: `${uploadProgress}%` }}
-                                        >
-                                            <div className="progress-bar-glow-tip"></div>
-                                        </div>
-                                    </div>
-                                    <div className="progress-metrics-row">
-                                        <span className="progress-percentage-label">{uploadProgress}%</span>
-                                        <span className="estimated-time-label">
-                                            {uploadProgress > 0 ? `Est. remaining: ${Math.ceil((100 - uploadProgress) * 0.15)}s` : 'Analyzing pages...'}
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div className="progress-steps-list">
-                                    <div className={`step-item ${uploadProgress > 0 ? 'completed' : 'active'}`}>
-                                        <span className="step-bullet">{uploadProgress > 0 ? '✓' : '●'}</span>
-                                        <span className="step-text">Reading PDF files metadata</span>
-                                    </div>
-                                    <div className={`step-item ${uploadProgress >= 100 ? 'completed' : (uploadProgress > 0 ? 'active' : 'pending')}`}>
-                                        <span className="step-bullet">{uploadProgress >= 100 ? '✓' : (uploadProgress > 0 ? '↻' : '●')}</span>
-                                        <span className="step-text">Extracting sequential page previews</span>
-                                    </div>
-                                    <div className={`step-item ${uploadProgress >= 100 ? 'active' : 'pending'}`}>
-                                        <span className="step-bullet">●</span>
-                                        <span className="step-text">Rendering layout workspace</span>
-                                    </div>
-                                </div>
-                            </motion.div>
-                        </motion.div>
-                    )}
-                </AnimatePresence>,
-                document.body
-            )}
-
             <style>{`
-                /* Premium 0-100% Uploading Screen Styles */
-                .upload-progress-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.75);
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
-                    z-index: 200000;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 1.5rem;
-                }
-
-                .upload-progress-card {
-                    background: rgba(255, 255, 255, 0.98);
-                    border: 1px solid rgba(244, 63, 94, 0.15);
-                    padding: 2.5rem 2rem;
-                    width: 100%;
-                    max-width: 400px;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    text-align: center;
-                    box-shadow: 0 25px 50px -12px rgba(244, 63, 94, 0.12), 0 0 40px rgba(255, 255, 255, 0.6) inset;
-                    border-radius: 0;
-                    position: relative;
-                    overflow: hidden;
-                }
-
-                .progress-glow-effect {
-                    position: absolute;
-                    top: -50px;
-                    left: -50px;
-                    width: 150px;
-                    height: 150px;
-                    background: radial-gradient(circle, rgba(244, 63, 94, 0.1) 0%, transparent 70%);
-                    pointer-events: none;
-                    z-index: 0;
-                }
-
-                .premium-loader-spinner {
-                    position: relative;
-                    width: 72px;
-                    height: 72px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 1.5rem;
-                    z-index: 1;
-                }
-
-                .spinner-outer-ring {
-                    position: absolute;
-                    inset: 0;
-                    border: 3px solid rgba(244, 63, 94, 0.1);
-                    border-top: 3px solid #f43f5e;
-                    border-radius: 50%;
-                    animation: spin 1.2s cubic-bezier(0.5, 0.1, 0.4, 0.9) infinite;
-                }
-
-                .spinner-inner-ring {
-                    position: absolute;
-                    inset: 6px;
-                    border: 2px dashed rgba(244, 63, 94, 0.2);
-                    border-bottom: 2px solid #fb7185;
-                    border-radius: 50%;
-                    animation: spin-reverse 2s linear infinite;
-                }
-
-                .spinner-pulse-center {
-                    width: 44px;
-                    height: 44px;
-                    background: #ffe4e6;
-                    color: #f43f5e;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    box-shadow: 0 0 15px rgba(244, 63, 94, 0.25);
-                    animation: pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-                }
-
-                @keyframes spin {
-                    0% { transform: rotate(0deg); }
-                    100% { transform: rotate(360deg); }
-                }
-
-                @keyframes spin-reverse {
-                    0% { transform: rotate(360deg); }
-                    100% { transform: rotate(0deg); }
-                }
-
-                @keyframes pulse-ring {
-                    0%, 100% { transform: scale(1); box-shadow: 0 0 15px rgba(244, 63, 94, 0.25); }
-                    50% { transform: scale(1.05); box-shadow: 0 0 25px rgba(244, 63, 94, 0.4); }
-                }
-
-                .upload-progress-card h3 {
-                    margin: 0 0 0.5rem 0;
-                    font-size: 1.25rem;
-                    font-weight: 800;
-                    color: #0f172a;
-                    letter-spacing: -0.02em;
-                    z-index: 1;
-                }
-
-                .progress-status-msg {
-                    font-size: 0.8rem;
-                    color: #64748b;
-                    font-weight: 500;
-                    margin: 0 0 1.75rem 0;
-                    height: 1.2rem;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                    width: 100%;
-                    z-index: 1;
-                }
-
-                .premium-progress-wrapper {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.5rem;
-                    margin-bottom: 1.75rem;
-                    z-index: 1;
-                }
-
-                .progress-bar-container {
-                    width: 100%;
-                    height: 8px;
-                    background: #f1f5f9;
-                    border-radius: 0;
-                    overflow: hidden;
-                    position: relative;
-                }
-
-                .progress-bar-fill {
-                    height: 100%;
-                    background: linear-gradient(90deg, #f43f5e 0%, #fb7185 100%);
-                    transition: width 0.1s linear;
-                    border-radius: 0;
-                    position: relative;
-                }
-
-                .progress-bar-glow-tip {
-                    position: absolute;
-                    right: 0;
-                    top: 0;
-                    height: 100%;
-                    width: 12px;
-                    background: white;
-                    filter: blur(2px);
-                    opacity: 0.5;
-                    animation: glow-pulse 1.5s infinite;
-                }
-
-                @keyframes glow-pulse {
-                    0%, 100% { opacity: 0.3; }
-                    50% { opacity: 0.7; }
-                }
-
-                .progress-metrics-row {
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    font-size: 0.75rem;
-                    font-weight: 600;
-                }
-
-                .progress-percentage-label {
-                    color: #f43f5e;
-                    font-size: 1.1rem;
-                    font-weight: 900;
-                    font-family: monospace;
-                }
-
-                .estimated-time-label {
-                    color: #94a3b8;
-                }
-
-                .progress-steps-list {
-                    width: 100%;
-                    border-top: 1px solid #f1f5f9;
-                    padding-top: 1.25rem;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.75rem;
-                    text-align: left;
-                    z-index: 1;
-                }
-
-                .step-item {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    font-size: 0.78rem;
-                    color: #94a3b8;
-                    font-weight: 600;
-                    transition: all 0.3s ease;
-                }
-
-                .step-item.active {
-                    color: #f43f5e;
-                }
-
-                .step-item.completed {
-                    color: #10b981;
-                }
-
-                .step-bullet {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    width: 16px;
-                    height: 16px;
-                    font-size: 0.7rem;
-                    border-radius: 50%;
-                }
-
-                .step-item.completed .step-bullet {
-                    background: #d1fae5;
-                    color: #10b981;
-                    font-weight: bold;
-                }
-
-                .step-item.active .step-bullet {
-                    background: #ffe4e6;
-                    color: #f43f5e;
-                    animation: rotate-bullet 2s linear infinite;
-                }
-
-                .step-item.pending .step-bullet {
-                    background: #f1f5f9;
-                    color: #94a3b8;
-                }
-
-                @keyframes rotate-bullet {
-                    0% { transform: rotate(0deg); }
-                    100% { transform: rotate(360deg); }
-                }
-
-
                 /* Fullscreen Preview Modal Styles */
                 .fullscreen-modal-overlay {
                     position: fixed;
@@ -1246,58 +1806,125 @@ const PdfMerge = () => {
                     height: 100vh;
                     height: 100dvh;
                     width: 100vw;
-                    background: #090d16; /* Fully solid, opaque dark color to prevent background from ever bleeding through */
+                    background: radial-gradient(circle at 50% 42%, rgba(251, 113, 133, 0.1) 0%, rgba(15, 23, 42, 0.96) 52%, #060913 100%);
                     z-index: 100000;
                     display: flex;
                     flex-direction: column;
                     align-items: center;
                     justify-content: space-between;
-                    backdrop-filter: blur(20px);
-                    padding: 1rem;
+                    backdrop-filter: blur(18px);
+                    -webkit-backdrop-filter: blur(18px);
+                    padding: 0.85rem 1.25rem;
                     box-sizing: border-box;
                     overflow: hidden;
                 }
 
-                .fullscreen-modal-close-btn {
-                    position: fixed;
-                    top: 1.25rem;
-                    right: 1.25rem;
-                    background: rgba(30, 41, 59, 0.85);
-                    border: 1px solid rgba(255, 255, 255, 0.1);
-                    color: white;
-                    width: 38px;
-                    height: 38px;
-                    border-radius: 50%;
+                .fullscreen-modal-header {
+                    width: 100%;
+                    max-width: 1100px;
                     display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    padding: 0.5rem 0.75rem;
+                    border-radius: 16px;
+                    background: rgba(15, 23, 42, 0.72);
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+                    flex-shrink: 0;
+                    z-index: 60;
+                }
+                .fullscreen-header-meta {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .modal-page-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.25rem;
+                    padding: 0.26rem 0.65rem;
+                    border-radius: 999px;
+                    background: linear-gradient(135deg, rgba(248, 113, 113, 0.24) 0%, rgba(239, 68, 68, 0.28) 100%);
+                    border: 1px solid rgba(251, 113, 133, 0.35);
+                    color: #fecdd3;
+                    font-size: 0.74rem;
+                    font-weight: 650;
+                    white-space: nowrap;
+                    font-variant-numeric: tabular-nums;
+                }
+                .modal-subtitle {
+                    font-size: 0.8rem;
+                    font-weight: 500;
+                    color: #e2e8f0;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    min-width: 0;
+                }
+                .fullscreen-header-actions {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    flex-shrink: 0;
+                }
+                .modal-action-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    padding: 0.4rem 0.72rem;
+                    border-radius: 999px;
+                    background: rgba(255, 255, 255, 0.08);
+                    border: 1px solid rgba(255, 255, 255, 0.14);
+                    color: #f8fafc;
+                    font-size: 0.72rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    touch-action: manipulation;
+                    transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+                }
+                .modal-action-btn:hover {
+                    background: rgba(255, 255, 255, 0.16);
+                    border-color: rgba(255, 255, 255, 0.28);
+                    transform: translateY(-1px);
+                }
+                .modal-action-btn.is-danger:hover {
+                    background: rgba(239, 68, 68, 0.28);
+                    border-color: rgba(248, 113, 113, 0.5);
+                    color: #fecdd3;
+                }
+
+                .fullscreen-modal-close-btn {
+                    background: rgba(255, 255, 255, 0.1);
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    color: #ffffff;
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 50%;
+                    display: inline-flex;
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    z-index: 100100;
-                    transition: all 0.2s ease;
+                    touch-action: manipulation;
+                    transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
                 }
                 .fullscreen-modal-close-btn:hover {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
-                    transform: scale(1.1);
-                }
-                @media (max-width: 768px) {
-                    .fullscreen-modal-close-btn {
-                        top: 0.75rem;
-                        right: 0.75rem;
-                        width: 32px;
-                        height: 32px;
-                    }
+                    background: linear-gradient(135deg, #fb7185 0%, #ef4444 100%);
+                    border-color: transparent;
+                    transform: scale(1.06);
                 }
 
                 .fullscreen-modal-body {
                     flex: 1;
                     width: 100%;
-                    max-width: 1000px;
+                    max-width: 1100px;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     position: relative;
-                    padding: 1rem 0;
+                    padding: 0.75rem 3.5rem;
                     overflow: hidden;
                     box-sizing: border-box;
                 }
@@ -1305,108 +1932,180 @@ const PdfMerge = () => {
                     position: absolute;
                     top: 50%;
                     transform: translateY(-50%);
-                    width: 48px;
-                    height: 48px;
-                    background: rgba(30, 41, 59, 0.85);
-                    border: 1px solid rgba(255, 255, 255, 0.1);
-                    color: white;
-                    font-size: 2rem;
+                    width: 44px;
+                    height: 44px;
+                    background: rgba(15, 23, 42, 0.72);
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    color: #f8fafc;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    transition: all 0.2s;
+                    touch-action: manipulation;
+                    transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
                     z-index: 50;
                     border-radius: 50%;
+                    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
                 }
                 .modal-nav-btn:hover {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
-                    transform: translateY(-50%) scale(1.1);
+                    background: linear-gradient(135deg, #fb7185 0%, #ef4444 100%);
+                    border-color: transparent;
+                    transform: translateY(-50%) scale(1.08);
+                    box-shadow: 0 10px 26px -4px rgba(239, 68, 68, 0.5);
                 }
                 .modal-nav-btn.prev {
-                    left: 1.5rem;
+                    left: 0.4rem;
                 }
                 .modal-nav-btn.next {
-                    right: 1.5rem;
+                    right: 0.4rem;
                 }
 
                 .modal-preview-frame {
-                    max-width: 100%;
-                    max-height: 100%;
-                    width: auto;
-                    height: auto;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     position: relative;
-                    background: #0f172a;
-                    padding: 0.5rem;
-                    border: 1px solid rgba(255, 255, 255, 0.05);
-                    box-sizing: border-box;
-                    overflow: visible;
+                    background: #ffffff;
+                    padding: 4px;
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    box-shadow: 0 28px 60px -16px rgba(0, 0, 0, 0.72);
+                    box-sizing: content-box;
+                    overflow: hidden;
+                    flex-shrink: 0;
+                    transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1), height 0.26s cubic-bezier(0.22, 1, 0.36, 1);
                 }
                 .modal-preview-frame img {
                     object-fit: contain;
-                    box-shadow: 0 20px 50px rgba(0,0,0,0.6);
-                    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
                     display: block;
                 }
-                .modal-skipped-watermark {
-                    position: absolute;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.65);
-                    backdrop-filter: blur(4px);
-                    color: white;
-                    font-size: 1rem;
-                    font-weight: 900;
+                .pm-fullscreen-loader {
+                    width: 100%;
+                    height: 100%;
+                    background: linear-gradient(180deg, #ffffff 0%, #fff7f8 100%);
+                    padding: 1.5rem 1.35rem;
                     display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    letter-spacing: 1.5px;
-                    text-transform: uppercase;
+                    flex-direction: column;
+                    gap: 0.75rem;
+                    position: relative;
+                    overflow: hidden;
+                    box-sizing: border-box;
+                }
+                .pm-fullscreen-loader-scan {
+                    position: absolute;
+                    left: 0;
+                    right: 0;
+                    height: 3px;
+                    background: linear-gradient(90deg, transparent 0%, #fb7185 35%, #ef4444 50%, #fb7185 65%, transparent 100%);
+                    box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+                    animation: pmScanBeam 1.5s ease-in-out infinite;
+                }
+                .pm-fullscreen-loader-bar {
+                    height: 10px;
+                    width: 100%;
+                    border-radius: 999px;
+                    background: linear-gradient(90deg, #f1f5f9 25%, #ffe4e6 50%, #f1f5f9 75%);
+                    background-size: 200% 100%;
+                    animation: pmShimmerSlide 1.3s infinite linear;
+                }
+                .pm-fullscreen-loader-bar.is-title {
+                    height: 16px;
+                    width: 58%;
+                    margin-bottom: 0.35rem;
+                }
+                .pm-fullscreen-loader-bar.is-mid {
+                    width: 82%;
+                }
+                .pm-fullscreen-loader-bar.is-short {
+                    width: 44%;
+                    margin-top: auto;
                 }
 
                 .fullscreen-modal-footer {
-                    font-size: 0.68rem;
-                    color: #64748b;
-                    font-weight: 700;
-                    text-transform: uppercase;
-                    letter-spacing: 0.5px;
                     flex-shrink: 0;
-                    margin-top: 0.5rem;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    width: 100%;
+                    margin-top: 0.25rem;
+                }
+                .fullscreen-desktop-hint {
+                    font-size: 0.68rem;
+                    color: #94a3b8;
+                    font-weight: 600;
+                    letter-spacing: 0.04em;
+                    padding: 0.32rem 0.85rem;
+                    border-radius: 999px;
+                    background: rgba(15, 23, 42, 0.65);
+                    border: 1px solid rgba(255, 255, 255, 0.09);
+                }
+                .fullscreen-mobile-dock {
+                    display: none;
                 }
 
                 @media (max-width: 768px) {
                     .fullscreen-modal-overlay {
-                        padding: 0.5rem;
+                        padding: calc(0.55rem + env(safe-area-inset-top)) 0.65rem calc(0.65rem + env(safe-area-inset-bottom));
                     }
                     .fullscreen-modal-header {
-                        padding: 0.5rem 0.75rem;
+                        padding: 0.42rem 0.55rem;
+                        border-radius: 14px;
                     }
-                    .modal-title {
-                        font-size: 0.6rem;
-                    }
-                    .modal-subtitle {
-                        font-size: 0.72rem;
+                    .modal-action-label {
+                        display: none;
                     }
                     .modal-action-btn {
-                        padding: 0.35rem 0.6rem;
-                        font-size: 0.68rem;
+                        padding: 0.42rem;
+                    }
+                    .fullscreen-modal-close-btn {
+                        width: 32px;
+                        height: 32px;
+                    }
+                    .fullscreen-modal-body {
+                        padding: 0.5rem 0;
                     }
                     .modal-nav-btn {
-                        width: 38px;
-                        height: 38px;
-                        font-size: 1.5rem;
+                        display: none;
                     }
-                    .modal-nav-btn.prev {
-                        left: 0.5rem;
+                    .modal-preview-frame {
+                        padding: 3px;
                     }
-                    .modal-nav-btn.next {
-                        right: 0.5rem;
+                    .fullscreen-desktop-hint {
+                        display: none;
                     }
-                    .modal-preview-frame img {
-                        max-height: calc(100vh - 220px);
+                    .fullscreen-mobile-dock {
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 0.65rem;
+                        padding: 0.32rem 0.42rem;
+                        border-radius: 999px;
+                        background: rgba(15, 23, 42, 0.85);
+                        border: 1px solid rgba(255, 255, 255, 0.14);
+                        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+                    }
+                    .fullscreen-mobile-nav-btn {
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 0.25rem;
+                        padding: 0.36rem 0.72rem;
+                        border-radius: 999px;
+                        border: none;
+                        background: rgba(255, 255, 255, 0.12);
+                        color: #ffffff;
+                        font-size: 0.74rem;
+                        font-weight: 600;
+                        cursor: pointer;
+                    }
+                    .fullscreen-mobile-nav-btn:disabled {
+                        opacity: 0.35;
+                        cursor: default;
+                    }
+                    .fullscreen-mobile-counter {
+                        font-size: 0.75rem;
+                        font-weight: 650;
+                        color: #f8fafc;
+                        min-width: 52px;
+                        text-align: center;
+                        font-variant-numeric: tabular-nums;
                     }
                 }
 
@@ -1416,7 +2115,7 @@ const PdfMerge = () => {
                 }
 
 
-                .fullscreen-page-btn {
+                .pm-mini-action {
                     background: none;
                     border: none;
                     color: #64748b;
@@ -1425,469 +2124,1090 @@ const PdfMerge = () => {
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    transition: all 0.2s;
+                    transition: transform 0.2s, color 0.2s;
                 }
-                .fullscreen-page-btn:hover {
-                    color: #f43f5e;
-                    transform: scale(1.15);
-                }
-
-                .soft-input-studio {
-                    width: 100%;
-                    padding: 0.45rem 0.6rem;
-                    font-size: 0.8rem;
-                    font-weight: 700;
-                    border: 1px solid #cbd5e1;
-                    border-radius: 0;
-                    outline: none;
-                    color: #1e293b;
-                    background: #f8fafc;
+                .pm-mini-action:hover {
+                    color: #ef4444;
+                    transform: scale(1.1);
                 }
 
-                .control-label-header {
-                    font-size: 0.72rem;
-                    text-transform: uppercase;
-                    color: #64748b;
-                    font-weight: 800;
-                    margin-bottom: 0.5rem;
-                    display: block;
-                }
-
-                .split-workspace {
-                    background: #0f172a;
-                    background-image: radial-gradient(#1e293b 2px, transparent 2px);
-                    background-size: 24px 24px;
-                    padding: 1.5rem;
-                    min-height: 250px;
-                    height: auto;
-                    max-height: 550px;
-                    overflow-y: auto;
-                    border: 1px solid rgba(255, 255, 255, 0.05);
-                    border-radius: 0;
+                .pm-preview-well {
+                    background: linear-gradient(135deg, rgb(254, 245, 245) 0%, rgb(252, 231, 231) 52%, rgb(254, 242, 242) 100%);
+                    padding: 0.9rem;
+                    border: 1.5px solid rgba(239, 68, 68, 0.16);
+                    border-radius: 20px;
+                    box-shadow: inset 0 4px 10px rgba(239, 68, 68, 0.08), inset 0 -4px 10px rgba(255, 255, 255, 0.88);
+                    overflow-x: auto;
+                    overflow-y: hidden;
+                    -webkit-overflow-scrolling: touch;
+                    scroll-snap-type: x proximity;
+                    scrollbar-width: thin;
+                    scrollbar-color: rgba(239, 68, 68, 0.25) transparent;
                     box-sizing: border-box;
-                    overscroll-behavior: auto;
+                }
+                .pm-preview-well.is-sorting {
+                    scroll-snap-type: none;
+                    touch-action: none;
+                    overflow-x: hidden;
+                }
+                .pm-preview-well::-webkit-scrollbar {
+                    height: 6px;
+                }
+                .pm-preview-well::-webkit-scrollbar-track {
+                    background: rgba(255, 255, 255, 0.55);
+                    border-radius: 999px;
+                }
+                .pm-preview-well::-webkit-scrollbar-thumb {
+                    background: rgba(239, 68, 68, 0.25);
+                    border-radius: 999px;
+                }
+                .pm-preview-well::-webkit-scrollbar-thumb:hover {
+                    background: #ef4444;
                 }
 
-                /* Custom Scrollbar Styles for Dark Containers */
-                .split-workspace::-webkit-scrollbar {
-                    width: 8px;
+                .pm-inline-progress {
+                    background: linear-gradient(135deg, #ffffff 0%, rgb(254, 245, 245) 55%, rgb(253, 236, 236) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.18);
+                    border-radius: 16px;
+                    padding: 0.72rem 0.92rem;
+                    margin-bottom: 0.85rem;
+                    box-shadow: 0 10px 22px -12px rgba(239, 68, 68, 0.22), inset 0 1px 0 #ffffff;
+                    animation: pmPageEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .split-workspace::-webkit-scrollbar-track {
-                    background: #090d16;
-                    border-radius: 0;
-                }
-                .split-workspace::-webkit-scrollbar-thumb {
-                    background: #334155;
-                    border-radius: 0;
-                    border: 2px solid #090d16;
-                }
-                .split-workspace::-webkit-scrollbar-thumb:hover {
-                    background: #f43f5e;
-                }
-
-                .loader-container {
+                .pm-inline-progress-top {
                     display: flex;
-                    flex-direction: column;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    margin-bottom: 0.55rem;
+                }
+                .pm-loader-head {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.62rem;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .pm-loader-emblem {
+                    position: relative;
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 9px;
+                    background: rgba(239, 68, 68, 0.1);
+                    border: 1px solid rgba(239, 68, 68, 0.18);
+                    color: #ef4444;
+                    display: flex;
                     align-items: center;
                     justify-content: center;
-                    color: white;
-                    min-height: 30vh;
-                    gap: 1rem;
+                    flex-shrink: 0;
+                    overflow: hidden;
+                    animation: pmPulseRing 1.9s ease-in-out infinite;
+                }
+                .pm-loader-scan {
+                    position: absolute;
+                    left: 2px;
+                    right: 2px;
+                    height: 2px;
+                    border-radius: 999px;
+                    background: linear-gradient(90deg, transparent 0%, #ef4444 50%, transparent 100%);
+                    box-shadow: 0 0 6px rgba(239, 68, 68, 0.6);
+                    animation: pmScanBeam 1.25s ease-in-out infinite;
+                }
+                .pm-loader-copy {
+                    display: flex;
+                    flex-direction: column;
+                    min-width: 0;
+                    gap: 0.06rem;
+                }
+                .pm-loader-title {
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    line-height: 1.25;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-loader-file {
+                    font-size: 0.67rem;
+                    font-weight: 450;
+                    color: #64748b;
+                    line-height: 1.2;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-inline-progress-pct {
+                    font-size: 0.72rem;
+                    font-weight: 600;
+                    font-variant-numeric: tabular-nums;
+                    color: #ef4444;
+                    background: rgba(255, 255, 255, 0.9);
+                    border: 1px solid rgba(239, 68, 68, 0.16);
+                    padding: 0.18rem 0.52rem;
+                    border-radius: 999px;
+                    box-shadow: inset 0 1px 0 #ffffff;
+                    flex-shrink: 0;
+                }
+                .pm-inline-track {
+                    width: 100%;
+                    height: 7px;
+                    border-radius: 999px;
+                    background: rgba(239, 68, 68, 0.1);
+                    box-shadow: inset 0 1px 2px rgba(239, 68, 68, 0.12);
+                    overflow: hidden;
+                    position: relative;
+                }
+                .pm-inline-fill {
+                    height: 100%;
+                    border-radius: 999px;
+                    background: linear-gradient(90deg, #fda4af 0%, #f87171 45%, #ef4444 100%);
+                    transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+                    position: relative;
+                    overflow: hidden;
+                }
+                .pm-inline-fill::after {
+                    content: '';
+                    position: absolute;
+                    inset: 0;
+                    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%);
+                    transform: translateX(-100%);
+                    animation: pmProgressFlow 1.2s ease-in-out infinite;
+                }
+                @keyframes pmScanBeam {
+                    0%, 100% { top: 4px; opacity: 0.35; }
+                    50% { top: calc(100% - 6px); opacity: 1; }
+                }
+                @keyframes pmPulseRing {
+                    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.22); }
+                    50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+                }
+                @keyframes pmProgressFlow {
+                    0% { transform: translateX(-100%); }
+                    100% { transform: translateX(180%); }
                 }
 
-                .preview-pages-grid {
-                    display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(115px, 140px));
-                    gap: 1.25rem;
-                    justify-content: center;
+                /* Single-Row Horizontal Page Strip */
+                .pm-pages-track {
+                    display: flex;
+                    flex-direction: row;
+                    flex-wrap: nowrap;
+                    gap: 0.75rem;
+                    width: max-content;
+                    min-width: 100%;
+                    align-items: stretch;
+                    touch-action: pan-x;
                 }
 
-                .pdf-preview-page-card {
-                    background: white;
-                    border: 1px solid rgba(0, 0, 0, 0.08);
+                @keyframes pmPageEnter {
+                    0% {
+                        opacity: 0;
+                        transform: translateY(10px) scale(0.96);
+                    }
+                    100% {
+                        opacity: 1;
+                        transform: translateY(0) scale(1);
+                    }
+                }
+
+                @keyframes pmShimmerSlide {
+                    0% { background-position: -200% 0; }
+                    100% { background-position: 200% 0; }
+                }
+
+                .pm-page-card {
+                    flex: 0 0 132px;
+                    width: 132px;
+                    scroll-snap-align: start;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.09);
                     border-radius: 0;
                     display: flex;
                     flex-direction: column;
                     position: relative;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-                    overflow: visible;
+                    transition: box-shadow 0.2s ease, border-color 0.2s ease;
+                    box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                    overflow: hidden;
                     cursor: grab;
+                    touch-action: pan-x pan-y;
+                    user-select: none;
+                    -webkit-user-select: none;
+                    -webkit-touch-callout: none;
+                    animation: pmPageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .pdf-preview-page-card.skipped {
-                    border-color: #cbd5e1;
-                    box-shadow: none;
+                .pm-page-card:hover {
+                    box-shadow: 0 10px 22px -10px rgba(239, 68, 68, 0.18);
+                    border-color: rgba(239, 68, 68, 0.3);
                 }
-                .pdf-preview-page-card:hover {
-                    transform: translateY(-4px);
-                    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
-                    border-color: #cbd5e1;
-                }
-                .pdf-preview-page-card.dragging {
-                    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
-                    border-color: #f43f5e;
-                    opacity: 0.9;
+                .pm-page-card.dragging {
+                    box-shadow: 0 16px 32px -8px rgba(239, 68, 68, 0.24);
+                    border-color: #f87171;
+                    opacity: 0.96;
                     cursor: grabbing;
                 }
 
-                /* Visual shift buttons on hover */
-                .shift-page-btn {
-                    position: absolute;
-                    top: 50%;
-                    transform: translateY(-50%);
-                    width: 28px;
-                    height: 28px;
-                    background: white;
-                    color: #1e293b;
-                    border: 1px solid #e2e8f0;
-                    border-radius: 0;
+                .pm-page-skeleton {
+                    cursor: default;
+                    pointer-events: none;
+                }
+                .pm-skel-pill {
+                    width: 34px;
+                    height: 12px;
+                    border-radius: 999px;
+                    background: linear-gradient(90deg, rgba(239, 68, 68, 0.08) 25%, rgba(239, 68, 68, 0.16) 50%, rgba(239, 68, 68, 0.08) 75%);
+                    background-size: 200% 100%;
+                    animation: pmShimmerSlide 1.3s infinite linear;
+                }
+                .pm-skel-box {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 5px;
+                    background: #e2e8f0;
+                }
+                .pm-skel-body {
+                    background: linear-gradient(90deg, #f8fafc 25%, #fff5f5 50%, #f8fafc 75%);
+                    background-size: 200% 100%;
+                    animation: pmShimmerSlide 1.35s infinite linear;
+                }
+                .pm-skel-lines {
+                    width: 68%;
                     display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
-                    cursor: pointer;
-                    opacity: 1;
-                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-                    z-index: 20;
+                    flex-direction: column;
+                    gap: 6px;
                 }
-                .shift-page-btn.left {
-                    left: 4px;
+                .pm-skel-lines span {
+                    display: block;
+                    height: 5px;
+                    border-radius: 999px;
+                    background: rgba(148, 163, 184, 0.25);
                 }
-                .shift-page-btn.right {
-                    right: 4px;
-                }
-                .shift-page-btn:hover:not(:disabled) {
-                    background: #f43f5e;
-                    color: white;
-                    border-color: #f43f5e;
-                    transform: translateY(-50%) scale(1.1);
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.3);
-                }
-                .shift-page-btn:disabled {
-                    display: none;
+                .pm-skel-lines span.short { width: 58%; }
+                .pm-skel-label {
+                    width: 40px;
+                    height: 9px;
+                    border-radius: 999px;
+                    background: #e2e8f0;
                 }
 
-                .card-header {
-                    padding: 0.35rem 0.5rem;
+                .pm-mini-action:disabled {
+                    opacity: 0.28;
+                    cursor: default;
+                    pointer-events: none;
+                }
+                .pm-footer-actions {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.22rem;
+                }
+
+                .pm-card-header {
+                    padding: 0.36rem 0.48rem;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    background: #f8fafc;
-                    border-bottom: 1px solid #e2e8f0;
+                    background: #ffffff;
+                    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
                     z-index: 10;
                 }
-                .source-file-badge {
-                    background: #e2e8f0;
-                    color: #475569;
+                .pm-page-drag-handle {
+                    display: flex;
+                    align-items: center;
+                    gap: 3px;
+                    flex: 1;
+                    min-width: 0;
+                    border: none;
+                    background: transparent;
+                    padding: 2px 4px 2px 0;
+                    cursor: grab;
+                    touch-action: none;
+                }
+                .pm-page-drag-handle:active {
+                    cursor: grabbing;
+                }
+                .pm-source-badge {
+                    background: rgba(239, 68, 68, 0.1);
+                    color: #ef4444;
                     font-size: 0.58rem;
-                    font-weight: 800;
-                    padding: 1.5px 5px;
+                    font-weight: 550;
+                    padding: 1.5px 6px;
                     max-width: 65px;
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
-                    text-transform: uppercase;
-                    border-radius: 0;
+                    border-radius: 999px;
                 }
-                
-                .page-checkbox {
-                    width: 15px;
-                    height: 15px;
-                    border-radius: 0;
-                    border: 1.5px solid #94a3b8;
-                    background: white;
+                .pm-page-delete-btn {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 6px;
+                    border: 1px solid rgba(239, 68, 68, 0.16);
+                    background: rgba(254, 242, 242, 0.92);
+                    color: #ef4444;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    color: white;
+                    padding: 0;
                     cursor: pointer;
-                    transition: all 0.2s;
+                    transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
                 }
-                .page-checkbox.checked {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
+                .pm-page-delete-btn:hover {
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+                    border-color: transparent;
+                    color: #ffffff;
+                    transform: scale(1.06);
                 }
-
-                .thumbnail-container {
+                .pm-thumb-box {
                     flex: 1;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    background: #f1f5f9;
-                    padding: 0.2rem;
+                    background: #f8fafc;
+                    padding: 0.25rem;
                     aspect-ratio: 1 / 1.25;
                     position: relative;
                     overflow: hidden;
-                    cursor: pointer;
+                    cursor: zoom-in;
+                    touch-action: pan-x pan-y;
                 }
-                .thumbnail-container img {
+                .pm-thumb-box img {
                     max-width: 100%;
                     max-height: 100%;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+                    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
                     display: block;
                     transition: transform 0.2s ease, opacity 0.2s ease;
                 }
-                
-                .skipped-label {
-                    position: absolute;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.4);
-                    backdrop-filter: blur(2px);
-                    color: white;
-                    font-size: 0.65rem;
-                    font-weight: 900;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    letter-spacing: 1px;
-                }
-
-                .card-footer {
-                    padding: 0.35rem 0.5rem;
-                    background: #f8fafc;
-                    border-top: 1px solid #e2e8f0;
+                .pm-card-footer {
+                    padding: 0.36rem 0.48rem;
+                    background: #ffffff;
+                    border-top: 1px solid rgba(15, 23, 42, 0.06);
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
                 }
-                .page-number-label {
-                    font-size: 0.65rem;
-                    font-weight: 800;
+                .pm-page-num {
+                    font-size: 0.64rem;
+                    font-weight: 500;
                     color: #64748b;
-                }
-                .rotate-page-btn {
-                    background: none;
-                    border: none;
-                    color: #64748b;
-                    cursor: pointer;
-                    padding: 3px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: all 0.2s;
-                }
-                .rotate-page-btn:hover {
-                    color: #f43f5e;
-                    transform: rotate(90deg);
                 }
 
                 .pdf-merge-container {
-                    padding-top: 1rem;
-                }
-                .compact-header-row {
-                    padding: 0.70rem 1.25rem;
-                    margin-bottom: 1.25rem;
-                }
-                .btn-back-compact, .btn-clear-compact {
-                    width: 32px;
-                    height: 32px;
-                    padding: 0 !important;
-                    margin: 0 !important;
-                    border: none;
+                    --pm-depth-inset-lg: inset 0 4px 10px rgba(239, 68, 68, 0.09), inset 0 -4px 10px rgba(255, 255, 255, 0.85);
+                    --pm-depth-raised: 0 6px 16px -6px rgba(239, 68, 68, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+                    --pm-depth-raised-sm: 0 3px 8px -3px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+                    min-height: 100vh;
+                    min-height: 100svh;
                     display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .section-subtitle-bar {
-                    margin-bottom: 0.75rem;
-                }
-                .preview-toolbar-row {
-                    margin-bottom: 0.75rem;
+                    flex-direction: column;
+                    padding-top: 0.75rem;
+                    padding-bottom: 3rem;
                 }
 
-                .dropzone {
-                    height: 120px;
-                    border: 2px dashed #f88181ff;
-                    border-radius: 0;
+                /* Slim Containerless Sticky Studio Header */
+                .pm-header {
+                    position: sticky;
+                    top: 0;
+                    z-index: 45;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    margin: 0 -0.5rem 0.95rem;
+                    padding: 0.6rem 0.5rem;
+                    background: rgba(255, 255, 255, 0.94);
+                    backdrop-filter: blur(10px);
+                    -webkit-backdrop-filter: blur(10px);
+                    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+                }
+                .pm-header-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    min-width: 0;
+                }
+                .pm-bare-back-btn {
+                    background: transparent;
+                    border: none;
+                    box-shadow: none;
+                    padding: 0.25rem;
+                    color: #475569;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                    transition: transform 0.16s ease, color 0.16s ease;
+                }
+                .pm-bare-back-btn:hover {
+                    color: #ef4444;
+                    transform: translateX(-2px);
+                }
+                .pm-header-brand {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    min-width: 0;
+                }
+                .pm-brand-icon {
+                    color: #ef4444;
+                    flex-shrink: 0;
+                }
+                .pm-title {
+                    margin: 0;
+                    font-size: 1rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    letter-spacing: -0.015em;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-bare-clear-btn {
+                    background: transparent;
+                    border: none;
+                    box-shadow: none;
+                    padding: 0.25rem 0.15rem;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.26rem;
+                    color: #ef4444;
+                    font-size: 0.78rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                    transition: opacity 0.15s ease, transform 0.15s ease;
+                }
+                .pm-bare-clear-btn:hover {
+                    opacity: 0.8;
+                    transform: translateY(-1px);
+                }
+
+                /* Empty State (Matches Merge PDF tool card pastel gradient) */
+                .pm-empty-wrap {
+                    width: 100%;
+                    max-width: 680px;
+                    margin: auto;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.85rem;
+                }
+                .pm-dropzone {
+                    position: relative;
+                    height: 164px;
+                    border: 1.5px solid rgba(239, 68, 68, 0.18);
+                    border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(254, 238, 238) 0%, rgb(252, 220, 220) 52%, rgb(253, 234, 234) 100%);
+                    box-shadow: var(--pm-depth-inset-lg), 0 10px 24px -14px rgba(239, 68, 68, 0.18);
                     display: flex;
                     flex-direction: column;
                     align-items: center;
                     justify-content: center;
+                    text-align: center;
+                    padding: 1rem;
                     cursor: pointer;
-                    background: white;
-                    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+                    overflow: hidden;
+                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
                 }
-                .dropzone:hover {
-                    border-color: #f43f5e;
-                    background: rgba(244, 63, 94, 0.02);
+                .pm-dropzone::before {
+                    content: '';
+                    position: absolute;
+                    inset: 10px;
+                    border: 1.5px dashed rgba(239, 68, 68, 0.24);
+                    border-radius: 15px;
+                    pointer-events: none;
+                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
                 }
-                .dropzone.compact {
-                    height: 42px;
-                    flex-direction: row;
-                    gap: 0.3rem;
-                    padding: 0.35rem 1rem;
-                    border-width: 1.5px;
+                .pm-dropzone:hover,
+                .pm-dropzone.is-dragging {
+                    border-color: rgba(239, 68, 68, 0.38);
+                    transform: translateY(-1px);
                 }
-                .dropzone.compact .upload-icon-box {
-                    width: 20px;
-                    height: 20px;
-                    margin-bottom: 0;
+                .pm-dropzone:hover::before,
+                .pm-dropzone.is-dragging::before {
+                    inset: 8px;
+                    border-color: rgba(239, 68, 68, 0.44);
                 }
-                .dropzone.compact h3 {
+                .pm-hero-emblem {
+                    position: relative;
+                    width: 82px;
+                    height: 58px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    margin-bottom: 0.7rem;
+                }
+                .pm-paper-card {
+                    position: absolute;
+                    width: 34px;
+                    height: 44px;
+                    background: #ffffff;
+                    border: 1px solid rgba(239, 68, 68, 0.16);
+                    border-radius: 8px;
+                    box-shadow: var(--pm-depth-raised-sm);
+                    padding: 6px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 3px;
+                    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+                    pointer-events: none;
+                }
+                .pm-paper-back { left: 6px; top: 8px; transform: rotate(-11deg); }
+                .pm-paper-front { right: 6px; top: 8px; transform: rotate(11deg); }
+                .pm-mini-num { font-size: 0.52rem; font-weight: 550; color: #ef4444; line-height: 1; }
+                .pm-mini-line { display: block; height: 3px; width: 100%; border-radius: 2px; background: #e2e8f0; }
+                .pm-mini-line.short { width: 65%; }
+                .pm-dropzone:hover .pm-paper-back,
+                .pm-dropzone.is-dragging .pm-paper-back { transform: translate(-6px, -3px) rotate(-17deg); }
+                .pm-dropzone:hover .pm-paper-front,
+                .pm-dropzone.is-dragging .pm-paper-front { transform: translate(6px, -3px) rotate(17deg); }
+                .pm-dropzone-icon {
+                    position: relative;
+                    z-index: 2;
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 13px;
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+                    color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(239, 68, 68, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+                }
+                .pm-dropzone:hover .pm-dropzone-icon,
+                .pm-dropzone.is-dragging .pm-dropzone-icon { transform: translateY(-3px) scale(1.05); }
+                .pm-dropzone-title {
+                    font-size: 1rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    margin: 0 0 0.2rem 0;
+                    line-height: 1.3;
+                    position: relative;
+                    z-index: 2;
+                }
+                .pm-dropzone-title span { color: #ef4444; }
+                .pm-dropzone-sub {
                     font-size: 0.78rem;
+                    font-weight: 450;
+                    color: #475569;
                     margin: 0;
+                    line-height: 1.4;
+                    position: relative;
+                    z-index: 2;
                 }
-                .dropzone.compact p {
-                    font-size: 0.7rem;
+
+                .pm-capabilities {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.5rem;
+                    width: 100%;
+                }
+                .pm-cap-item {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.38rem;
+                    padding: 0.42rem 0.55rem;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 247, 247) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.14);
+                    border-radius: 999px;
+                    box-shadow: 0 4px 10px -6px rgba(239, 68, 68, 0.14), inset 0 1px 0 #ffffff;
+                    min-width: 0;
+                }
+                .pm-cap-bare-icon { flex-shrink: 0; }
+                .pm-cap-bare-icon.is-green { color: #10b981; }
+                .pm-cap-bare-icon.is-red { color: #ef4444; }
+                .pm-cap-bare-icon.is-amber { color: #f59e0b; }
+                .pm-cap-text { min-width: 0; }
+                .pm-cap-text h3 {
+                    font-size: 0.72rem;
+                    font-weight: 500;
+                    color: #334155;
+                    margin: 0;
+                    line-height: 1.2;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-cap-text p { display: none; }
+
+                /* Active Workspace Controls & Horizontal Swipers */
+                .pm-section-bar {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.65rem;
+                    margin-bottom: 0.6rem;
+                }
+                .pm-section-title-group {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    min-width: 0;
+                }
+                .pm-section-title {
+                    margin: 0;
+                    font-size: 0.86rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                }
+                .pm-count-badge {
+                    font-size: 0.68rem;
+                    font-weight: 550;
+                    color: #ef4444;
+                    background: rgba(239, 68, 68, 0.1);
+                    padding: 0.15rem 0.52rem;
+                    border-radius: 999px;
+                }
+                @keyframes pmAddBorderSpin {
+                    to { transform: translate(-50%, -50%) rotate(360deg); }
+                }
+                .pm-add-pill-btn {
+                    position: relative;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.3rem;
+                    padding: 0.38rem 0.84rem;
+                    border-radius: 999px;
+                    border: none;
+                    background: transparent;
+                    color: #ef4444;
+                    font-size: 0.72rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    overflow: hidden;
+                    isolation: isolate;
+                    touch-action: manipulation;
+                    box-shadow: 0 3px 10px -2px rgba(239, 68, 68, 0.22);
+                    transition: transform 0.15s ease, box-shadow 0.15s ease;
+                }
+                .pm-add-pill-btn::before {
+                    content: '';
+                    position: absolute;
+                    left: 50%;
+                    top: 50%;
+                    width: 185%;
+                    aspect-ratio: 1 / 1;
+                    background: conic-gradient(
+                        from 0deg,
+                        rgba(239, 68, 68, 0.14) 0deg,
+                        rgba(239, 68, 68, 0.18) 115deg,
+                        #fb7185 165deg,
+                        #ef4444 200deg,
+                        #fda4af 240deg,
+                        rgba(239, 68, 68, 0.18) 285deg,
+                        rgba(239, 68, 68, 0.14) 360deg
+                    );
+                    transform: translate(-50%, -50%) rotate(0deg);
+                    animation: pmAddBorderSpin 2.6s linear infinite;
+                    z-index: -2;
+                }
+                .pm-add-pill-btn::after {
+                    content: '';
+                    position: absolute;
+                    inset: 1.5px;
+                    border-radius: 999px;
+                    background: linear-gradient(135deg, #fff5f5 0%, #ffe4e6 100%);
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+                    z-index: -1;
+                }
+                .pm-add-pill-btn:hover {
+                    transform: translateY(-1px);
+                    box-shadow: 0 6px 14px -2px rgba(239, 68, 68, 0.28);
+                }
+                .queue-section { margin-top: 0.15rem; }
+                .preview-workspace-section { margin-top: 1.25rem; }
+
+                /* Horizontal Swipeable Upload File Container */
+                .pm-files-well {
+                    background: linear-gradient(135deg, rgb(254, 245, 245) 0%, rgb(252, 231, 231) 52%, rgb(254, 242, 242) 100%);
+                    border: 1.5px solid rgba(239, 68, 68, 0.16);
+                    border-radius: 18px;
+                    padding: 0.65rem;
+                    box-shadow: var(--pm-depth-inset-lg);
+                    overflow-x: auto;
+                    overflow-y: hidden;
+                    -webkit-overflow-scrolling: touch;
+                    scroll-snap-type: x proximity;
+                    scrollbar-width: thin;
+                    scrollbar-color: rgba(239, 68, 68, 0.25) transparent;
+                }
+                .pm-files-well.is-sorting {
+                    scroll-snap-type: none;
+                    touch-action: none;
+                    overflow-x: hidden;
+                }
+                .pm-files-well::-webkit-scrollbar {
+                    height: 5px;
+                }
+                .pm-files-well::-webkit-scrollbar-track {
+                    background: rgba(255, 255, 255, 0.5);
+                    border-radius: 999px;
+                }
+                .pm-files-well::-webkit-scrollbar-thumb {
+                    background: rgba(239, 68, 68, 0.25);
+                    border-radius: 999px;
+                }
+                .pm-files-track {
+                    display: flex;
+                    flex-direction: row;
+                    flex-wrap: nowrap;
+                    gap: 0.65rem;
+                    width: max-content;
+                    min-width: 100%;
+                    touch-action: pan-x;
+                }
+                .pm-file-card {
+                    flex: 0 0 218px;
+                    width: 218px;
+                    scroll-snap-align: start;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 247, 247) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.16);
+                    border-radius: 0;
+                    padding: 0.56rem 0.7rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    box-shadow: 0 5px 12px -6px rgba(239, 68, 68, 0.14), inset 0 1px 0 #ffffff;
+                    transition: box-shadow 0.18s ease, border-color 0.18s ease;
+                    position: relative;
+                    box-sizing: border-box;
+                    cursor: grab;
+                    touch-action: pan-x pan-y;
+                    user-select: none;
+                    -webkit-user-select: none;
+                    -webkit-touch-callout: none;
+                }
+                .pm-file-drag-handle {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 4px 2px;
+                    margin-left: -2px;
+                    border: none;
+                    background: transparent;
+                    color: #94a3b8;
+                    cursor: grab;
+                    touch-action: none;
+                    flex-shrink: 0;
+                }
+                .pm-file-drag-handle:active {
+                    cursor: grabbing;
+                    color: #ef4444;
+                }
+                .pm-file-card:hover {
+                    border-color: rgba(239, 68, 68, 0.3);
+                }
+                .pm-file-card.dragging {
+                    box-shadow: 0 14px 28px rgba(239, 68, 68, 0.2);
+                    border-color: #f87171;
+                }
+                .pm-file-index {
+                    font-size: 0.66rem;
+                    font-weight: 550;
+                    color: #94a3b8;
+                    flex-shrink: 0;
+                }
+                .pm-file-icon {
+                    color: #ef4444;
+                    background: rgba(239, 68, 68, 0.1);
+                    padding: 6px;
+                    border-radius: 10px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                }
+                .pm-file-details {
+                    min-width: 0;
+                    flex: 1;
+                }
+                .pm-file-name {
+                    font-size: 0.77rem;
+                    font-weight: 550;
+                    color: #1e293b;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    margin: 0 0 0.08rem 0;
+                }
+                .pm-file-meta {
+                    font-size: 0.65rem;
+                    font-weight: 450;
                     color: #64748b;
                     margin: 0;
                 }
-                .upload-icon-box {
-                    width: 40px;
-                    height: 40px;
-                    background: #fee2e2;
-                    color: #f43f5e;
-                    border-radius: 0;
+                .pm-remove-btn {
+                    color: #94a3b8;
+                    background: transparent;
+                    border: none;
+                    padding: 4px;
+                    cursor: pointer;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    margin-bottom: 0.5rem;
+                    border-radius: 999px;
+                    transition: color 0.16s ease;
+                    flex-shrink: 0;
                 }
-                .dropzone h3 { font-size: 0.95rem; font-weight: 800; margin: 0 0 0.15rem 0; color: #1e293b; }
-                .dropzone p { font-size: 0.75rem; color: #64748b; margin: 0; }
-                .queue-section {
-                    margin-top: 1.5rem;
-                }
-                .preview-workspace-section {
-                    margin-top: 2.5rem;
+                .pm-remove-btn:hover {
+                    color: #ef4444;
                 }
 
-                .file-list { 
-                    display: flex; 
-                    flex-direction: column; 
-                    gap: 0.5rem; 
-                    width: 100%;
-                    max-width: 100%;
-                    overflow: hidden;
-                    box-sizing: border-box;
-                }
-                
-                .file-item-card {
-                    background: white;
-                    border: 1px solid #e2e8f0;
-                    border-left: 4px solid #f43f5e;
-                    border-radius: 0;
-                    padding: 0.6rem 0.85rem;
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.02);
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                    position: relative;
-                    width: 100%;
-                    max-width: 100%;
-                    min-width: 0;
-                    box-sizing: border-box;
-                }
-                .file-item-card:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.05);
-                    border-color: #cbd5e1;
-                }
-                .file-item-card.dragging { 
-                    box-shadow: 0 12px 28px rgba(244, 63, 94, 0.12), 0 8px 16px rgba(0, 0, 0, 0.08); 
-                    border-color: #f43f5e; 
-                    transform: scale(1.02);
-                    background: white;
-                    cursor: grabbing;
-                }
-                .drag-handle { 
-                    color: #94a3b8; 
-                    cursor: grab; 
-                    padding: 4px; 
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    touch-action: none;
-                }
-                .drag-handle:active { cursor: grabbing; }
-                .file-info { display: flex; align-items: center; gap: 0.65rem; flex: 1; overflow: hidden; }
-                .file-icon { color: #f43f5e; background: #fee2e2; padding: 6px; border-radius: 0; display: flex; align-items: center; justify-content: center; }
-                .file-details { min-width: 0; flex: 1; }
-                .file-name { font-size: 0.8rem; font-weight: 700; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 0 0.1rem 0; }
-                .file-meta { font-size: 0.68rem; color: #64748b; margin: 0; }
-                .btn-remove-file { color: #94a3b8; background: none; border: none; padding: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; border-radius: 0; transition: all 0.2s; }
-                .btn-remove-file:hover { color: #ef4444; background: #fee2e2; }
-
-                /* Sidebar */
-                .status-card {
-                    background: white;
-                    border-radius: 0;
-                    padding: 1.25rem 1.5rem;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-                    border: 1px solid #e2e8f0;
-                    border-left: 4px solid #f43f5e; /* Left accent border bar */
+                /* Summary & Export Card */
+                .pm-summary-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 247, 247) 100%);
+                    border-radius: 20px;
+                    padding: 1.15rem 1.25rem;
+                    box-shadow: 0 12px 26px -14px rgba(239, 68, 68, 0.16), inset 0 1px 0 #ffffff;
+                    border: 1px solid rgba(239, 68, 68, 0.14);
                     position: sticky;
-                    top: 1rem;
+                    top: 3.8rem;
                 }
-                .status-card h4 { font-size: 0.95rem; font-weight: 900; margin: 0 0 1.25rem 0; color: #1e293b; }
-                .summary-row { display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 0.65rem; }
-                .summary-row span { color: #64748b; }
-                .summary-row strong { color: #1e293b; }
+                .pm-summary-title {
+                    font-size: 0.88rem;
+                    font-weight: 550;
+                    margin: 0 0 0.8rem 0;
+                    color: #0f172a;
+                }
+                .pm-summary-grid {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.45rem;
+                    padding: 0.65rem;
+                    border-radius: 14px;
+                    background: linear-gradient(135deg, rgb(254, 238, 238) 0%, rgb(252, 220, 220) 52%, rgb(253, 234, 234) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.15);
+                    box-shadow: var(--pm-depth-inset-lg);
+                }
+                .pm-summary-stat {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    text-align: center;
+                    min-width: 0;
+                }
+                .pm-summary-stat span {
+                    font-size: 0.65rem;
+                    font-weight: 450;
+                    color: #64748b;
+                }
+                .pm-summary-stat strong {
+                    font-size: 0.82rem;
+                    font-weight: 550;
+                    color: #1e293b;
+                    white-space: nowrap;
+                }
+                .pm-filename-group {
+                    margin-top: 0.9rem;
+                    margin-bottom: 0.95rem;
+                }
+                .pm-field-label {
+                    display: block;
+                    font-size: 0.72rem;
+                    font-weight: 500;
+                    color: #475569;
+                    margin-bottom: 0.35rem;
+                }
+                .pm-filename-row {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.4rem;
+                }
+                .pm-filename-input {
+                    flex: 1;
+                    min-width: 0;
+                    padding: 0.52rem 0.72rem;
+                    font-size: 0.8rem;
+                    font-weight: 500;
+                    border-radius: 12px;
+                    border: 1px solid rgba(239, 68, 68, 0.18);
+                    background: #ffffff;
+                    color: #0f172a;
+                    outline: none;
+                }
+                .pm-filename-input:focus {
+                    border-color: rgba(239, 68, 68, 0.42);
+                }
+                .pm-ext-badge {
+                    font-size: 0.72rem;
+                    font-weight: 550;
+                    color: #ef4444;
+                    background: rgba(239, 68, 68, 0.1);
+                    padding: 0.42rem 0.58rem;
+                    border-radius: 10px;
+                }
                 
-                .btn-split-primary {
+                .pm-merge-btn {
                     width: 100%;
                     border: none;
-                    padding: 0.75rem;
-                    font-weight: 800;
+                    padding: 0.76rem 1rem;
+                    font-weight: 550;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    gap: 8px;
+                    gap: 7px;
                     cursor: pointer;
                     transition: all 0.2s ease;
-                    font-size: 0.82rem;
-                    border-radius: 0;
+                    font-size: 0.83rem;
+                    border-radius: 999px;
                     color: white;
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+                    box-shadow: 0 8px 18px -6px rgba(239, 68, 68, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
                 }
-                .btn-split-primary:hover:not(:disabled) {
-                    background: #e11d48;
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.25);
+                .pm-merge-btn:hover:not(:disabled) {
+                    transform: translateY(-1px);
+                    box-shadow: 0 10px 22px -6px rgba(239, 68, 68, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32);
                 }
-                .btn-split-primary:disabled {
-                    opacity: 0.4;
+                .pm-merge-btn:disabled {
+                    opacity: 0.45;
                     cursor: not-allowed;
                     background: #cbd5e1 !important;
-                    border-color: #cbd5e1 !important;
+                    box-shadow: none !important;
                     color: #64748b !important;
                 }
+                .pm-merge-btn.is-processing {
+                    opacity: 0.96 !important;
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%) !important;
+                    color: #ffffff !important;
+                    position: relative;
+                    overflow: hidden;
+                    cursor: wait;
+                }
+                .pm-merge-btn.is-processing::after {
+                    content: '';
+                    position: absolute;
+                    inset: 0;
+                    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.36) 50%, transparent 100%);
+                    transform: translateX(-100%);
+                    animation: pmProgressFlow 1.1s ease-in-out infinite;
+                }
 
-                .btn-toggle-option {
-                    background: #f8fafc;
-                    border: 1px solid #e2e8f0;
-                    padding: 0.4rem;
-                    font-size: 0.7rem;
-                    font-weight: 700;
-                    color: #475569;
+                .pm-undo-inline-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.3rem;
+                    padding: 0.3rem 0.68rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(239, 68, 68, 0.22);
+                    background: #ffffff;
+                    color: #ef4444;
+                    font-size: 0.71rem;
+                    font-weight: 550;
                     cursor: pointer;
-                    border-radius: 0;
-                    transition: all 0.2s;
-                    text-align: center;
+                    box-shadow: 0 3px 8px -4px rgba(239, 68, 68, 0.2);
+                    transition: transform 0.15s ease, background 0.15s ease;
                 }
-                .btn-toggle-option.active {
-                    background: #f43f5e;
-                    color: white;
-                    border-color: #f43f5e;
+                .pm-undo-inline-btn:hover {
+                    background: rgb(254, 245, 245);
+                    transform: translateY(-1px);
                 }
 
+                .pm-undo-dock {
+                    position: fixed;
+                    left: 50%;
+                    bottom: 1.35rem;
+                    transform: translateX(-50%);
+                    z-index: 1200;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.8rem;
+                    max-width: calc(100vw - 1.5rem);
+                    padding: 0.5rem 0.55rem 0.5rem 0.78rem;
+                    border-radius: 999px;
+                    background: rgba(255, 255, 255, 0.96);
+                    backdrop-filter: blur(14px);
+                    border: 1px solid rgba(239, 68, 68, 0.22);
+                    box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.22), 0 6px 16px -8px rgba(239, 68, 68, 0.22), inset 0 1px 0 #ffffff;
+                    animation: pmPageEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .pm-undo-dock-info {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    min-width: 0;
+                }
+                .pm-undo-dock-icon {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 999px;
+                    background: rgba(239, 68, 68, 0.1);
+                    color: #ef4444;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                }
+                .pm-undo-dock-text {
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-undo-dock-actions {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.32rem;
+                    flex-shrink: 0;
+                }
+                .pm-undo-dock-btn {
+                    border: none;
+                    border-radius: 999px;
+                    padding: 0.34rem 0.72rem;
+                    font-size: 0.72rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    white-space: nowrap;
+                    transition: transform 0.15s ease, opacity 0.15s ease;
+                }
+                .pm-undo-dock-btn.primary {
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+                    color: #ffffff;
+                    box-shadow: 0 4px 10px -4px rgba(239, 68, 68, 0.4);
+                }
+                .pm-undo-dock-btn.subtle {
+                    background: rgba(239, 68, 68, 0.1);
+                    color: #ef4444;
+                }
+                .pm-undo-dock-btn:hover {
+                    transform: translateY(-1px);
+                }
+                .pm-undo-dock-close {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 999px;
+                    border: none;
+                    background: transparent;
+                    color: #64748b;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    padding: 0;
+                }
+                .pm-undo-dock-close:hover {
+                    background: rgba(15, 23, 42, 0.06);
+                    color: #0f172a;
+                }
+                @media (max-width: 768px) {
+                    .pm-undo-dock {
+                        bottom: calc(env(safe-area-inset-bottom, 0px) + 4.9rem);
+                        width: max-content;
+                        padding: 0.45rem 0.5rem 0.45rem 0.7rem;
+                        gap: 0.55rem;
+                    }
+                }
 
                 .spin { animation: spin 1s linear infinite; }
                 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-                .studio-title {
-                    font-size: 1.05rem;
-                    font-weight: 900;
-                    color: #1e293b;
-                    margin: 0;
-                    line-height: 1;
-                    display: inline-flex;
-                    align-items: center;
-                }
-
                 .merge-layout-grid {
                     display: grid;
                     grid-template-columns: 1fr;
-                    gap: 1.5rem;
+                    gap: 1.2rem;
                     align-items: start;
                     max-width: 100%;
                     overflow: hidden;
@@ -1898,150 +3218,325 @@ const PdfMerge = () => {
                     overflow: hidden;
                     min-width: 0;
                 }
+
+                .merge-sidebar {
+                    min-width: 0;
+                    width: 100%;
+                }
                 
-                @media (min-width: 769px) {
+                @media (min-width: 960px) {
                     .merge-layout-grid.has-files {
-                        grid-template-columns: minmax(0, 1fr) 310px;
+                        grid-template-columns: minmax(0, 1fr) 295px;
                     }
                 }
 
                 @media (max-width: 768px) {
                     .pdf-merge-container {
                         padding-top: 0 !important;
+                        padding-bottom: 5.5rem !important;
                     }
-                    .compact-header-row {
-                        padding: 0.55rem 0.75rem !important;
-                        margin-bottom: 0.75rem !important;
-                        margin-left: -1rem;
-                        margin-right: -1rem;
-                        width: auto;
-                        border-left: none !important;
-                        border-right: none !important;
-                        border-top: none !important;
-                        border-inline-start: none !important;
+                    .pm-header {
+                        margin: 0 -0.75rem 0.85rem;
+                        padding: calc(env(safe-area-inset-top, 0px) + 0.65rem) 0.75rem 0.65rem;
                     }
-                    .btn-back-compact, .btn-clear-compact {
-                        width: 28px !important;
-                        height: 28px !important;
+                    .pm-title {
+                        font-size: 0.94rem;
                     }
-                    .btn-back-compact svg, .btn-clear-compact svg {
-                        width: 14px;
-                        height: 14px;
+                    .pm-dropzone {
+                        height: 148px;
                     }
-                    .studio-title {
-                        font-size: 0.88rem;
+                    .pm-cap-item {
+                        padding: 0.38rem 0.42rem;
+                        gap: 0.3rem;
                     }
-                    .dropzone {
-                        height: 120px;
-                    }
-                    .dropzone.compact p {
-                        display: none;
-                    }
-                    .section-subtitle-bar {
-                        margin-bottom: 0.35rem !important;
-                    }
-                    .preview-toolbar-row {
-                        margin-bottom: 0.4rem !important;
-                    }
-                    .preview-toolbar-row span {
-                        display: none !important;
+                    .pm-cap-text h3 {
+                        font-size: 0.66rem;
                     }
                     .queue-section {
-                        margin-top: 0.85rem;
+                        margin-top: 0.1rem;
                     }
                     .preview-workspace-section {
-                        margin-top: 1rem;
+                        margin-top: 0.95rem;
                     }
-                    .file-list {
-                        max-height: 115px;
-                        overflow-y: auto;
-                        border: 1px solid #f1f5f9;
-                        padding: 4px;
-                        gap: 4px;
-                        background: #fafafb;
+                    .pm-files-well {
+                        padding: 0.55rem;
+                        border-radius: 16px;
                     }
-                    .file-item-card {
-                        padding: 0.35rem 0.5rem;
-                        gap: 0.4rem;
+                    .pm-file-card {
+                        flex: 0 0 196px;
+                        width: 196px;
+                        padding: 0.48rem 0.6rem;
                     }
-                    .file-icon {
-                        padding: 3px !important;
+                    .pm-file-name {
+                        font-size: 0.74rem;
                     }
-                    .file-icon svg {
-                        width: 14px;
-                        height: 14px;
-                    }
-                    .drag-handle svg {
-                        width: 14px;
-                        height: 14px;
-                    }
-                    .btn-remove-file svg {
-                        width: 14px;
-                        height: 14px;
-                    }
-                    .file-name {
-                        font-size: 0.72rem;
-                    }
-                    .file-meta {
-                        font-size: 0.58rem;
+                    .pm-file-meta {
+                        font-size: 0.62rem;
                     }
                     .merge-layout-grid {
-                        gap: 1.25rem;
+                        gap: 1rem;
                     }
                     .merge-sidebar {
                         width: 100%;
                     }
-                    .status-card {
+                    .pm-summary-card {
                         position: static;
-                        margin-top: 1rem;
+                        margin-top: 0.25rem;
+                        padding: 1rem;
                     }
-                    .split-workspace {
-                        padding: 0.45rem;
+                    .pm-preview-well {
+                        padding: 0.65rem;
+                        border-radius: 16px;
                     }
-                    .preview-pages-grid {
-                        grid-template-columns: repeat(3, 1fr);
-                        gap: 0.4rem;
+                    .pm-page-card {
+                        flex: 0 0 124px;
+                        width: 124px;
+                        border-radius: 0;
                     }
-                    .pdf-preview-page-card {
-                        width: 100%;
-                        margin: 0 auto;
+                    .pm-footer-actions {
+                        gap: 0.16rem;
                     }
-                    .card-header {
-                        padding: 0.15rem 0.25rem;
+                }
+                @media (max-width: 420px) {
+                    .pm-capabilities {
+                        gap: 0.35rem;
                     }
-                    .source-file-badge {
-                        max-width: 50px;
-                        padding: 1px 3px;
-                        font-size: 0.55rem;
+                    .pm-cap-item {
+                        padding: 0.34rem 0.35rem;
                     }
-                    .page-checkbox {
-                        width: 13px;
-                        height: 13px;
+                    .pm-cap-text h3 {
+                        font-size: 0.64rem;
                     }
-                    .thumbnail-container {
-                        padding: 0.1rem;
-                    }
-                    .card-footer {
-                        padding: 0.15rem 0.25rem;
-                    }
-                    .shift-page-btn {
-                        opacity: 1 !important; /* Always visible on mobile touchscreens */
-                        width: 22px;
-                        height: 22px;
-                    }
-                    .shift-page-btn.left {
-                        left: -2px;
-                    }
-                    .shift-page-btn.right {
-                        right: -2px;
+                    .pm-other-tools-grid {
+                        grid-template-columns: 1fr;
                     }
                 }
 
-                @media (max-width: 640px) {
-                    .compact-header-row {
-                        margin-left: -0.75rem;
-                        margin-right: -0.75rem;
+                /* Merged Final Result Page & Other Tools */
+                .pm-complete-wrap {
+                    width: 100%;
+                    max-width: 680px;
+                    margin: 0.65rem auto 0;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.15rem;
+                    animation: pmPageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .pm-complete-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 247, 247) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.14);
+                    border-radius: 22px;
+                    padding: 1.35rem;
+                    box-shadow: 0 14px 30px -16px rgba(239, 68, 68, 0.16), inset 0 1px 0 #ffffff;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1rem;
+                }
+                .pm-complete-top {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: flex-start;
+                    gap: 0.45rem;
+                }
+                .pm-complete-badge {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    padding: 0.28rem 0.72rem;
+                    border-radius: 999px;
+                    background: #ecfdf5;
+                    border: 1px solid rgba(16, 185, 129, 0.22);
+                    color: #059669;
+                    font-size: 0.72rem;
+                    font-weight: 550;
+                }
+                .pm-complete-heading {
+                    margin: 0;
+                    font-size: 1.12rem;
+                    font-weight: 600;
+                    color: #0f172a;
+                    letter-spacing: -0.015em;
+                }
+                .pm-final-file-well {
+                    background: linear-gradient(135deg, rgb(254, 238, 238) 0%, rgb(252, 220, 220) 52%, rgb(253, 234, 234) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.16);
+                    border-radius: 16px;
+                    padding: 0.85rem;
+                    box-shadow: var(--pm-depth-inset-lg);
+                }
+                .pm-final-file-row {
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-radius: 0;
+                    padding: 0.7rem 0.85rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.85rem;
+                    box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12);
+                }
+                .pm-final-thumb {
+                    width: 44px;
+                    height: 58px;
+                    border: 1px solid rgba(15, 23, 42, 0.1);
+                    border-radius: 0;
+                    background: #f8fafc;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    overflow: hidden;
+                    flex-shrink: 0;
+                }
+                .pm-final-thumb img {
+                    width: 100%;
+                    height: 100%;
+                    object-fit: cover;
+                    display: block;
+                }
+                .pm-final-meta-col {
+                    min-width: 0;
+                    flex: 1;
+                }
+                .pm-final-filename {
+                    margin: 0 0 0.22rem;
+                    font-size: 0.92rem;
+                    font-weight: 600;
+                    color: #0f172a;
+                    word-break: break-word;
+                }
+                .pm-final-specs {
+                    margin: 0;
+                    font-size: 0.74rem;
+                    font-weight: 450;
+                    color: #64748b;
+                }
+                .pm-complete-actions {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 0.6rem;
+                }
+                .pm-download-again-btn {
+                    flex: 1 1 170px;
+                }
+                .pm-secondary-pill-btn {
+                    flex: 0 1 auto;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.32rem;
+                    padding: 0.74rem 1.05rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(15, 23, 42, 0.12);
+                    background: #ffffff;
+                    color: #334155;
+                    font-size: 0.82rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    transition: transform 0.16s ease, border-color 0.16s ease;
+                }
+                .pm-secondary-pill-btn:hover {
+                    transform: translateY(-1px);
+                    border-color: rgba(239, 68, 68, 0.3);
+                    color: #ef4444;
+                }
+
+                .pm-other-tools-section {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.7rem;
+                }
+                .pm-other-tools-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                }
+                .pm-other-tools-header h3 {
+                    margin: 0;
+                    font-size: 0.88rem;
+                    font-weight: 600;
+                    color: #0f172a;
+                }
+                .pm-all-tools-link {
+                    background: transparent;
+                    border: none;
+                    padding: 0.2rem 0.1rem;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.28rem;
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    color: #ef4444;
+                    cursor: pointer;
+                }
+                .pm-other-tools-grid {
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 0.6rem;
+                }
+                @media (min-width: 640px) {
+                    .pm-other-tools-grid {
+                        grid-template-columns: repeat(3, minmax(0, 1fr));
                     }
+                }
+                .pm-other-tool-card {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    padding: 0.72rem 0.8rem;
+                    border-radius: 16px;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    box-shadow: 0 5px 14px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                    cursor: pointer;
+                    text-align: left;
+                    transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+                    min-width: 0;
+                }
+                .pm-other-tool-card:hover:not(:disabled) {
+                    transform: translateY(-2px);
+                    border-color: rgba(239, 68, 68, 0.26);
+                    box-shadow: 0 10px 20px -10px rgba(239, 68, 68, 0.18);
+                }
+                .pm-other-tool-card:disabled {
+                    opacity: 0.6;
+                    cursor: wait;
+                }
+                .pm-other-tool-icon {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 10px;
+                    background: rgba(239, 68, 68, 0.08);
+                    color: #ef4444;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                }
+                .pm-other-tool-text {
+                    display: flex;
+                    flex-direction: column;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .pm-other-tool-text strong {
+                    font-size: 0.78rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-other-tool-text span {
+                    font-size: 0.67rem;
+                    font-weight: 450;
+                    color: #64748b;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .pm-other-tool-arrow {
+                    color: #94a3b8;
+                    flex-shrink: 0;
                 }
             `}</style>
         </main>

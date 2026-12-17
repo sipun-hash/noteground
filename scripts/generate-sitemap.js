@@ -12,7 +12,8 @@ import { fileURLToPath } from 'url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASE_URL = 'https://noteground.in';
-const TODAY = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+// Use an explicit release date for static routes rather than shifting lastmod on every build
+const STATIC_LASTMOD = process.env.SITEMAP_LASTMOD || '2026-12-14';
 
 // ── Static routes ─────────────────────────────────────────────
 // priority: 1.0 = most important, 0.5 = normal, 0.3 = low
@@ -39,13 +40,14 @@ const STATIC_PAGES = [
   { path: '/workspace/pdf-unlock', changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/pdf-protect', changefreq: 'monthly', priority: '0.7' },
   { path: '/workspace/pdf-watermark', changefreq: 'monthly', priority: '0.7' },
+  { path: '/workspace/pdf-crop', changefreq: 'monthly', priority: '0.7' },
 ];
 
 // ── XML builder ───────────────────────────────────────────────
 const urlEntry = ({ path, changefreq, priority }) => `
   <url>
     <loc>${BASE_URL}${path}</loc>
-    <lastmod>${TODAY}</lastmod>
+    <lastmod>${STATIC_LASTMOD}</lastmod>
     <changefreq>${changefreq}</changefreq>
     <priority>${priority}</priority>
   </url>`;
@@ -65,11 +67,11 @@ const sitemapIndex = `<?xml version="1.0" encoding="UTF-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <sitemap>
     <loc>${BASE_URL}/sitemap-static.xml</loc>
-    <lastmod>${TODAY}</lastmod>
+    <lastmod>${STATIC_LASTMOD}</lastmod>
   </sitemap>
   <sitemap>
     <loc>${BASE_URL}/sitemap-notes.xml</loc>
-    <lastmod>${TODAY}</lastmod>
+    <lastmod>${STATIC_LASTMOD}</lastmod>
   </sitemap>
 </sitemapindex>
 `;

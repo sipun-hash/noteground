@@ -1,4 +1,5 @@
 import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -7,6 +8,7 @@ import {
     ArrowLeft, ScrollText, Flag, LifeBuoy, ChevronRight, ChevronLeft, ChevronDown
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { VERIFICATION_DEFINITION } from '../utils/verificationStatus';
 
 const useIsMobile = (breakpoint = 768) => {
     const [isMobile, setIsMobile] = useState(() => window.innerWidth <= breakpoint);
@@ -108,7 +110,19 @@ const Guidelines = () => {
             background: 'var(--bg-main)',
             fontFamily: "'Outfit', sans-serif"
         }}>
-            <SEO title="Community Guidelines – Content Rules" description="Understand the Noteground community guidelines. Learn what academic content is allowed, community conduct standards, and our 5-strike safety system for a trusted platform." />
+            <SEO
+                title="Community Guidelines – Content Rules"
+                description="Read the Noteground community guidelines: allowed academic materials, conduct standards, copyright rules, and our 5-strike safety system."
+                canonicalPath="/guidelines"
+                structuredData={[
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'WebPage',
+                        name: 'Community Guidelines – Content Rules | Noteground',
+                        url: 'https://noteground.in/guidelines'
+                    }
+                ]}
+            />
             
             <style>{`
                 .guidelines-grid {
@@ -207,7 +221,7 @@ const Guidelines = () => {
                             letterSpacing: '0.5px', textTransform: 'uppercase',
                             border: '1px solid rgba(16, 185, 129, 0.2)',
                             boxShadow: '0 2px 8px rgba(16, 185, 129, 0.1)'
-                        }}>Verified Policy</span>
+                        }}>Community Standards</span>
                         <span style={{ 
                             fontSize: '0.64rem', fontWeight: '600', 
                             background: 'linear-gradient(135deg, #f8fafc, #f1f5f9)', color: '#64748b', 
@@ -302,6 +316,55 @@ const Guidelines = () => {
                         );
                     })}
                 </div>
+
+                {/* Clear Verification Definition Card */}
+                <motion.section
+                    id="verification"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.35 }}
+                    className="soft-card"
+                    style={{
+                        marginTop: '1.5rem',
+                        padding: '1.35rem 1.5rem',
+                        borderRadius: '20px',
+                        border: '1px solid rgba(16, 185, 129, 0.16)',
+                        background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.04) 0%, #ffffff 100%)'
+                    }}
+                >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginBottom: '0.65rem', color: '#059669' }}>
+                        <ShieldCheck size={17} />
+                        <h2 style={{ fontSize: '0.82rem', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '1px', margin: 0 }}>
+                            {VERIFICATION_DEFINITION.title}
+                        </h2>
+                    </div>
+                    <p style={{ fontSize: '0.8rem', color: 'var(--text-main)', lineHeight: 1.6, margin: '0 0 0.85rem', fontWeight: '500' }}>
+                        {VERIFICATION_DEFINITION.summary}
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.85rem' }}>
+                        <div style={{ background: 'rgba(16, 185, 129, 0.05)', padding: '0.85rem', borderRadius: '14px', border: '1px solid rgba(16, 185, 129, 0.12)' }}>
+                            <div style={{ fontSize: '0.72rem', fontWeight: '700', color: '#047857', marginBottom: '0.4rem' }}>
+                                Status: Verified (Moderator Checked)
+                            </div>
+                            <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.73rem', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                                {VERIFICATION_DEFINITION.criteria.map((item) => (
+                                    <li key={item}>{item}</li>
+                                ))}
+                            </ul>
+                        </div>
+                        <div style={{ background: 'rgba(245, 158, 11, 0.05)', padding: '0.85rem', borderRadius: '14px', border: '1px solid rgba(245, 158, 11, 0.16)' }}>
+                            <div style={{ fontSize: '0.72rem', fontWeight: '700', color: '#b45309', marginBottom: '0.4rem' }}>
+                                Status: Unreviewed &amp; Limitations
+                            </div>
+                            <p style={{ margin: '0 0 0.35rem', fontSize: '0.73rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                                Unreviewed notes are newly uploaded community PDFs awaiting moderator review.
+                            </p>
+                            <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                                <strong style={{ color: 'var(--text-main)' }}>Important:</strong> {VERIFICATION_DEFINITION.disclaimer}
+                            </p>
+                        </div>
+                    </div>
+                </motion.section>
 
                 {/* Help Footer */}
                 <motion.div 

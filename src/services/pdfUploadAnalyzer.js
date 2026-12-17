@@ -1,15 +1,27 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
     classifyPdfClarity,
     extractHeadingsAndKeywords
 } from '../utils/pdfMetadata';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+let pdfjsLoaderPromise = null;
+
+const getPdfJs = () => {
+    if (!pdfjsLoaderPromise) {
+        pdfjsLoaderPromise = Promise.all([
+            import('pdfjs-dist'),
+            import('pdfjs-dist/build/pdf.worker.min.mjs?url')
+        ]).then(([pdfjsLib, workerMod]) => {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+            return pdfjsLib;
+        });
+    }
+    return pdfjsLoaderPromise;
+};
 
 /**
  * Runs a fast browser-side pass over the first pages of an uploaded PDF
- * using pdfjs-dist to extract clarity specs, headings/TOC, and keywords.
+ * using pdfjs-dist (loaded lazily on demand) to extract clarity specs,
+ * headings/TOC, and keywords.
  */
 export const inspectPdfForUpload = async (file, { maxPagesToScan = 6 } = {}) => {
     if (!file) {
@@ -26,7 +38,10 @@ export const inspectPdfForUpload = async (file, { maxPagesToScan = 6 } = {}) => 
 
     let pdf = null;
     try {
-        const buffer = await file.arrayBuffer();
+        const [pdfjsLib, buffer] = await Promise.all([
+            getPdfJs(),
+            file.arrayBuffer()
+        ]);
         const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
         pdf = await loadingTask.promise;
 

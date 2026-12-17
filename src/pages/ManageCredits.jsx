@@ -2,16 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useConfig } from '../context/ConfigContext';
-import { Zap, Upload, Download, ArrowLeft, Trophy, Star, Clock, MessageSquare, Sparkles } from 'lucide-react';
+import { Zap, Upload, Download, ArrowLeft, Trophy, Award, Clock, MessageSquare, HelpCircle, ChevronRight } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { collection, query, where, getDocs, documentId } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import SEO from '../components/SEO';
+import { getCreditSystemGuide } from '../utils/creditRules';
 
 const ManageCredits = () => {
     const { userProfile, currentUser } = useAuth();
     const navigate = useNavigate();
-    const { siteName } = useConfig();
+    const { creditsPerUpload = 5, downloadCost = 1 } = useConfig();
+    const creditGuide = getCreditSystemGuide({ creditsPerUpload, downloadCost });
     const [animateValue, setAnimateValue] = useState(0);
     const [history, setHistory] = useState([]);
     const [loadingHistory, setLoadingHistory] = useState(true);
@@ -73,7 +75,7 @@ const ManageCredits = () => {
                             id: `up_${doc.id}`,
                             type: 'upload',
                             title: `Uploaded: ${data.title}`,
-                            amount: '+5',
+                            amount: `+${data.rewardCredits ?? creditsPerUpload}`,
                             color: '#10b981',
                             icon: <Upload size={15} color="#10b981" />,
                             date: data.createdAt.toDate ? data.createdAt.toDate() : new Date(data.createdAt)
@@ -98,7 +100,7 @@ const ManageCredits = () => {
                                 id: `dl_${doc.id}`,
                                 type: 'download',
                                 title: `Downloaded: ${data.title}`,
-                                amount: '-1',
+                                amount: `-${downloadCost}`,
                                 color: '#ef4444',
                                 icon: <Download size={15} color="#ef4444" />,
                                 date: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate() : new Date(data.createdAt)) : new Date(0)
@@ -119,7 +121,7 @@ const ManageCredits = () => {
 
         fetchHistory();
         return () => { isMounted = false; };
-    }, [currentUser, userProfile]);
+    }, [currentUser, userProfile, creditsPerUpload, downloadCost]);
 
     const filteredHistory = history.filter(item => {
         if (activityFilter === 'earn') return item.amount.startsWith('+');
@@ -129,7 +131,7 @@ const ManageCredits = () => {
 
     return (
         <div className="manage-credits-wrapper">
-            <SEO title="Manage Credits – Noteground" description="Check your download credits balance, earn more credits by sharing academic resources, and review your transaction history." />
+            <SEO title="Manage Credits" description="Check your download credits balance, earn more credits by sharing academic resources, and review your transaction history." noindex={true} />
             <style>{`
                 .manage-credits-wrapper {
                     width: 100%;
@@ -551,31 +553,37 @@ const ManageCredits = () => {
                     <ul className="guide-list">
                         {[
                             {
-                                icon: <Upload size={14} color="#10b981" />,
-                                title: 'Upload Quality Notes',
-                                desc: 'Share your material with classmates',
-                                reward: '+5',
+                                ...creditGuide.earning[0],
+                                icon: <Trophy size={14} color="#10b981" />,
                                 badgeBg: '#ecfdf5',
                                 badgeColor: '#10b981'
                             },
                             {
-                                icon: <Star size={14} color="#f59e0b" />,
-                                title: 'Consistent Quality',
-                                desc: 'Earn extra when notes are highly rated',
-                                reward: 'Bonus',
-                                badgeBg: '#fffbeb',
-                                badgeColor: '#d97706'
+                                ...creditGuide.earning[1],
+                                icon: <Upload size={14} color="#10b981" />,
+                                badgeBg: '#ecfdf5',
+                                badgeColor: '#10b981'
                             },
                             {
-                                icon: <Download size={14} color="#6366f1" />,
-                                title: 'Download Premium Notes',
-                                desc: 'Unlock verified materials shared by students',
-                                reward: '-1',
+                                ...creditGuide.earning[2],
+                                icon: <Award size={14} color="#7c3aed" />,
+                                badgeBg: '#f5f3ff',
+                                badgeColor: '#6d28d9'
+                            },
+                            {
+                                ...creditGuide.spending[0],
+                                icon: <Download size={14} color="#ef4444" />,
                                 badgeBg: '#fef2f2',
                                 badgeColor: '#ef4444'
+                            },
+                            {
+                                ...creditGuide.spending[1],
+                                icon: <Zap size={14} color="#d97706" />,
+                                badgeBg: '#fffbeb',
+                                badgeColor: '#d97706'
                             }
-                        ].map((item, idx) => (
-                            <li key={idx} className="guide-item">
+                        ].map((item) => (
+                            <li key={item.id} className="guide-item">
                                 <div className="guide-item-left">
                                     <div className="item-icon-circle">
                                         {item.icon}
@@ -592,11 +600,55 @@ const ManageCredits = () => {
                                         color: item.badgeColor
                                     }}
                                 >
-                                    {item.reward}
+                                    {item.badge}
                                 </div>
                             </li>
                         ))}
                     </ul>
+
+                    <div
+                        style={{
+                            marginTop: '0.25rem',
+                            padding: '0.8rem 0.9rem',
+                            borderRadius: '14px',
+                            background: '#f8fafc',
+                            border: '1px solid rgba(15, 23, 42, 0.06)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.45rem'
+                        }}
+                    >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.74rem', fontWeight: '800', color: 'var(--text-main)' }}>
+                            <HelpCircle size={14} color="#6366f1" />
+                            Payout Timing &amp; Unfulfilled Bounties
+                        </div>
+                        <p style={{ margin: 0, fontSize: '0.69rem', color: 'var(--text-muted)', lineHeight: 1.48 }}>
+                            <strong style={{ color: 'var(--text-main)' }}>When rewards pay out:</strong> {creditGuide.payoutTiming}
+                        </p>
+                        <p style={{ margin: 0, fontSize: '0.69rem', color: 'var(--text-muted)', lineHeight: 1.48 }}>
+                            <strong style={{ color: 'var(--text-main)' }}>If a request is not fulfilled:</strong> {creditGuide.unfulfilledPolicy}
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => navigate('/bounties')}
+                            style={{
+                                marginTop: '0.15rem',
+                                alignSelf: 'flex-start',
+                                background: 'transparent',
+                                border: 'none',
+                                padding: 0,
+                                color: '#6d28d9',
+                                fontSize: '0.7rem',
+                                fontWeight: '800',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '3px',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            Go to Note Bounties <ChevronRight size={13} />
+                        </button>
+                    </div>
                 </motion.div>
 
                 {/* Right Column: Recent Activity Container */}

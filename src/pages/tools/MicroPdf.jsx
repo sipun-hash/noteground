@@ -1,18 +1,127 @@
 import SEO from '../../components/SEO';
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-    LayoutGrid, ChevronLeft, ChevronRight, Upload, Scissors, 
-    Printer, Sliders, AlertCircle, Check, 
-    X, RotateCw, Plus, Columns, Settings, ZoomIn
+import {
+    LayoutGrid, ChevronLeft, ChevronRight, FileText, Download,
+    RotateCw, RotateCcw, Plus, X, Check, AlertCircle, Trash2,
+    GripVertical, ArrowRight, Eye, Minimize2, Droplets, Lock, Unlock,
+    Crop, ZoomIn
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import * as pdfjsLib from 'pdfjs-dist';
+import { configurePdfWorker } from '../../utils/pdfWorker';
 import { PDFDocument } from 'pdf-lib';
+import { loadEditablePdfDoc } from '../../utils/pdfLoadSafe';
+import {
+    DndContext,
+    closestCenter,
+    PointerSensor,
+    TouchSensor,
+    useSensor,
+    useSensors
+} from '@dnd-kit/core';
+import {
+    arrayMove,
+    SortableContext,
+    horizontalListSortingStrategy,
+    useSortable
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
+    isPdfFile,
+    computeThumbnailScale,
+    formatBytesCompact,
+    canvasToThumbnailUrl
+} from '../../utils/pdfMergeHelpers';
+import { consumeHandoffFiles, getChainTargets, setHandoffFiles } from '../../services/toolHandoffStore';
 
-// Set up PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+// Set up bundled local PDF.js worker
+configurePdfWorker(pdfjsLib);
+
+const GRID_PRESETS = [
+    { id: '1x2', label: '2 / sheet', sub: '1×2', rows: 1, cols: 2 },
+    { id: '2x2', label: '4 / sheet', sub: '2×2', rows: 2, cols: 2 },
+    { id: '3x3', label: '9 / sheet', sub: '3×3', rows: 3, cols: 3 },
+    { id: '4x4', label: '16 / sheet', sub: '4×4', rows: 4, cols: 4 },
+    { id: 'custom', label: 'Custom', sub: 'Grid', rows: null, cols: null }
+];
+
+const TOOL_CARD_META = {
+    'pdf-viewer': { icon: Eye, desc: 'Read & annotate' },
+    'pdf-compressor': { icon: Minimize2, desc: 'Reduce file size' },
+    'pdf-watermark': { icon: Droplets, desc: 'Add text or stamp' },
+    'pdf-protect': { icon: Lock, desc: 'Set password lock' },
+    'pdf-unlock': { icon: Unlock, desc: 'Remove security' }
+};
+
+const SortableSourcePageCard = ({ page, index, isSelected, onToggle, onDelete }) => {
+    const {
+        attributes,
+        listeners,
+        setNodeRef,
+        transform,
+        transition,
+        isDragging
+    } = useSortable({ id: page.id });
+
+    const style = {
+        transform: CSS.Transform.toString(transform),
+        transition,
+        zIndex: isDragging ? 30 : 1
+    };
+
+    return (
+        <div
+            ref={setNodeRef}
+            style={style}
+            className={`mp-page-card ${isSelected ? 'is-selected' : ''} ${isDragging ? 'is-dragging' : ''}`}
+            onClick={() => onToggle(page.pageNumber)}
+        >
+            <div className="mp-thumb-box" {...attributes} {...listeners}>
+                <button
+                    type="button"
+                    className={`mp-page-check ${isSelected ? 'checked' : ''}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onToggle(page.pageNumber);
+                    }}
+                    aria-label={isSelected ? `Exclude page ${page.pageNumber}` : `Include page ${page.pageNumber}`}
+                    title={isSelected ? 'Included in sheets' : 'Excluded'}
+                >
+                    {isSelected && <Check size={10} strokeWidth={3.5} />}
+                </button>
+                <img
+                    src={page.thumbnail}
+                    alt={`Page ${page.pageNumber}`}
+                    draggable={false}
+                />
+                {!isSelected && <div className="mp-glass-blur" aria-hidden="true" />}
+            </div>
+
+            <div className="mp-card-footer">
+                <div className="mp-footer-left" {...attributes} {...listeners}>
+                    <GripVertical size={12} className="mp-drag-grip" />
+                    <span className="mp-page-num">P{page.pageNumber}</span>
+                </div>
+                <button
+                    type="button"
+                    className="mp-card-delete-btn"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onDelete(index);
+                    }}
+                    aria-label={`Remove page ${page.pageNumber}`}
+                    title={`Remove P${page.pageNumber}`}
+                >
+                    <Trash2 size={12} strokeWidth={2.1} />
+                </button>
+            </div>
+        </div>
+    );
+};
 
 const MicroPdf = () => {
     const navigate = useNavigate();
@@ -20,25 +129,82 @@ const MicroPdf = () => {
     const [pages, setPages] = useState([]);
     const [totalPages, setTotalPages] = useState(0);
     const [selectedPages, setSelectedPages] = useState(new Set());
-    
-    // Core Grid & Layout states
-    const [gridPreset, setGridPreset] = useState('2x2'); // '2x2', '3x3', '4x4', 'custom'
+    const [deletedHistory, setDeletedHistory] = useState([]);
+
+    // Core layout & grid state
+    const [gridPreset, setGridPreset] = useState('2x2'); // '1x2' | '2x2' | '3x3' | '4x4' | 'custom'
     const [customRows, setCustomRows] = useState(3);
     const [customCols, setCustomCols] = useState(2);
-    
-    const [orientation, setOrientation] = useState('auto'); // portrait, landscape, auto
-    const [flowSequence, setFlowSequence] = useState('horizontal'); // horizontal (Z), vertical (N)
-    
-    // Zero-margin crop inputs in mm/cm
-    const [cropUnit, setCropUnit] = useState('mm'); // 'mm' or 'cm'
-    const [leftCropVal, setLeftCropVal] = useState(20); // default in unit (20 mm)
-    const [rightCropVal, setRightCropVal] = useState(20);
-    const [topCropVal, setTopCropVal] = useState(30);
-    const [bottomCropVal, setBottomCropVal] = useState(30);
-    const [pageWidthPoints, setPageWidthPoints] = useState(595.28); // default A4 width in points
-    const [pageHeightPoints, setPageHeightPoints] = useState(841.89); // default A4 height in points
+    const [orientation, setOrientation] = useState('auto'); // 'auto' | 'portrait' | 'landscape'
+    const [flowSequence, setFlowSequence] = useState('horizontal'); // 'horizontal' | 'vertical'
 
-    // Compute max input values to prevent cropping more than 35% of the page
+    // Crop margins in mm/cm
+    const [cropUnit, setCropUnit] = useState('mm'); // 'mm' | 'cm'
+    const [leftCropVal, setLeftCropVal] = useState(12);
+    const [rightCropVal, setRightCropVal] = useState(12);
+    const [topCropVal, setTopCropVal] = useState(18);
+    const [bottomCropVal, setBottomCropVal] = useState(18);
+    const [pageWidthPoints, setPageWidthPoints] = useState(595.28);
+    const [pageHeightPoints, setPageHeightPoints] = useState(841.89);
+    const [samplePageIdx, setSamplePageIdx] = useState(0);
+
+    const [gutter, setGutter] = useState(6);
+    const [drawGuides, setDrawGuides] = useState(true);
+    const [outputName, setOutputName] = useState('');
+
+    // Workspace view tabs: 'preview' | 'margins' | 'pages'
+    const [activeTab, setActiveTab] = useState('preview');
+    const [zoomSheet, setZoomSheet] = useState(null);
+
+    // Loading & export progress states
+    const [loading, setLoading] = useState(false);
+    const [loadProgress, setLoadProgress] = useState(0);
+    const [pendingPageCount, setPendingPageCount] = useState(0);
+    const [loadingMeta, setLoadingMeta] = useState({ title: '', fileName: '' });
+    const [processing, setProcessing] = useState(false);
+    const [exportStatusLabel, setExportStatusLabel] = useState('');
+    const [isDraggingOver, setIsDraggingOver] = useState(false);
+    const [outputResult, setOutputResult] = useState(null);
+    const [handoffBusyId, setHandoffBusyId] = useState(null);
+    const [error, setError] = useState(null);
+    const [success, setSuccess] = useState(null);
+
+    const fileInputRef = useRef(null);
+    const loadSessionRef = useRef(0);
+    const objectUrlsRef = useRef([]);
+    const resultUrlRef = useRef(null);
+    const handoffLoadedRef = useRef(false);
+
+    const sensors = useSensors(
+        useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+        useSensor(TouchSensor, { activationConstraint: { delay: 140, tolerance: 6 } })
+    );
+
+    const revokeTrackedUrls = () => {
+        if (typeof URL?.revokeObjectURL === 'function') {
+            for (const u of objectUrlsRef.current) {
+                URL.revokeObjectURL(u);
+            }
+        }
+        objectUrlsRef.current = [];
+    };
+
+    const revokeResultUrl = () => {
+        if (resultUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(resultUrlRef.current);
+            resultUrlRef.current = null;
+        }
+    };
+
+    useEffect(() => {
+        return () => {
+            loadSessionRef.current += 1;
+            revokeTrackedUrls();
+            revokeResultUrl();
+        };
+    }, []);
+
+    // Cap crop inputs cleanly at 35% per edge so source pages cannot collapse
     const maxLeftRight = useMemo(() => {
         const limitPoints = pageWidthPoints * 0.35;
         const limit = cropUnit === 'mm' ? limitPoints * (25.4 / 72) : limitPoints * (2.54 / 72);
@@ -62,7 +228,7 @@ const MicroPdf = () => {
             left: Math.max(0, Math.min(35, (leftPts / pageWidthPoints) * 100)),
             right: Math.max(0, Math.min(35, (rightPts / pageWidthPoints) * 100)),
             top: Math.max(0, Math.min(35, (topPts / pageHeightPoints) * 100)),
-            bottom: Math.max(0, Math.min(35, (bottomPts / pageHeightPoints) * 100)),
+            bottom: Math.max(0, Math.min(35, (bottomPts / pageHeightPoints) * 100))
         };
     }, [cropUnit, leftCropVal, rightCropVal, topCropVal, bottomCropVal, pageWidthPoints, pageHeightPoints]);
 
@@ -81,118 +247,195 @@ const MicroPdf = () => {
         }
         setCropUnit(newUnit);
     };
-    
-    const [gutter, setGutter] = useState(6); // gutter spacing in points
-    const [drawGuides, setDrawGuides] = useState(true); // dotted folding guides
-    const [contrastBoost, setContrastBoost] = useState(false); // contrast & bold boost filters
 
-    const [loading, setLoading] = useState(false);
-    const [activeTab, setActiveTab] = useState('preview'); // 'preview' or 'selector'
-    const [processing, setProcessing] = useState(false);
-    const [error, setError] = useState(null);
-    
-    // Drag & Drop / Fullscreen / Swap states
-    const [draggingIdx, setDraggingIdx] = useState(null);
-    const [dragOverIdx, setDragOverIdx] = useState(null);
-    const [fullscreenPage, setFullscreenPage] = useState(null);
-    const [dragEnabledIdx, setDragEnabledIdx] = useState(null);
-    const pressTimerRef = useRef(null);
-    const startCoordsRef = useRef({ x: 0, y: 0 });
-    const [success, setSuccess] = useState(null);
-    const [outputName, setOutputName] = useState('');
-
-    // Modal states for loading/processing progress matching mockup
-    const [loadingStage, setLoadingStage] = useState('metadata'); // 'metadata', 'previews', 'workspace'
-    const [renderedCount, setRenderedCount] = useState(0);
-    const [compileStage, setCompileStage] = useState('analyze'); // 'analyze', 'compile', 'save'
-    const [compiledCount, setCompiledCount] = useState(0);
-    const [totalSheets, setTotalSheets] = useState(0);
-
-    const fileInputRef = useRef(null);
-
-    // Compute active grid rows and columns
-    const gridConfig = useMemo(() => {
-        if (gridPreset === '2x2') return { rows: 2, cols: 2 };
-        if (gridPreset === '3x3') return { rows: 3, cols: 3 };
-        if (gridPreset === '4x4') return { rows: 4, cols: 4 };
-        return { rows: parseInt(customRows) || 2, cols: parseInt(customCols) || 2 };
-    }, [gridPreset, customRows, customCols]);
-
-    const handleFileChange = async (e) => {
-        const selectedFile = e.target.files[0];
-        if (!selectedFile || selectedFile.type !== 'application/pdf') {
-            setError("Please select a valid PDF file.");
-            return;
+    const applyCropPreset = (preset) => {
+        const toUnit = (mmVal) => (cropUnit === 'mm' ? mmVal : parseFloat((mmVal / 10).toFixed(1)));
+        if (preset === 'none') {
+            setTopCropVal(0);
+            setBottomCropVal(0);
+            setLeftCropVal(0);
+            setRightCropVal(0);
+        } else if (preset === 'tight') {
+            setTopCropVal(Math.min(maxTopBottom, toUnit(10)));
+            setBottomCropVal(Math.min(maxTopBottom, toUnit(10)));
+            setLeftCropVal(Math.min(maxLeftRight, toUnit(8)));
+            setRightCropVal(Math.min(maxLeftRight, toUnit(8)));
+        } else {
+            setTopCropVal(Math.min(maxTopBottom, toUnit(18)));
+            setBottomCropVal(Math.min(maxTopBottom, toUnit(18)));
+            setLeftCropVal(Math.min(maxLeftRight, toUnit(12)));
+            setRightCropVal(Math.min(maxLeftRight, toUnit(12)));
         }
-        await loadPdf(selectedFile);
     };
 
+    const gridConfig = useMemo(() => {
+        const found = GRID_PRESETS.find((g) => g.id === gridPreset);
+        if (found && found.rows && found.cols) {
+            return { rows: found.rows, cols: found.cols };
+        }
+        return {
+            rows: Math.max(1, Math.min(8, parseInt(customRows, 10) || 2)),
+            cols: Math.max(1, Math.min(8, parseInt(customCols, 10) || 2))
+        };
+    }, [gridPreset, customRows, customCols]);
+
+    const isSheetLandscape = useMemo(() => {
+        if (orientation === 'landscape') return true;
+        if (orientation === 'portrait') return false;
+        if (gridConfig.cols > gridConfig.rows) return true;
+        if (gridConfig.cols === gridConfig.rows && pageWidthPoints > pageHeightPoints) return true;
+        return false;
+    }, [orientation, gridConfig, pageWidthPoints, pageHeightPoints]);
+
     const loadPdf = async (selectedFile) => {
+        if (!isPdfFile(selectedFile)) {
+            setError('Please select a valid PDF file.');
+            return;
+        }
+
+        const currentSession = ++loadSessionRef.current;
+        revokeTrackedUrls();
+        revokeResultUrl();
+
+        setOutputResult(null);
+        setZoomSheet(null);
+        setDeletedHistory([]);
+        setSamplePageIdx(0);
         setLoading(true);
-        setLoadingStage('metadata');
-        setRenderedCount(0);
+        setLoadProgress(6);
+        setPendingPageCount(4);
+        setLoadingMeta({ title: 'Preparing page previews...', fileName: selectedFile.name });
         setError(null);
         setSuccess(null);
         setFile(selectedFile);
         setPages([]);
         setTotalPages(0);
         setSelectedPages(new Set());
-        setOutputName('');
+        setOutputName(`${selectedFile.name.replace(/\.pdf$/i, '')}_sheets`);
+
+        const sharedCanvas = document.createElement('canvas');
+        const sharedCtx = sharedCanvas.getContext('2d', { alpha: false });
+        let pdf = null;
 
         try {
             const arrayBuffer = await selectedFile.arrayBuffer();
-            const data = new Uint8Array(arrayBuffer);
-            const loadingTask = pdfjsLib.getDocument({ data });
-            const pdf = await loadingTask.promise;
+            pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+
+            if (loadSessionRef.current !== currentSession) {
+                pdf.destroy?.();
+                return;
+            }
 
             setTotalPages(pdf.numPages);
-            setSelectedPages(new Set(Array.from({ length: pdf.numPages }, (_, i) => i + 1)));
-            setLoadingStage('previews');
+            setPendingPageCount(pdf.numPages);
+            setSelectedPages(new Set(Array.from({ length: pdf.numPages }, (_, idx) => idx + 1)));
+            setLoadProgress(14);
 
-            // Retrieve page dimensions in points to scale cm/mm measurements accurately
             if (pdf.numPages > 0) {
                 const firstPage = await pdf.getPage(1);
-                const viewport = firstPage.getViewport({ scale: 1 });
-                setPageWidthPoints(viewport.width);
-                setPageHeightPoints(viewport.height);
+                const firstViewport = firstPage.getViewport({ scale: 1 });
+                setPageWidthPoints(firstViewport.width);
+                setPageHeightPoints(firstViewport.height);
             }
 
-            const sessionPrefix = Math.random().toString(36).substring(2, 9);
+            const sessionPrefix = Math.random().toString(36).slice(2, 9);
+            const batchBuffer = [];
 
-            // Render lightweight thumbnails for preview
             for (let i = 1; i <= pdf.numPages; i++) {
+                if (loadSessionRef.current !== currentSession) return;
+
                 const page = await pdf.getPage(i);
-                const viewport = page.getViewport({ scale: 2.5 });
-                const canvas = document.createElement('canvas');
-                const context = canvas.getContext('2d');
-                canvas.height = viewport.height;
-                canvas.width = viewport.width;
+                const baseViewport = page.getViewport({ scale: 1 });
+                const thumbScale = computeThumbnailScale(baseViewport.width, 360);
+                const viewport = page.getViewport({ scale: thumbScale });
+                sharedCanvas.width = Math.max(1, Math.floor(viewport.width));
+                sharedCanvas.height = Math.max(1, Math.floor(viewport.height));
 
-                context.fillStyle = '#ffffff';
-                context.fillRect(0, 0, canvas.width, canvas.height);
+                sharedCtx.fillStyle = '#ffffff';
+                sharedCtx.fillRect(0, 0, sharedCanvas.width, sharedCanvas.height);
 
-                await page.render({ canvasContext: context, viewport }).promise;
-                const pageObj = {
-                    id: `page-${sessionPrefix}-${i}`,
+                await page.render({ canvasContext: sharedCtx, viewport }).promise;
+                page.cleanup?.();
+
+                const { url, isObjectUrl } = await canvasToThumbnailUrl(sharedCanvas);
+                if (isObjectUrl && url) {
+                    objectUrlsRef.current.push(url);
+                }
+
+                batchBuffer.push({
+                    id: `mp-${sessionPrefix}-${i}`,
                     pageNumber: i,
-                    thumbnail: canvas.toDataURL('image/webp', 0.8)
-                };
-                setPages(prev => [...prev, pageObj]);
-                setRenderedCount(i);
+                    thumbnail: url
+                });
+
+                const shouldFlush = batchBuffer.length >= 4 || i === pdf.numPages || i <= 2;
+                if (shouldFlush) {
+                    const chunk = batchBuffer.splice(0, batchBuffer.length);
+                    setPages((prev) => [...prev, ...chunk]);
+                }
+
+                setLoadProgress(Math.round(14 + (i / pdf.numPages) * 86));
+                setLoadingMeta({
+                    title: `Rendering pages ${i} of ${pdf.numPages}...`,
+                    fileName: selectedFile.name
+                });
+
+                if (i % 4 === 0) {
+                    await new Promise((r) => setTimeout(r, 0));
+                }
             }
-            setLoadingStage('workspace');
-            // Small transition delay for visual completeness
-            await new Promise(resolve => setTimeout(resolve, 400));
         } catch (err) {
-            console.error("PDF.js Load Error:", err);
-            setError(`Failed to load PDF: ${err.message || "Unknown error"}`);
+            if (loadSessionRef.current === currentSession) {
+                console.error('PDF load error:', err);
+                setError(`Failed to load PDF: ${err.message || 'Check that file is not encrypted.'}`);
+                setFile(null);
+            }
         } finally {
-            setLoading(false);
+            pdf?.destroy?.();
+            if (loadSessionRef.current === currentSession) {
+                setLoading(false);
+                setPendingPageCount(0);
+            }
         }
     };
 
+    // Consume PDF handoff from another Workspace tool (?handoff=1)
+    useEffect(() => {
+        if (handoffLoadedRef.current) return;
+        const params = new URLSearchParams(window.location.search);
+        if (!params.get('handoff')) return;
+        handoffLoadedRef.current = true;
+        const handoff = consumeHandoffFiles();
+        if (handoff?.files?.[0]) {
+            loadPdf(handoff.files[0]);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    const handleFileChange = (e) => {
+        const picked = e.target.files?.[0];
+        if (picked) loadPdf(picked);
+        e.target.value = '';
+    };
+
+    const handleDragOver = (e) => {
+        e.preventDefault();
+        setIsDraggingOver(true);
+    };
+
+    const handleDragLeave = () => {
+        setIsDraggingOver(false);
+    };
+
+    const handleDropFiles = (e) => {
+        e.preventDefault();
+        setIsDraggingOver(false);
+        const dropped = e.dataTransfer?.files?.[0];
+        if (dropped) loadPdf(dropped);
+    };
+
     const togglePageSelection = (pageNum) => {
-        setSelectedPages(prev => {
+        setSelectedPages((prev) => {
             const next = new Set(prev);
             if (next.has(pageNum)) {
                 next.delete(pageNum);
@@ -204,251 +447,238 @@ const MicroPdf = () => {
     };
 
     const selectAll = () => {
-        setSelectedPages(new Set(Array.from({ length: totalPages }, (_, i) => i + 1)));
+        setSelectedPages(new Set(pages.map((p) => p.pageNumber)));
     };
 
     const deselectAll = () => {
         setSelectedPages(new Set());
     };
 
-    // Swap Left / Swap Right handlers
-    const swapLeft = (idx) => {
-        if (idx <= 0) return;
-        setPages(prev => {
-            const next = [...prev];
-            const temp = next[idx];
-            next[idx] = next[idx - 1];
-            next[idx - 1] = temp;
-            return next;
+    const handleDragEnd = (event) => {
+        const { active, over } = event;
+        if (!over || active.id === over.id) return;
+        setPages((items) => {
+            const oldIdx = items.findIndex((p) => p.id === active.id);
+            const newIdx = items.findIndex((p) => p.id === over.id);
+            if (oldIdx === -1 || newIdx === -1) return items;
+            return arrayMove(items, oldIdx, newIdx);
         });
     };
 
-    const swapRight = (idx) => {
-        if (idx >= pages.length - 1) return;
-        setPages(prev => {
-            const next = [...prev];
-            const temp = next[idx];
-            next[idx] = next[idx + 1];
-            next[idx + 1] = temp;
+    const handleDeletePage = (index) => {
+        const targetPage = pages[index];
+        if (!targetPage) return;
+
+        const wasSelected = selectedPages.has(targetPage.pageNumber);
+        setPages((prev) => prev.filter((_, i) => i !== index));
+        setSelectedPages((prev) => {
+            const next = new Set(prev);
+            next.delete(targetPage.pageNumber);
             return next;
         });
+        setDeletedHistory((prev) => [...prev, { page: targetPage, index, wasSelected }]);
     };
 
-    // Press and hold logic for Drag and Drop activation with mouse jitter protection
-    const handleMouseDown = (e, idx) => {
-        if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
-        
-        const clientX = e.clientX || (e.touches && e.touches[0] && e.touches[0].clientX) || 0;
-        const clientY = e.clientY || (e.touches && e.touches[0] && e.touches[0].clientY) || 0;
-        startCoordsRef.current = { x: clientX, y: clientY };
-        
-        pressTimerRef.current = setTimeout(() => {
-            setDragEnabledIdx(idx);
-        }, 300); // 300ms hold to enable dragging
-    };
+    const handleUndoDelete = useCallback(() => {
+        if (!deletedHistory.length) return;
+        const latest = deletedHistory[deletedHistory.length - 1];
+        setDeletedHistory((prev) => prev.slice(0, -1));
+        setPages((cur) => {
+            if (cur.some((p) => p.id === latest.page.id)) return cur;
+            const copy = [...cur];
+            const safeIdx = Math.max(0, Math.min(latest.index, copy.length));
+            copy.splice(safeIdx, 0, latest.page);
+            return copy;
+        });
+        if (latest.wasSelected) {
+            setSelectedPages((curSel) => {
+                const next = new Set(curSel);
+                next.add(latest.page.pageNumber);
+                return next;
+            });
+        }
+    }, [deletedHistory]);
 
-    const handleMouseMove = (e) => {
-        // Calculate pointer movement distance to filter out normal hand tremors
-        if (dragEnabledIdx === null && pressTimerRef.current) {
-            const clientX = e.clientX || (e.touches && e.touches[0] && e.touches[0].clientX) || 0;
-            const clientY = e.clientY || (e.touches && e.touches[0] && e.touches[0].clientY) || 0;
-            
-            const dx = clientX - startCoordsRef.current.x;
-            const dy = clientY - startCoordsRef.current.y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
-            
-            // Allow up to 10px of micro-movements during hold
-            if (distance > 10) {
-                clearTimeout(pressTimerRef.current);
-                pressTimerRef.current = null;
+    const handleRestoreAllDeleted = () => {
+        if (!deletedHistory.length) return;
+        setPages((cur) => {
+            const next = [...cur];
+            for (let i = deletedHistory.length - 1; i >= 0; i--) {
+                const entry = deletedHistory[i];
+                if (!next.some((p) => p.id === entry.page.id)) {
+                    const safeIdx = Math.max(0, Math.min(entry.index, next.length));
+                    next.splice(safeIdx, 0, entry.page);
+                }
             }
-        }
-    };
-
-    const handleMouseUp = () => {
-        if (pressTimerRef.current) {
-            clearTimeout(pressTimerRef.current);
-            pressTimerRef.current = null;
-        }
-        setDragEnabledIdx(null);
-    };
-
-    const handleMouseLeave = () => {
-        if (pressTimerRef.current) {
-            clearTimeout(pressTimerRef.current);
-            pressTimerRef.current = null;
-        }
-        setDragEnabledIdx(null);
-    };
-
-    // HTML5 Drag and Drop handlers
-    const handleDragStart = (e, index) => {
-        if (dragEnabledIdx !== index) {
-            e.preventDefault();
-            return;
-        }
-        setDraggingIdx(index);
-        e.dataTransfer.effectAllowed = 'move';
-    };
-
-    const handleDragOver = (e, index) => {
-        e.preventDefault();
-        if (draggingIdx === null || draggingIdx === index) return;
-        setDragOverIdx(index);
-    };
-
-    const handleDrop = (e, targetIndex) => {
-        e.preventDefault();
-        if (draggingIdx === null || draggingIdx === targetIndex) return;
-
-        setPages(prev => {
-            const next = [...prev];
-            const dragItem = next[draggingIdx];
-            next.splice(draggingIdx, 1);
-            next.splice(targetIndex, 0, dragItem);
             return next;
         });
-        
-        setDraggingIdx(null);
-        setDragOverIdx(null);
-        setDragEnabledIdx(null);
+        setSelectedPages((curSel) => {
+            const next = new Set(curSel);
+            for (const entry of deletedHistory) {
+                if (entry.wasSelected) next.add(entry.page.pageNumber);
+            }
+            return next;
+        });
+        setDeletedHistory([]);
     };
 
-    const handleDragEnd = () => {
-        setDraggingIdx(null);
-        setDragOverIdx(null);
-        setDragEnabledIdx(null);
+    useEffect(() => {
+        const onKeyDown = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+                const tag = document.activeElement?.tagName?.toLowerCase();
+                if (tag === 'input' || tag === 'textarea') return;
+                if (deletedHistory.length > 0 && !outputResult) {
+                    e.preventDefault();
+                    handleUndoDelete();
+                }
+            } else if (e.key === 'Escape' && zoomSheet) {
+                setZoomSheet(null);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [deletedHistory.length, outputResult, zoomSheet, handleUndoDelete]);
+
+    const targets = useMemo(
+        () => pages.filter((p) => selectedPages.has(p.pageNumber)),
+        [pages, selectedPages]
+    );
+
+    // Real-time sheet grid arrangement for WYSIWYG preview
+    const sheetGrids = useMemo(() => {
+        if (!targets.length) return [];
+        const { rows, cols } = gridConfig;
+        const itemsPerPage = rows * cols;
+        const sheetCount = Math.ceil(targets.length / itemsPerPage);
+        const list = [];
+
+        for (let s = 0; s < sheetCount; s++) {
+            const gridCells = Array(itemsPerPage).fill(null);
+            for (let cellIdx = 0; cellIdx < itemsPerPage; cellIdx++) {
+                const targetIdx = (s * itemsPerPage) + cellIdx;
+                if (targetIdx < targets.length) {
+                    const pageObj = targets[targetIdx];
+                    let r = Math.floor(cellIdx / cols);
+                    let c = cellIdx % cols;
+                    if (flowSequence === 'vertical') {
+                        c = Math.floor(cellIdx / rows);
+                        r = cellIdx % rows;
+                    }
+                    gridCells[r * cols + c] = pageObj;
+                }
+            }
+            list.push({ sheetIndex: s + 1, cells: gridCells });
+        }
+        return list;
+    }, [targets, gridConfig, flowSequence]);
+
+    const triggerBlobDownload = (url, fileName) => {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     };
 
-    // Core vector compilation engine using native pdf-lib
-    const generateMicroPdf = async () => {
-        const targets = pages.filter(p => selectedPages.has(p.pageNumber)).map(p => p.pageNumber);
-        if (targets.length === 0) {
-            setError("Please select at least one page to print.");
+    // Fast vector compilation engine using pdf-lib
+    const generatePrintablePdf = async () => {
+        if (!file || targets.length === 0) {
+            setError('Please include at least one page.');
             return;
         }
 
         setProcessing(true);
-        setCompileStage('analyze');
-        setCompiledCount(0);
+        setExportStatusLabel('Preparing source PDF...');
         setError(null);
         setSuccess(null);
 
         try {
-            // Load source document
             const fileBytes = await file.arrayBuffer();
-            const sourceDoc = await PDFDocument.load(fileBytes);
+            const sourceDoc = await loadEditablePdfDoc(fileBytes, file?.name || 'this PDF');
             const compiledDoc = await PDFDocument.create();
 
             const { rows, cols } = gridConfig;
             const itemsPerPage = rows * cols;
             const totalOutputSheets = Math.ceil(targets.length / itemsPerPage);
-            setTotalSheets(totalOutputSheets);
 
-            // Standard dimensions of target page (A4 in points = 595.28 x 841.89)
             const standardWidth = 595.28;
             const standardHeight = 841.89;
+            const outputWidth = isSheetLandscape ? standardHeight : standardWidth;
+            const outputHeight = isSheetLandscape ? standardWidth : standardHeight;
 
             for (let sheetIdx = 0; sheetIdx < totalOutputSheets; sheetIdx++) {
-                setCompileStage('compile');
-                // Determine orientation based on layout parameters
-                let outputWidth = standardWidth;
-                let outputHeight = standardHeight;
-
-                if (orientation === 'landscape' || (orientation === 'auto' && cols > rows)) {
-                    outputWidth = standardHeight;
-                    outputHeight = standardWidth;
-                }
-
+                setExportStatusLabel(`Building sheet ${sheetIdx + 1}/${totalOutputSheets}...`);
                 const outputPage = compiledDoc.addPage([outputWidth, outputHeight]);
 
-                // Draw cutting guides if checked
                 if (drawGuides) {
                     const rowGap = outputHeight / rows;
                     const colGap = outputWidth / cols;
 
-                    // Draw vertical guide lines
                     for (let c = 1; c < cols; c++) {
                         outputPage.drawLine({
                             start: { x: c * colGap, y: 0 },
                             end: { x: c * colGap, y: outputHeight },
                             thickness: 0.5,
-                            color: { type: 'RGB', red: 0.7, green: 0.7, blue: 0.7 },
+                            color: { type: 'RGB', red: 0.72, green: 0.72, blue: 0.76 },
                             dashArray: [3, 3]
                         });
                     }
 
-                    // Draw horizontal guide lines
                     for (let r = 1; r < rows; r++) {
                         outputPage.drawLine({
                             start: { x: 0, y: r * rowGap },
                             end: { x: outputWidth, y: r * rowGap },
                             thickness: 0.5,
-                            color: { type: 'RGB', red: 0.7, green: 0.7, blue: 0.7 },
+                            color: { type: 'RGB', red: 0.72, green: 0.72, blue: 0.76 },
                             dashArray: [3, 3]
                         });
                     }
                 }
 
-                // Compile items on this page
                 for (let cellIdx = 0; cellIdx < itemsPerPage; cellIdx++) {
                     const targetIdx = (sheetIdx * itemsPerPage) + cellIdx;
                     if (targetIdx >= targets.length) break;
 
-                    const sourcePageNumber = targets[targetIdx];
-                    
+                    const sourcePageNumber = targets[targetIdx].pageNumber;
                     const sourcePage = sourceDoc.getPage(sourcePageNumber - 1);
-                    
-                    // Apply visual zero-margin cropping vectors
-                    const { x: origX, y: origY, width: origW, height: origH } = sourcePage.getCropBox();
-                    
-                    const leftCropVal = origW * (cropPercentages.left / 100);
-                    const rightCropVal = origW * (cropPercentages.right / 100);
-                    const topCropVal = origH * (cropPercentages.top / 100);
-                    const bottomCropVal = origH * (cropPercentages.bottom / 100);
 
-                    // Re-dimension source crop boxes
+                    const { x: origX, y: origY, width: origW, height: origH } = sourcePage.getCropBox();
+                    const leftCropPts = origW * (cropPercentages.left / 100);
+                    const rightCropPts = origW * (cropPercentages.right / 100);
+                    const topCropPts = origH * (cropPercentages.top / 100);
+                    const bottomCropPts = origH * (cropPercentages.bottom / 100);
+
+                    const nextW = Math.max(10, origW - leftCropPts - rightCropPts);
+                    const nextH = Math.max(10, origH - topCropPts - bottomCropPts);
+
                     sourcePage.setCropBox(
-                        origX + leftCropVal,
-                        origY + bottomCropVal,
-                        origW - leftCropVal - rightCropVal,
-                        origH - topCropVal - bottomCropVal
+                        origX + leftCropPts,
+                        origY + bottomCropPts,
+                        nextW,
+                        nextH
                     );
 
-                    // Embed cropped vector page
                     const [embeddedPage] = await compiledDoc.embedPages([sourcePage]);
 
-                    // Calculate Grid Cell coordinates
                     let gridRow = Math.floor(cellIdx / cols);
                     let gridCol = cellIdx % cols;
-
-                    // If vertical order flow sequence selected
                     if (flowSequence === 'vertical') {
                         gridCol = Math.floor(cellIdx / rows);
                         gridRow = cellIdx % rows;
                     }
 
-                    // (Duplex back-alignment removed)
-
-                    // Calculate bounding limits inside cell
                     const cellW = outputWidth / cols;
                     const cellH = outputHeight / rows;
+                    const paddedW = Math.max(12, cellW - (2 * gutter));
+                    const paddedH = Math.max(12, cellH - (2 * gutter));
 
-                    // Apply layout gutters
-                    const paddedW = cellW - (2 * gutter);
-                    const paddedH = cellH - (2 * gutter);
-
-                    // Fit embedded page aspect ratios into cell sizes
                     const scale = Math.min(paddedW / embeddedPage.width, paddedH / embeddedPage.height);
                     const drawW = embeddedPage.width * scale;
                     const drawH = embeddedPage.height * scale;
 
-                    // Compute drawing offsets
                     const xOffset = gutter + (paddedW - drawW) / 2;
                     const yOffset = gutter + (paddedH - drawH) / 2;
-
-                    // Compute absolute coordinate points
-                    // pdf-lib's origin coordinate (0, 0) is at the bottom-left corner of the page
                     const cellLeftX = gridCol * cellW;
                     const cellBottomY = (rows - 1 - gridRow) * cellH;
 
@@ -459,1775 +689,1511 @@ const MicroPdf = () => {
                         height: drawH
                     });
                 }
-                setCompiledCount(sheetIdx + 1);
-                // Tiny delay to make compiling visual to user
-                await new Promise(resolve => setTimeout(resolve, 300));
+
+                if (sheetIdx % 4 === 3) {
+                    await new Promise((r) => setTimeout(r, 0));
+                }
             }
 
-            setCompileStage('save');
-            await new Promise(resolve => setTimeout(resolve, 400));
+            setExportStatusLabel('Saving PDF...');
             const pdfBytes = await compiledDoc.save();
             const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = `${outputName.trim() || 'micro_print_document'}.pdf`;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(url);
+            const rawBase = (outputName || 'pages_per_sheet').trim().replace(/\.pdf$/i, '') || 'pages_per_sheet';
+            const finalFileName = `${rawBase}.pdf`;
 
-            setSuccess(`Successfully compressed ${targets.length} pages into ${totalOutputSheets} Xerox sheets!`);
-            setTimeout(() => setSuccess(null), 3000);
+            revokeResultUrl();
+            const url = URL.createObjectURL(blob);
+            resultUrlRef.current = url;
+            triggerBlobDownload(url, finalFileName);
+
+            setOutputResult({
+                fileName: finalFileName,
+                sheetCount: totalOutputSheets,
+                sourceCount: targets.length,
+                sizeBytes: blob.size,
+                blob,
+                previewThumb: targets[0]?.thumbnail || null
+            });
+            setSuccess(`Created ${totalOutputSheets}-sheet PDF from ${targets.length} pages.`);
+            setTimeout(() => setSuccess(null), 2800);
         } catch (err) {
-            console.error("Micro Printing Error:", err);
-            setError("Failed to compile Micro PDF. Check that input document is not encrypted.");
+            console.error('Pages per Sheet compile error:', err);
+            setError('Failed to build PDF. Make sure the file is not encrypted.');
         } finally {
             setProcessing(false);
+            setExportStatusLabel('');
+        }
+    };
+
+    const handleDownloadAgain = () => {
+        if (!outputResult || !resultUrlRef.current) return;
+        triggerBlobDownload(resultUrlRef.current, outputResult.fileName);
+    };
+
+    const chainTools = useMemo(() => getChainTargets('micro-pdf', 1), []);
+
+    const handleSendToTool = async (tool) => {
+        if (!outputResult?.blob || handoffBusyId) return;
+        setHandoffBusyId(tool.id);
+        try {
+            const outFile = new File([outputResult.blob], outputResult.fileName, {
+                type: 'application/pdf',
+                lastModified: Date.now()
+            });
+            setHandoffFiles([outFile], 'micro-pdf');
+            navigate(`${tool.route}?handoff=1`);
+        } catch (err) {
+            setError(err.message || 'Could not pass file to the selected tool.');
+        } finally {
+            setHandoffBusyId(null);
         }
     };
 
     const reset = () => {
+        loadSessionRef.current += 1;
+        revokeTrackedUrls();
+        revokeResultUrl();
         setFile(null);
         setPages([]);
         setTotalPages(0);
         setSelectedPages(new Set());
+        setDeletedHistory([]);
+        setOutputResult(null);
+        setZoomSheet(null);
         setError(null);
         setSuccess(null);
         setOutputName('');
-        setFullscreenPage(null);
-        setLeftCropVal(20);
-        setRightCropVal(20);
-        setTopCropVal(30);
-        setBottomCropVal(30);
+        setSamplePageIdx(0);
+        setLeftCropVal(12);
+        setRightCropVal(12);
+        setTopCropVal(18);
+        setBottomCropVal(18);
         setCropUnit('mm');
     };
 
-    // Calculate shrunken grid cells for real-time visual output sheets mockup
-    const sheetGrids = useMemo(() => {
-        if (!pages.length || !selectedPages.size) return [];
-        const { rows, cols } = gridConfig;
-        const itemsPerPage = rows * cols;
-        const targets = pages.filter(p => selectedPages.has(p.pageNumber)).map(p => p.pageNumber);
-        const totalSheets = Math.ceil(targets.length / itemsPerPage);
-        
-        const list = [];
-        for (let s = 0; s < totalSheets; s++) {
-            const gridCells = Array(itemsPerPage).fill(null);
-            for (let cellIdx = 0; cellIdx < itemsPerPage; cellIdx++) {
-                const targetIdx = (s * itemsPerPage) + cellIdx;
-                if (targetIdx < targets.length) {
-                    const pageNum = targets[targetIdx];
-                    const pageObj = pages.find(p => p.pageNumber === pageNum);
-                    
-                    if (pageObj) {
-                        let r = Math.floor(cellIdx / cols);
-                        let c = cellIdx % cols;
-                        if (flowSequence === 'vertical') {
-                            c = Math.floor(cellIdx / rows);
-                            r = cellIdx % rows;
-                        }
-                        
-                        const gridSlotIdx = r * cols + c;
-                        gridCells[gridSlotIdx] = pageObj;
-                    }
-                }
-            }
-            list.push({ sheetIndex: s + 1, cells: gridCells });
-        }
-        return list;
-    }, [pages, selectedPages, gridConfig, flowSequence]);
-
-    // Compute dynamic loading/compiling modal properties matching user mockup
-    const modalProps = useMemo(() => {
-        if (loading) {
-            const progressVal = totalPages > 0 ? Math.round(5 + (renderedCount / totalPages) * 90) : 5;
-            const finalProgressVal = loadingStage === 'workspace' ? 100 : Math.min(progressVal, 99);
-            let subtitle = 'Reading PDF metadata...';
-            let statusText = 'Analyzing pages...';
-            if (loadingStage === 'previews') {
-                subtitle = `Rendering page ${renderedCount} of ${totalPages}...`;
-                statusText = 'Extracting previews...';
-            } else if (loadingStage === 'workspace') {
-                subtitle = 'Rendering layout workspace...';
-                statusText = 'Finalizing...';
-            }
-            return {
-                title: 'Processing Document',
-                subtitle,
-                progress: finalProgressVal,
-                statusText,
-                steps: [
-                    { id: 1, label: 'Reading PDF metadata', status: loadingStage === 'metadata' ? 'active' : 'completed' },
-                    { id: 2, label: 'Extracting sequential page previews', status: loadingStage === 'metadata' ? 'pending' : (loadingStage === 'previews' ? 'active' : 'completed') },
-                    { id: 3, label: 'Rendering layout workspace', status: loadingStage === 'workspace' ? 'active' : 'pending' }
-                ]
-            };
-        } else if (processing) {
-            const progressVal = totalSheets > 0 ? Math.round(10 + (compiledCount / totalSheets) * 80) : 10;
-            const finalProgressVal = compileStage === 'save' ? 100 : Math.min(progressVal, 99);
-            let subtitle = 'Analyzing layout parameters...';
-            let statusText = 'Preparing layout...';
-            if (compileStage === 'compile') {
-                subtitle = `Compiling sheet ${compiledCount} of ${totalSheets}...`;
-                statusText = 'Positioning cells...';
-            } else if (compileStage === 'save') {
-                subtitle = 'Generating download file...';
-                statusText = 'Finalizing PDF...';
-            }
-            return {
-                title: 'Processing Document',
-                subtitle,
-                progress: finalProgressVal,
-                statusText,
-                steps: [
-                    { id: 1, label: 'Reading selected pages layout', status: compileStage === 'analyze' ? 'active' : 'completed' },
-                    { id: 2, label: 'Compiling zero-margin grid layouts', status: compileStage === 'analyze' ? 'pending' : (compileStage === 'compile' ? 'active' : 'completed') },
-                    { id: 3, label: 'Generating download file', status: compileStage === 'save' ? 'active' : 'pending' }
-                ]
-            };
-        }
-        return null;
-    }, [loading, loadingStage, renderedCount, totalPages, processing, compileStage, compiledCount, totalSheets]);
+    const samplePage = pages[Math.min(samplePageIdx, Math.max(0, pages.length - 1))] || null;
 
     return (
-        <main className="container pop-in" style={{ paddingBottom: '3rem', paddingTop: '1rem' }}>
-            <SEO title="Micro PDF Xerox Generator – Fit Multiple Pages" description="Micro PDF Xerox Generator – Fit Multiple Pages quickly and securely right in your browser. No installation required. Free tools by Noteground." />
-            <div className="compact-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1.25rem', background: 'white', padding: '0.75rem 1.25rem', border: '1px solid #e2e8f0', borderInlineStart: '4px solid #f43f5e', boxShadow: '0 4px 12px rgba(0,0,0,0.02)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <button onClick={() => navigate('/workspace')} style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#475569', fontWeight: '800', fontSize: '0.75rem', background: '#f1f5f9', border: 'none', padding: '0.45rem 0.85rem', borderRadius: 0, cursor: 'pointer', transition: 'all 0.2s' }} className="btn-back-compact">
-                        <ChevronLeft size={14} /> Back
+        <main className="container pop-in micro-pdf-container">
+            <SEO
+                title="Pages per Sheet – Print Multiple PDF Pages on One Sheet Free"
+                description="Combine 2, 4, 9, or 16 PDF pages onto a single printable sheet with custom grid layouts, white-margin cropping, and fold guides locally on Noteground."
+                canonicalPath="/workspace/micro-pdf"
+                structuredData={buildToolStructuredData({
+                    name: 'Pages per Sheet – Print Multiple PDF Pages on One Sheet Free',
+                    description: 'Combine 2, 4, 9, or 16 PDF pages onto a single printable sheet with custom grid layouts, white-margin cropping, and fold guides locally on Noteground.',
+                    path: '/workspace/micro-pdf'
+                })}
+            />
+
+            <header className="mp-header">
+                <div className="mp-header-left">
+                    <button
+                        type="button"
+                        onClick={() => (outputResult ? setOutputResult(null) : navigate('/workspace'))}
+                        className="mp-bare-back-btn"
+                        aria-label={outputResult ? 'Back to Editor' : 'Back to Workspace'}
+                        title="Back"
+                    >
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ background: '#ffe4e6', color: '#f43f5e', padding: '0.35rem', borderRadius: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <LayoutGrid size={16} />
-                        </div>
-                        <h1 style={{ fontSize: '1.05rem', fontWeight: '900', color: '#1e293b', margin: 0 }}>Micro PDF Generator</h1>
+                    <div className="mp-header-brand">
+                        <LayoutGrid size={17} strokeWidth={2} className="mp-brand-icon" />
+                        <h1 className="mp-title">Pages per Sheet</h1>
                     </div>
                 </div>
-                {file && (
-                    <button onClick={reset} style={{ color: '#ef4444', fontSize: '0.75rem', fontWeight: '800', background: 'none', border: 'none', cursor: 'pointer' }}>
-                        Start Over
-                    </button>
-                )}
-            </div>
 
-            <div className={`merge-layout-grid ${file ? 'has-files' : ''}`}>
-                <div className="merge-main">
-                    {!file ? (
-                        <div 
-                            onClick={() => fileInputRef.current.click()}
-                            className="dropzone"
+                <div className="mp-header-actions">
+                    {!outputResult && deletedHistory.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={handleUndoDelete}
+                            className="mp-undo-inline-btn"
+                            title="Undo last page removal"
                         >
-                            <input type="file" ref={fileInputRef} onChange={handleFileChange} accept="application/pdf" style={{ display: 'none' }} />
-                            <div className="upload-icon-box">
-                                <Plus size={24} />
-                            </div>
-                            <h3>Add PDF File</h3>
-                            <p>Click to browse or drag & drop a PDF document</p>
+                            <RotateCcw size={13} strokeWidth={2.2} />
+                            <span>Undo</span>
+                        </button>
+                    )}
+                    {file && (
+                        <button
+                            type="button"
+                            onClick={reset}
+                            className="mp-bare-clear-btn"
+                            title="Clear PDF"
+                        >
+                            <X size={14} strokeWidth={2.1} />
+                            <span>{outputResult ? 'New PDF' : 'Clear'}</span>
+                        </button>
+                    )}
+                </div>
+            </header>
+
+            <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileChange}
+                accept="application/pdf"
+                style={{ display: 'none' }}
+            />
+
+            {outputResult ? (
+                <section className="mp-complete-wrap" aria-label="Printable PDF Ready">
+                    <div className="mp-complete-card">
+                        <div className="mp-complete-top">
+                            <span className="mp-complete-badge">
+                                <Check size={13} strokeWidth={2.5} />
+                                <span>Download Complete</span>
+                            </span>
+                            <h2 className="mp-complete-heading">Your multi-page sheet PDF is ready</h2>
                         </div>
-                    ) : (
-                        <div className="split-workspace-container">
-                            
-                            {/* Interactive viewfinder for zero-margin cropping */}
-                            <div className="viewfinder-section">
-                                <div className="split-grid-toolbar scan-toolbar">
-                                    <div className="toolbar-details">
-                                        <h3>Zero-Margin Crop Viewfinder</h3>
-                                        <p>Adjust margin vectors to strip white borders, maximizing text readability.</p>
-                                    </div>
+
+                        <div className="mp-final-file-well">
+                            <div className="mp-final-file-row">
+                                <div className="mp-final-thumb">
+                                    {outputResult.previewThumb ? (
+                                        <img src={outputResult.previewThumb} alt={`${outputResult.fileName} preview`} />
+                                    ) : (
+                                        <FileText size={20} color="#f43f5e" />
+                                    )}
                                 </div>
-
-                                <div className="viewfinder-workspace">
-                                    <div className="viewfinder-canvas-box">
-                                        {pages.length > 0 && (
-                                            <div className="canvas-crop-relative">
-                                                <img 
-                                                    src={pages[0].thumbnail} 
-                                                    alt="Viewfinder Target Page" 
-                                                    className="viewfinder-target-img"
-                                                />
-                                                {/* Dashed Red overlay showing crop limits */}
-                                                <div 
-                                                    className="viewfinder-crop-overlay-rect"
-                                                    style={{
-                                                        top: `${cropPercentages.top}%`,
-                                                        bottom: `${cropPercentages.bottom}%`,
-                                                        left: `${cropPercentages.left}%`,
-                                                        right: `${cropPercentages.right}%`
-                                                    }}
-                                                />
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    <div className="viewfinder-controls-inputs">
-                                        <div className="crop-unit-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                                            <span style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase' }}>Crop Unit</span>
-                                            <div className="unit-toggle-group" style={{ display: 'flex', background: '#e2e8f0', padding: '2px', borderRadius: 0 }}>
-                                                <button 
-                                                    type="button"
-                                                    onClick={() => handleUnitChange('mm')}
-                                                    className={`unit-btn ${cropUnit === 'mm' ? 'active' : ''}`}
-                                                    style={{
-                                                        border: 'none',
-                                                        background: cropUnit === 'mm' ? '#ffffff' : 'transparent',
-                                                        color: cropUnit === 'mm' ? '#f43f5e' : '#64748b',
-                                                        padding: '0.25rem 0.65rem',
-                                                        fontSize: '0.72rem',
-                                                        fontWeight: '800',
-                                                        cursor: 'pointer',
-                                                        transition: 'all 0.15s',
-                                                        borderRadius: 0
-                                                    }}
-                                                >
-                                                    mm
-                                                </button>
-                                                <button 
-                                                    type="button"
-                                                    onClick={() => handleUnitChange('cm')}
-                                                    className={`unit-btn ${cropUnit === 'cm' ? 'active' : ''}`}
-                                                    style={{
-                                                        border: 'none',
-                                                        background: cropUnit === 'cm' ? '#ffffff' : 'transparent',
-                                                        color: cropUnit === 'cm' ? '#f43f5e' : '#64748b',
-                                                        padding: '0.25rem 0.65rem',
-                                                        fontSize: '0.72rem',
-                                                        fontWeight: '800',
-                                                        cursor: 'pointer',
-                                                        transition: 'all 0.15s',
-                                                        borderRadius: 0
-                                                    }}
-                                                >
-                                                    cm
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        <div className="crop-inputs-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', width: '100%' }}>
-                                            <div className="crop-input-item">
-                                                <label className="crop-input-label">Top Margin</label>
-                                                <div className="crop-input-wrapper">
-                                                    <input 
-                                                        type="number" 
-                                                        min="0" 
-                                                        max={maxTopBottom}
-                                                        step={cropUnit === 'mm' ? '1' : '0.1'}
-                                                        value={topCropVal} 
-                                                        onChange={(e) => setTopCropVal(Math.max(0, Math.min(maxTopBottom, parseFloat(e.target.value) || 0)))}
-                                                        className="soft-input-studio"
-                                                    />
-                                                    <span className="unit-suffix">{cropUnit}</span>
-                                                </div>
-                                            </div>
-
-                                            <div className="crop-input-item">
-                                                <label className="crop-input-label">Bottom Margin</label>
-                                                <div className="crop-input-wrapper">
-                                                    <input 
-                                                        type="number" 
-                                                        min="0" 
-                                                        max={maxTopBottom}
-                                                        step={cropUnit === 'mm' ? '1' : '0.1'}
-                                                        value={bottomCropVal} 
-                                                        onChange={(e) => setBottomCropVal(Math.max(0, Math.min(maxTopBottom, parseFloat(e.target.value) || 0)))}
-                                                        className="soft-input-studio"
-                                                    />
-                                                    <span className="unit-suffix">{cropUnit}</span>
-                                                </div>
-                                            </div>
-
-                                            <div className="crop-input-item">
-                                                <label className="crop-input-label">Left Margin</label>
-                                                <div className="crop-input-wrapper">
-                                                    <input 
-                                                        type="number" 
-                                                        min="0" 
-                                                        max={maxLeftRight}
-                                                        step={cropUnit === 'mm' ? '1' : '0.1'}
-                                                        value={leftCropVal} 
-                                                        onChange={(e) => setLeftCropVal(Math.max(0, Math.min(maxLeftRight, parseFloat(e.target.value) || 0)))}
-                                                        className="soft-input-studio"
-                                                    />
-                                                    <span className="unit-suffix">{cropUnit}</span>
-                                                </div>
-                                            </div>
-
-                                            <div className="crop-input-item">
-                                                <label className="crop-input-label">Right Margin</label>
-                                                <div className="crop-input-wrapper">
-                                                    <input 
-                                                        type="number" 
-                                                        min="0" 
-                                                        max={maxLeftRight}
-                                                        step={cropUnit === 'mm' ? '1' : '0.1'}
-                                                        value={rightCropVal} 
-                                                        onChange={(e) => setRightCropVal(Math.max(0, Math.min(maxLeftRight, parseFloat(e.target.value) || 0)))}
-                                                        className="soft-input-studio"
-                                                    />
-                                                    <span className="unit-suffix">{cropUnit}</span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
+                                <div className="mp-final-meta-col">
+                                    <p className="mp-final-filename">{outputResult.fileName}</p>
+                                    <p className="mp-final-specs">
+                                        {outputResult.sheetCount} {outputResult.sheetCount === 1 ? 'sheet' : 'sheets'} ({outputResult.sourceCount} pages) · {formatBytesCompact(outputResult.sizeBytes)}
+                                    </p>
                                 </div>
                             </div>
+                        </div>
 
-                            {/* Tab Switcher */}
-                            <div className="tab-switcher-nav" style={{ display: 'flex', gap: '0.5rem', marginTop: '2.5rem', marginBottom: '1.25rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem' }}>
-                                <button 
+                        <div className="mp-complete-actions">
+                            <button
+                                type="button"
+                                onClick={handleDownloadAgain}
+                                className="mp-export-btn mp-download-again-btn"
+                            >
+                                <Download size={15} />
+                                <span>Download Again</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setOutputResult(null)}
+                                className="mp-secondary-pill-btn"
+                            >
+                                <ChevronLeft size={14} />
+                                <span>Back to Editor</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="mp-other-tools-section">
+                        <div className="mp-other-tools-header">
+                            <h3>Other Tools</h3>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/workspace')}
+                                className="mp-all-tools-link"
+                            >
+                                <span>All Tools</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        </div>
+
+                        <div className="mp-other-tools-grid">
+                            {chainTools.map((tool) => {
+                                const meta = TOOL_CARD_META[tool.id] || { icon: FileText, desc: 'Continue editing' };
+                                const ToolIcon = meta.icon;
+                                const isBusy = handoffBusyId === tool.id;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => handleSendToTool(tool)}
+                                        disabled={Boolean(handoffBusyId)}
+                                        className="mp-other-tool-card"
+                                    >
+                                        <span className="mp-other-tool-icon">
+                                            {isBusy ? <RotateCw size={16} className="spin" /> : <ToolIcon size={16} strokeWidth={2} />}
+                                        </span>
+                                        <span className="mp-other-tool-text">
+                                            <strong>{tool.label}</strong>
+                                            <span>{meta.desc}</span>
+                                        </span>
+                                        <ArrowRight size={13} className="mp-other-tool-arrow" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            ) : !file ? (
+                <section className="mp-empty-wrap">
+                    <div
+                        onClick={() => fileInputRef.current?.click()}
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDropFiles}
+                        className={`mp-dropzone ${isDraggingOver ? 'is-dragging' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                fileInputRef.current?.click();
+                            }
+                        }}
+                    >
+                        <div className="mp-hero-emblem" aria-hidden="true">
+                            <div className="mp-paper-card mp-paper-back">
+                                <span className="mp-mini-grid-cells">
+                                    <span /><span /><span /><span />
+                                </span>
+                            </div>
+                            <div className="mp-paper-card mp-paper-front">
+                                <span className="mp-mini-grid-cells">
+                                    <span /><span /><span /><span />
+                                </span>
+                            </div>
+                            <div className="mp-dropzone-icon">
+                                <LayoutGrid size={20} strokeWidth={2} />
+                            </div>
+                        </div>
+
+                        <h2 className="mp-dropzone-title">
+                            Drop PDF here or <span>browse</span>
+                        </h2>
+                        <p className="mp-dropzone-sub">
+                            Put 2, 4, 9, or 16 pages onto one printable sheet locally
+                        </p>
+                    </div>
+
+                    <div className="mp-capabilities">
+                        <div className="mp-cap-item">
+                            <Check size={14} strokeWidth={2.2} className="mp-cap-bare-icon is-green" />
+                            <div className="mp-cap-text">
+                                <h3>Local Privacy</h3>
+                            </div>
+                        </div>
+                        <div className="mp-cap-item">
+                            <LayoutGrid size={14} className="mp-cap-bare-icon is-rose" />
+                            <div className="mp-cap-text">
+                                <h3>2×2 to 4×4 Grids</h3>
+                            </div>
+                        </div>
+                        <div className="mp-cap-item">
+                            <Crop size={14} className="mp-cap-bare-icon is-amber" />
+                            <div className="mp-cap-text">
+                                <h3>Margin Crop</h3>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            ) : (
+                <div className="micropdf-layout-grid has-files">
+                    <div className="micropdf-main">
+                        {/* Selected Source PDF Bar */}
+                        <section className="mp-file-section">
+                            <div className="mp-section-bar">
+                                <div className="mp-section-title-group">
+                                    <h2 className="mp-section-title">File</h2>
+                                    <span className="mp-count-badge">
+                                        {totalPages > 0 ? `${totalPages} pages` : 'Loading'}
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="mp-add-pill-btn"
+                                >
+                                    <Plus size={13} /> Change PDF
+                                </button>
+                            </div>
+
+                            <div className="mp-files-well">
+                                <div className="mp-file-card">
+                                    <span className="mp-file-icon">
+                                        <FileText size={16} strokeWidth={2} />
+                                    </span>
+                                    <div className="mp-file-details">
+                                        <p className="mp-file-name" title={file.name}>{file.name}</p>
+                                        <p className="mp-file-meta">
+                                            {formatBytesCompact(file.size)}
+                                            {totalPages > 0 ? ` · ${totalPages} pages` : ''}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={reset}
+                                        className="mp-file-remove-btn"
+                                        aria-label="Remove PDF"
+                                        title="Clear"
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
+
+                        {/* Smooth Inline Preview Loading Banner */}
+                        {loading && (
+                            <div className="mp-inline-progress" role="status" aria-live="polite">
+                                <div className="mp-inline-progress-top">
+                                    <div className="mp-loader-head">
+                                        <div className="mp-loader-emblem" aria-hidden="true">
+                                            <LayoutGrid size={14} strokeWidth={2} />
+                                            <span className="mp-loader-scan" />
+                                        </div>
+                                        <div className="mp-loader-copy">
+                                            <span className="mp-loader-title">{loadingMeta.title || 'Loading PDF...'}</span>
+                                            {loadingMeta.fileName && (
+                                                <span className="mp-loader-file">{loadingMeta.fileName}</span>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <span className="mp-inline-progress-pct">{loadProgress}%</span>
+                                </div>
+                                <div className="mp-inline-track">
+                                    <div className="mp-inline-fill" style={{ width: `${Math.max(8, loadProgress)}%` }} />
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Workspace 3-Mode Depth Tabs */}
+                        <div className="mp-workspace-tabs-wrap">
+                            <div className="mp-seg-tabs" role="tablist" aria-label="Sheet workspace views">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeTab === 'preview'}
+                                    className={`mp-seg-tab ${activeTab === 'preview' ? 'active' : ''}`}
                                     onClick={() => setActiveTab('preview')}
-                                    className={`studio-tab-btn ${activeTab === 'preview' ? 'active' : ''}`}
-                                    style={{
-                                        background: activeTab === 'preview' ? '#fff1f2' : 'none',
-                                        color: activeTab === 'preview' ? '#f43f5e' : '#64748b',
-                                        border: 'none',
-                                        padding: '0.6rem 1.25rem',
-                                        fontWeight: '800',
-                                        fontSize: '0.85rem',
-                                        cursor: 'pointer',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '6px',
-                                        borderBottom: activeTab === 'preview' ? '2.5px solid #f43f5e' : 'none',
-                                        transition: 'all 0.2s'
-                                    }}
                                 >
-                                    🖥️ Live Output Sheets
+                                    Sheets ({sheetGrids.length})
                                 </button>
-                                <button 
-                                    onClick={() => setActiveTab('selector')}
-                                    className={`studio-tab-btn ${activeTab === 'selector' ? 'active' : ''}`}
-                                    style={{
-                                        background: activeTab === 'selector' ? '#fff1f2' : 'none',
-                                        color: activeTab === 'selector' ? '#f43f5e' : '#64748b',
-                                        border: 'none',
-                                        padding: '0.6rem 1.25rem',
-                                        fontWeight: '800',
-                                        fontSize: '0.85rem',
-                                        cursor: 'pointer',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '6px',
-                                        borderBottom: activeTab === 'selector' ? '2.5px solid #f43f5e' : 'none',
-                                        transition: 'all 0.2s'
-                                    }}
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeTab === 'margins'}
+                                    className={`mp-seg-tab ${activeTab === 'margins' ? 'active' : ''}`}
+                                    onClick={() => setActiveTab('margins')}
                                 >
-                                    📑 Source Pages & Selector
+                                    Crop Margins
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeTab === 'pages'}
+                                    className={`mp-seg-tab ${activeTab === 'pages' ? 'active' : ''}`}
+                                    onClick={() => setActiveTab('pages')}
+                                >
+                                    Pages ({selectedPages.size}/{pages.length})
                                 </button>
                             </div>
+                        </div>
 
-                            {activeTab === 'preview' ? (
-                                /* 🖥️ Live Output Sheet Grid Previewer */
-                                <div className="live-grid-preview-pane">
-                                    <div className="split-grid-toolbar" style={{ margin: '0 0 1.5rem 0' }}>
-                                        <div className="toolbar-details">
-                                            <h3>Real-Time Xerox Page Output Preview</h3>
-                                            <p>Showing arrangement on output sheet of paper with current grid configurations.</p>
-                                        </div>
+                        {activeTab === 'preview' && (
+                            <section className="mp-preview-section">
+                                <div className="mp-section-bar">
+                                    <div className="mp-section-title-group">
+                                        <h2 className="mp-section-title">Sheet Preview</h2>
+                                        <span className="mp-count-badge">
+                                            {gridConfig.rows}×{gridConfig.cols} grid · {sheetGrids.length} {sheetGrids.length === 1 ? 'sheet' : 'sheets'}
+                                        </span>
                                     </div>
+                                    {pages.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setActiveTab('margins')}
+                                            className="mp-link-pill-btn"
+                                        >
+                                            <Crop size={12} /> Crop margins
+                                        </button>
+                                    )}
+                                </div>
 
-                                    {selectedPages.size === 0 ? (
-                                        <div className="empty-tasks-state" style={{ background: '#f8fafc', padding: '3rem', borderRadius: '12px' }}>
-                                            <AlertCircle size={40} style={{ color: '#cbd5e1', marginBottom: '0.75rem' }} />
-                                            <h3>No Pages Selected</h3>
-                                            <p>Go to the "Source Pages & Selector" tab to select pages for printing.</p>
+                                <div className="mp-sheets-well">
+                                    {loading && sheetGrids.length === 0 ? (
+                                        <div className="mp-sheets-track">
+                                            {Array.from({ length: Math.min(3, Math.ceil((pendingPageCount || 4) / (gridConfig.rows * gridConfig.cols))) }).map((_, idx) => (
+                                                <div key={`sheet-skel-${idx}`} className="mp-sheet-card mp-sheet-skeleton">
+                                                    <div className="mp-sheet-skel-paper" />
+                                                    <div className="mp-sheet-footer">
+                                                        <span className="mp-skel-label" />
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : sheetGrids.length === 0 ? (
+                                        <div className="mp-empty-inline">
+                                            <p>No pages selected. Include pages or restore removed ones in Pages.</p>
+                                            <div className="mp-empty-inline-actions">
+                                                {pages.length > 0 && (
+                                                    <button type="button" onClick={selectAll} className="mp-toggle-btn active">
+                                                        Select All Pages
+                                                    </button>
+                                                )}
+                                                {deletedHistory.length > 0 && (
+                                                    <button type="button" onClick={handleRestoreAllDeleted} className="mp-toggle-btn">
+                                                        Restore Deleted
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
                                     ) : (
-                                        <div className="mockup-sheets-container">
+                                        <div className="mp-sheets-track">
                                             {sheetGrids.map((sheet) => (
-                                                <div key={sheet.sheetIndex} className="mockup-sheet-wrapper" style={{ width: '100%' }}>
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#94a3b8', fontSize: '0.72rem', fontWeight: '800', textTransform: 'uppercase', marginBottom: '0.5rem', letterSpacing: '0.5px' }}>
-                                                        <span>Sheet {sheet.sheetIndex} of {sheetGrids.length}</span>
-                                                        <span>{gridConfig.rows} x {gridConfig.cols} Grid</span>
-                                                    </div>
-                                                    
-                                                    {/* Outer paper mockup representing dynamic orientation */}
-                                                    <div 
-                                                        className="sheet-mockup-paper"
+                                                <div
+                                                    key={sheet.sheetIndex}
+                                                    className={`mp-sheet-card ${isSheetLandscape ? 'is-landscape' : 'is-portrait'}`}
+                                                    onClick={() => setZoomSheet(sheet)}
+                                                    title="Click to inspect sheet larger"
+                                                >
+                                                    <div
+                                                        className="mp-sheet-paper"
                                                         style={{
-                                                            background: 'white',
-                                                            boxShadow: '0 20px 50px rgba(0,0,0,0.5)',
-                                                            border: '1px solid #1e293b',
-                                                            width: '100%',
-                                                            maxWidth: '100%',
-                                                            aspectRatio: (orientation === 'landscape' || (orientation === 'auto' && gridConfig.cols > gridConfig.rows)) ? '1.414 / 1' : '1 / 1.414',
-                                                            display: 'grid',
-                                                            gridTemplateRows: `repeat(${gridConfig.rows}, 1fr)`,
-                                                            gridTemplateColumns: `repeat(${gridConfig.cols}, 1fr)`,
-                                                            gap: `${gutter * 0.75}px`,
-                                                            padding: `${gutter * 0.75}px`,
-                                                            boxSizing: 'border-box',
-                                                            position: 'relative',
-                                                            overflow: 'hidden'
-                                                            }}
-                                                        >
-                                                            {sheet.cells.map((cellPage, cIdx) => {
-                                                                const totalCrop = Math.max(cropPercentages.left + cropPercentages.right, cropPercentages.top + cropPercentages.bottom);
-                                                                const scaleFactor = totalCrop >= 90 ? 10 : 1 / (1 - totalCrop / 100);
-
-                                                                return (
-                                                                    <div 
-                                                                        key={cIdx} 
-                                                                        style={{
-                                                                            width: '100%',
-                                                                            height: '100%',
-                                                                            background: '#f8fafc',
-                                                                            position: 'relative',
-                                                                            overflow: 'hidden',
-                                                                            display: 'flex',
-                                                                            alignItems: 'center',
-                                                                            justifyContent: 'center',
-                                                                            boxSizing: 'border-box',
-                                                                        border: drawGuides ? '1px dashed rgba(244, 63, 94, 0.35)' : '1px solid #f1f5f9'
-                                                                        }}
-                                                                    >
-                                                                        {cellPage ? (
-                                                                            <>
-                                                                                <div style={{ width: '100%', height: '100%', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                                                    <img 
-                                                                                        src={cellPage.thumbnail} 
-                                                                                        alt={`Cell Page ${cellPage.pageNumber}`}
-                                                                                        style={{
-                                                                                            maxWidth: '100%',
-                                                                                            maxHeight: '100%',
-                                                                                            objectFit: 'contain',
-                                                                                            clipPath: `inset(${cropPercentages.top}% ${cropPercentages.right}% ${cropPercentages.bottom}% ${cropPercentages.left}%)`,
-                                                                                            transform: `scale(${scaleFactor})`,
-                                                                                            transition: 'all 0.15s ease-out'
-                                                                                        }}
-                                                                                    />
-                                                                                </div>
-                                                                                <span style={{ position: 'absolute', bottom: '4px', right: '4px', background: 'rgba(15,23,42,0.85)', color: '#f8fafc', fontSize: '8px', fontFamily: 'monospace', padding: '1px 4px', fontWeight: '800', zIndex: 10 }}>
-                                                                                    p.{cellPage.pageNumber}
-                                                                                </span>
-                                                                            </>
-                                                                        ) : (
-                                                                            <span style={{ fontSize: '0.62rem', fontWeight: '800', color: '#cbd5e1', textTransform: 'uppercase' }}>Empty Cell</span>
-                                                                        )}
-                                                                    </div>
-                                                                );
-                                                            })}
-                                                        </div>
+                                                            aspectRatio: isSheetLandscape ? '1.414 / 1' : '1 / 1.414',
+                                                            gridTemplateRows: `repeat(${gridConfig.rows}, minmax(0, 1fr))`,
+                                                            gridTemplateColumns: `repeat(${gridConfig.cols}, minmax(0, 1fr))`,
+                                                            gap: `${Math.max(2, gutter * 0.45)}px`,
+                                                            padding: `${Math.max(2, gutter * 0.45)}px`
+                                                        }}
+                                                    >
+                                                        {sheet.cells.map((cellPage, cIdx) => {
+                                                            const totalCrop = Math.max(
+                                                                cropPercentages.left + cropPercentages.right,
+                                                                cropPercentages.top + cropPercentages.bottom
+                                                            );
+                                                            const scaleFactor = totalCrop >= 90 ? 10 : 1 / (1 - totalCrop / 100);
+                                                            return (
+                                                                <div
+                                                                    key={cIdx}
+                                                                    className={`mp-sheet-cell ${drawGuides ? 'with-guides' : ''}`}
+                                                                >
+                                                                    {cellPage ? (
+                                                                        <>
+                                                                            <img
+                                                                                src={cellPage.thumbnail}
+                                                                                alt={`Sheet ${sheet.sheetIndex} page ${cellPage.pageNumber}`}
+                                                                                draggable={false}
+                                                                                style={{
+                                                                                    clipPath: `inset(${cropPercentages.top}% ${cropPercentages.right}% ${cropPercentages.bottom}% ${cropPercentages.left}%)`,
+                                                                                    transform: `scale(${scaleFactor})`
+                                                                                }}
+                                                                            />
+                                                                            <span className="mp-cell-badge">P{cellPage.pageNumber}</span>
+                                                                        </>
+                                                                    ) : (
+                                                                        <span className="mp-cell-empty">—</span>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
                                                     </div>
+
+                                                    <div className="mp-sheet-footer">
+                                                        <span>Sheet {sheet.sheetIndex}</span>
+                                                        <span className="mp-sheet-zoom-hint">
+                                                            <ZoomIn size={11} />
+                                                        </span>
+                                                    </div>
+                                                </div>
                                             ))}
                                         </div>
                                     )}
                                 </div>
-                            ) : (
-                                /* 📑 Source Pages Selector original panel */
-                                <div className="source-selector-pane">
-                                    <div className="split-grid-toolbar" style={{ margin: '0 0 0.75rem 0' }}>
-                                        <div className="toolbar-details">
-                                            <p style={{ margin: 0, fontWeight: 600, color: '#334155' }}>Select pages to compress (selected {selectedPages.size} of {pages.length})</p>
+                            </section>
+                        )}
+
+                        {activeTab === 'margins' && (
+                            <section className="mp-crop-section">
+                                <div className="mp-crop-card">
+                                    <div className="mp-crop-header">
+                                        <div>
+                                            <h2 className="mp-section-title">Crop White Margins</h2>
+                                            <p className="mp-crop-sub">Trim blank borders so small text prints larger on each sheet.</p>
                                         </div>
-                                        <div className="toolbar-actions">
-                                            <button onClick={selectAll} className="btn-toolbar-sec">Select All</button>
-                                            <button onClick={deselectAll} className="btn-toolbar-sec">Deselect All</button>
+                                        <div className="mp-crop-unit-row">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleUnitChange('mm')}
+                                                className={`mp-toggle-btn ${cropUnit === 'mm' ? 'active' : ''}`}
+                                            >
+                                                mm
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleUnitChange('cm')}
+                                                className={`mp-toggle-btn ${cropUnit === 'cm' ? 'active' : ''}`}
+                                            >
+                                                cm
+                                            </button>
                                         </div>
                                     </div>
 
-                                    <div className="split-workspace">
-                                        <div className="split-grid">
-                                            {pages.map((page, idx) => (
-                                                <motion.div 
-                                                    layout
-                                                    key={page.id} 
-                                                    draggable={true}
-                                                    onDragStart={(e) => handleDragStart(e, idx)}
-                                                    onDragOver={(e) => handleDragOver(e, idx)}
-                                                    onDrop={(e) => handleDrop(e, idx)}
-                                                    onDragEnd={handleDragEnd}
-                                                    onMouseDown={(e) => handleMouseDown(e, idx)}
-                                                    onMouseMove={(e) => handleMouseMove(e)}
-                                                    onMouseUp={handleMouseUp}
-                                                    onMouseLeave={handleMouseLeave}
-                                                    onTouchStart={(e) => handleMouseDown(e, idx)}
-                                                    onTouchMove={(e) => handleMouseMove(e)}
-                                                    onTouchEnd={handleMouseUp}
-                                                    className={`pdf-page-card ${selectedPages.has(page.pageNumber) ? 'selected' : ''} ${draggingIdx === idx ? 'dragging' : ''} ${dragOverIdx === idx ? 'drag-over' : ''} ${dragEnabledIdx === idx ? 'drag-ready' : ''}`}
-                                                    onClick={() => setFullscreenPage(page)}
-                                                >
-                                                    <div className="card-header">
-                                                        <div className="page-badge">{String(page.pageNumber).padStart(2, '0')}</div>
-                                                        <div 
-                                                            className={`page-checkbox ${selectedPages.has(page.pageNumber) ? 'checked' : ''}`}
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                togglePageSelection(page.pageNumber);
-                                                            }}
-                                                        >
-                                                            {selectedPages.has(page.pageNumber) && <Check size={12} strokeWidth={3} />}
+                                    <div className="mp-crop-grid">
+                                        <div className="mp-crop-preview-box">
+                                            {samplePage ? (
+                                                <div className="mp-crop-canvas">
+                                                    <img
+                                                        src={samplePage.thumbnail}
+                                                        alt={`Sample page ${samplePage.pageNumber}`}
+                                                        draggable={false}
+                                                    />
+                                                    <div
+                                                        className="mp-crop-rect"
+                                                        style={{
+                                                            top: `${cropPercentages.top}%`,
+                                                            bottom: `${cropPercentages.bottom}%`,
+                                                            left: `${cropPercentages.left}%`,
+                                                            right: `${cropPercentages.right}%`
+                                                        }}
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <div className="mp-crop-empty">Loading preview...</div>
+                                            )}
+
+                                            {pages.length > 1 && (
+                                                <div className="mp-sample-pager">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSamplePageIdx((prev) => Math.max(0, prev - 1))}
+                                                        disabled={samplePageIdx === 0}
+                                                        aria-label="Previous sample page"
+                                                    >
+                                                        <ChevronLeft size={13} />
+                                                    </button>
+                                                    <span>Page {samplePage?.pageNumber || 1} of {pages.length}</span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSamplePageIdx((prev) => Math.min(pages.length - 1, prev + 1))}
+                                                        disabled={samplePageIdx >= pages.length - 1}
+                                                        aria-label="Next sample page"
+                                                    >
+                                                        <ChevronRight size={13} />
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="mp-crop-controls">
+                                            <div className="mp-crop-presets">
+                                                <button type="button" onClick={() => applyCropPreset('none')} className="mp-preset-chip">
+                                                    0 margin
+                                                </button>
+                                                <button type="button" onClick={() => applyCropPreset('tight')} className="mp-preset-chip">
+                                                    Tight crop
+                                                </button>
+                                                <button type="button" onClick={() => applyCropPreset('standard')} className="mp-preset-chip">
+                                                    Standard
+                                                </button>
+                                            </div>
+
+                                            <div className="mp-margin-inputs-grid">
+                                                {[
+                                                    { id: 'crop-top', label: 'Top', val: topCropVal, max: maxTopBottom, set: setTopCropVal },
+                                                    { id: 'crop-bottom', label: 'Bottom', val: bottomCropVal, max: maxTopBottom, set: setBottomCropVal },
+                                                    { id: 'crop-left', label: 'Left', val: leftCropVal, max: maxLeftRight, set: setLeftCropVal },
+                                                    { id: 'crop-right', label: 'Right', val: rightCropVal, max: maxLeftRight, set: setRightCropVal }
+                                                ].map((field) => (
+                                                    <div key={field.id} className="mp-margin-field">
+                                                        <label htmlFor={field.id}>{field.label}</label>
+                                                        <div className="mp-margin-input-box">
+                                                            <input
+                                                                id={field.id}
+                                                                type="number"
+                                                                min="0"
+                                                                max={field.max}
+                                                                step={cropUnit === 'mm' ? '1' : '0.1'}
+                                                                value={field.val}
+                                                                onChange={(e) => field.set(Math.max(0, Math.min(field.max, parseFloat(e.target.value) || 0)))}
+                                                            />
+                                                            <span>{cropUnit}</span>
                                                         </div>
                                                     </div>
-                                                    <div className="thumbnail-container">
-                                                        <img 
-                                                            src={page.thumbnail} 
-                                                            alt={`Page ${page.pageNumber}`} 
-                                                            className="page-thumbnail-img" 
-                                                            loading="lazy"
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+                        )}
+
+                        {activeTab === 'pages' && (
+                            <section className="mp-pages-section">
+                                <div className="mp-section-bar">
+                                    <div className="mp-section-title-group">
+                                        <h2 className="mp-section-title">Pages</h2>
+                                        <span className="mp-count-badge">
+                                            {selectedPages.size}/{pages.length} included
+                                        </span>
+                                    </div>
+                                    <div className="mp-toggle-group">
+                                        <button
+                                            type="button"
+                                            onClick={selectAll}
+                                            className={`mp-toggle-btn ${pages.length > 0 && selectedPages.size === pages.length ? 'active' : ''}`}
+                                        >
+                                            All
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={deselectAll}
+                                            className={`mp-toggle-btn ${selectedPages.size === 0 ? 'active' : ''}`}
+                                        >
+                                            None
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="mp-pages-well">
+                                    {pages.length === 0 ? (
+                                        <div className="mp-empty-inline">
+                                            <p>All source pages were removed.</p>
+                                            {deletedHistory.length > 0 && (
+                                                <button type="button" onClick={handleRestoreAllDeleted} className="mp-toggle-btn active">
+                                                    Restore All Pages
+                                                </button>
+                                            )}
+                                        </div>
+                                    ) : (
+                                        <DndContext
+                                            sensors={sensors}
+                                            collisionDetection={closestCenter}
+                                            onDragEnd={handleDragEnd}
+                                        >
+                                            <SortableContext
+                                                items={pages.map((p) => p.id)}
+                                                strategy={horizontalListSortingStrategy}
+                                            >
+                                                <div className="mp-pages-track">
+                                                    {pages.map((page, idx) => (
+                                                        <SortableSourcePageCard
+                                                            key={page.id}
+                                                            page={page}
+                                                            index={idx}
+                                                            isSelected={selectedPages.has(page.pageNumber)}
+                                                            onToggle={togglePageSelection}
+                                                            onDelete={handleDeletePage}
                                                         />
-                                                    </div>
-                                                    
-                                                    {/* Swap controls always visible on left and right edges */}
-                                                    <button 
-                                                        type="button"
-                                                        title="Swap Left"
-                                                        disabled={idx === 0}
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            swapLeft(idx);
-                                                        }}
-                                                        className="card-swap-btn left"
-                                                    >
-                                                        <ChevronLeft size={12} />
-                                                    </button>
-                                                    <button 
-                                                        type="button"
-                                                        title="Swap Right"
-                                                        disabled={idx === pages.length - 1}
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            swapRight(idx);
-                                                        }}
-                                                        className="card-swap-btn right"
-                                                    >
-                                                        <ChevronRight size={12} />
-                                                    </button>
-                                                </motion.div>
-                                            ))}
-                                            {pages.length < totalPages && Array.from({ length: totalPages - pages.length }).map((_, idx) => (
-                                                 <div key={`skeleton-${idx}`} className="skeleton-pulse-card">
-                                                     <div className="skeleton-thumbnail-shimmer">
-                                                         <RotateCw className="spin" size={16} />
-                                                         <span>Rendering ({pages.length + idx + 1}/{totalPages})</span>
-                                                     </div>
-                                                 </div>
-                                            ))}
+                                                    ))}
+                                                    {loading && pages.length < pendingPageCount && Array.from({ length: Math.min(4, pendingPageCount - pages.length) }).map((_, skelIdx) => (
+                                                        <div key={`mp-skel-${skelIdx}`} className="mp-page-card mp-page-skeleton">
+                                                            <div className="mp-thumb-box mp-skel-body" />
+                                                            <div className="mp-card-footer">
+                                                                <span className="mp-skel-label" />
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </SortableContext>
+                                        </DndContext>
+                                    )}
+                                </div>
+                            </section>
+                        )}
+                    </div>
+
+                    <aside className="micropdf-sidebar">
+                        <div className="mp-summary-card">
+                            <div className="mp-summary-head">
+                                <h3 className="mp-summary-title">Sheet Setup</h3>
+                                <span className="mp-summary-count">
+                                    {targets.length} → {sheetGrids.length} {sheetGrids.length === 1 ? 'sheet' : 'sheets'}
+                                </span>
+                            </div>
+
+                            <div className="mp-field-group">
+                                <label className="mp-field-label">Pages per sheet</label>
+                                <div className="mp-preset-pills">
+                                    {GRID_PRESETS.map((preset) => (
+                                        <button
+                                            key={preset.id}
+                                            type="button"
+                                            className={`mp-preset-pill ${gridPreset === preset.id ? 'active' : ''}`}
+                                            onClick={() => setGridPreset(preset.id)}
+                                        >
+                                            <span>{preset.sub}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {gridPreset === 'custom' && (
+                                <div className="mp-custom-grid-row">
+                                    <div className="mp-margin-field">
+                                        <label htmlFor="mp-custom-rows">Rows</label>
+                                        <div className="mp-margin-input-box">
+                                            <input
+                                                id="mp-custom-rows"
+                                                type="number"
+                                                min="1"
+                                                max="8"
+                                                value={customRows}
+                                                onChange={(e) => setCustomRows(Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)))}
+                                            />
+                                        </div>
+                                    </div>
+                                    <div className="mp-margin-field">
+                                        <label htmlFor="mp-custom-cols">Cols</label>
+                                        <div className="mp-margin-input-box">
+                                            <input
+                                                id="mp-custom-cols"
+                                                type="number"
+                                                min="1"
+                                                max="8"
+                                                value={customCols}
+                                                onChange={(e) => setCustomCols(Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)))}
+                                            />
                                         </div>
                                     </div>
                                 </div>
                             )}
-                        </div>
-                    )}
-                </div>
 
-                {file && pages.length > 0 && (
-                    <aside className="merge-sidebar">
-                        <div className="status-card">
-                            <h4>Layout & Grid</h4>
-                            
-                            {/* Row 1: Grid Preset + Page Orientation side by side */}
-                            <div className="sidebar-controls-row" style={{ marginBottom: '0.85rem' }}>
-                                <div className="sidebar-control-half">
-                                    <label className="control-label-header">Grid Preset</label>
-                                    <div className="sidebar-select-wrapper">
-                                        <select
-                                            className="sidebar-select-control"
-                                            value={gridPreset}
-                                            onChange={(e) => setGridPreset(e.target.value)}
+                            <div className="mp-field-group">
+                                <label className="mp-field-label">Orientation</label>
+                                <div className="mp-option-row three">
+                                    {[
+                                        { val: 'auto', label: 'Auto' },
+                                        { val: 'portrait', label: 'Portrait' },
+                                        { val: 'landscape', label: 'Landscape' }
+                                    ].map((opt) => (
+                                        <button
+                                            key={opt.val}
+                                            type="button"
+                                            className={`mp-option-pill ${orientation === opt.val ? 'active' : ''}`}
+                                            onClick={() => setOrientation(opt.val)}
                                         >
-                                            <option value="2x2">2×2 (4-up)</option>
-                                            <option value="3x3">3×3 (9-up)</option>
-                                            <option value="4x4">4×4 (16-up)</option>
-                                            <option value="custom">Custom…</option>
-                                        </select>
-                                        <span className="sidebar-select-arrow">▾</span>
-                                    </div>
+                                            {opt.label}
+                                        </button>
+                                    ))}
                                 </div>
-                                <div className="sidebar-control-half">
-                                    <label className="control-label-header">Orientation</label>
-                                    <div className="sidebar-select-wrapper">
-                                        <select
-                                            className="sidebar-select-control"
-                                            value={orientation}
-                                            onChange={(e) => setOrientation(e.target.value)}
+                            </div>
+
+                            <div className="mp-field-group">
+                                <label className="mp-field-label">Reading order</label>
+                                <div className="mp-option-row two">
+                                    {[
+                                        { val: 'horizontal', label: 'Row by row' },
+                                        { val: 'vertical', label: 'Col by col' }
+                                    ].map((opt) => (
+                                        <button
+                                            key={opt.val}
+                                            type="button"
+                                            className={`mp-option-pill ${flowSequence === opt.val ? 'active' : ''}`}
+                                            onClick={() => setFlowSequence(opt.val)}
                                         >
-                                            <option value="auto">⚡ Auto</option>
-                                            <option value="portrait">↕ Portrait</option>
-                                            <option value="landscape">↔ Landscape</option>
-                                        </select>
-                                        <span className="sidebar-select-arrow">▾</span>
-                                    </div>
+                                            {opt.label}
+                                        </button>
+                                    ))}
                                 </div>
                             </div>
 
-                            {/* Custom Rows / Cols (shown only when custom selected) */}
-                            {gridPreset === 'custom' && (
-                                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem' }}>
-                                    <div style={{ flex: 1 }}>
-                                        <label style={{ fontSize: '0.62rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.25rem', display: 'block' }}>Rows</label>
-                                        <input type="number" min="1" max="10" value={customRows} onChange={(e) => setCustomRows(parseInt(e.target.value) || 1)} className="soft-input-studio" />
-                                    </div>
-                                    <div style={{ flex: 1 }}>
-                                        <label style={{ fontSize: '0.62rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.25rem', display: 'block' }}>Columns</label>
-                                        <input type="number" min="1" max="10" value={customCols} onChange={(e) => setCustomCols(parseInt(e.target.value) || 1)} className="soft-input-studio" />
-                                    </div>
+                            <div className="mp-field-group">
+                                <div className="mp-slider-head">
+                                    <label className="mp-field-label" htmlFor="mp-gutter-range">Spacing</label>
+                                    <span className="mp-slider-val">{gutter} pt</span>
                                 </div>
-                            )}
-
-                            {/* Row 2: Page Sequence Order — full-width dropdown */}
-                            <div className="control-group" style={{ marginBottom: '0.85rem' }}>
-                                <label className="control-label-header">Page Sequence Order</label>
-                                <div className="sidebar-select-wrapper">
-                                    <select
-                                        className="sidebar-select-control"
-                                        value={flowSequence}
-                                        onChange={(e) => setFlowSequence(e.target.value)}
-                                    >
-                                        <option value="horizontal">↔ Z-pattern (Horizontal)</option>
-                                        <option value="vertical">↕ N-pattern (Vertical)</option>
-                                    </select>
-                                    <span className="sidebar-select-arrow">▾</span>
-                                </div>
+                                <input
+                                    id="mp-gutter-range"
+                                    type="range"
+                                    min="0"
+                                    max="20"
+                                    value={gutter}
+                                    onChange={(e) => setGutter(parseInt(e.target.value, 10) || 0)}
+                                    className="mp-range-slider"
+                                />
                             </div>
 
-                            {/* Gutter + Folding Guides — no section label */}
-                            <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: '0.85rem', marginBottom: '0.85rem' }}>
-                                <div className="slider-item">
-                                    <div className="slider-label"><span>Grid Gutter Spacing</span><span>{gutter}pt</span></div>
-                                    <input type="range" min="0" max="20" value={gutter} onChange={(e) => setGutter(parseInt(e.target.value))} className="range-slider-sub" />
-                                </div>
-                                <div style={{ marginTop: '0.75rem' }}>
-                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: '700', color: '#475569' }}>
-                                        <input type="checkbox" checked={drawGuides} onChange={(e) => setDrawGuides(e.target.checked)} style={{ accentColor: '#f43f5e' }} />
-                                        <span>Dotted Folding Guides</span>
-                                    </label>
-                                </div>
-                            </div>
-
-                            {/* Output Filename — compact inline row */}
-                            <div style={{ marginTop: '0.85rem', marginBottom: '0.5rem' }}>
-                                <label className="control-label-header">Output Filename</label>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                            <div className="mp-field-group">
+                                <label className="mp-guide-toggle-row">
+                                    <span>Fold &amp; cut lines</span>
                                     <input
+                                        type="checkbox"
+                                        checked={drawGuides}
+                                        onChange={(e) => setDrawGuides(e.target.checked)}
+                                    />
+                                </label>
+                            </div>
+
+                            <div className="mp-field-group">
+                                <label className="mp-field-label" htmlFor="mp-output-name">File name</label>
+                                <div className="mp-filename-row">
+                                    <input
+                                        id="mp-output-name"
                                         type="text"
                                         value={outputName}
                                         onChange={(e) => setOutputName(e.target.value)}
-                                        className="soft-input-studio"
-                                        style={{ flex: 1, padding: '0.45rem 0.6rem', fontSize: '0.78rem', fontWeight: '700', minWidth: 0 }}
+                                        placeholder="pages_per_sheet"
+                                        className="mp-filename-input"
                                     />
-                                    <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: '800', flexShrink: 0 }}>.pdf</span>
+                                    <span className="mp-ext-badge">.pdf</span>
                                 </div>
                             </div>
 
-                            <div className="split-actions-container" style={{ marginTop: '0.5rem' }}>
-                                <button 
-                                    className="btn-split-primary"
-                                    onClick={generateMicroPdf}
-                                    disabled={processing || selectedPages.size === 0}
-                                    style={{ background: '#f43f5e' }}
-                                >
-                                    {processing ? (
-                                        <RotateCw className="spin" size={16} />
-                                    ) : (
-                                        <><Printer size={16} /> Print Micro Xerox PDF</>
-                                    )}
-                                </button>
-                            </div>
+                            <button
+                                type="button"
+                                className={`mp-export-btn ${processing ? 'is-processing' : ''}`}
+                                onClick={generatePrintablePdf}
+                                disabled={processing || targets.length === 0}
+                            >
+                                {processing ? (
+                                    <>
+                                        <RotateCw className="spin" size={15} />
+                                        <span>{exportStatusLabel || 'Creating PDF...'}</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Download size={15} />
+                                        <span>Create PDF ({sheetGrids.length} {sheetGrids.length === 1 ? 'sheet' : 'sheets'})</span>
+                                    </>
+                                )}
+                            </button>
                         </div>
                     </aside>
-                )}
-            </div>
+                </div>
+            )}
+
+            {/* Fullscreen Sheet Zoom Modal */}
+            {zoomSheet && createPortal(
+                <div className="mp-zoom-backdrop" onClick={() => setZoomSheet(null)}>
+                    <div className="mp-zoom-dialog" onClick={(e) => e.stopPropagation()}>
+                        <div className="mp-zoom-head">
+                            <span>Sheet {zoomSheet.sheetIndex} · {gridConfig.rows}×{gridConfig.cols} Grid</span>
+                            <button
+                                type="button"
+                                className="mp-zoom-close"
+                                onClick={() => setZoomSheet(null)}
+                                aria-label="Close zoom preview"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        <div
+                            className="mp-zoom-paper"
+                            style={{
+                                aspectRatio: isSheetLandscape ? '1.414 / 1' : '1 / 1.414',
+                                gridTemplateRows: `repeat(${gridConfig.rows}, minmax(0, 1fr))`,
+                                gridTemplateColumns: `repeat(${gridConfig.cols}, minmax(0, 1fr))`,
+                                gap: `${Math.max(4, gutter * 0.7)}px`,
+                                padding: `${Math.max(4, gutter * 0.7)}px`
+                            }}
+                        >
+                            {zoomSheet.cells.map((cellPage, cIdx) => {
+                                const totalCrop = Math.max(
+                                    cropPercentages.left + cropPercentages.right,
+                                    cropPercentages.top + cropPercentages.bottom
+                                );
+                                const scaleFactor = totalCrop >= 90 ? 10 : 1 / (1 - totalCrop / 100);
+                                return (
+                                    <div key={cIdx} className={`mp-sheet-cell ${drawGuides ? 'with-guides' : ''}`}>
+                                        {cellPage ? (
+                                            <>
+                                                <img
+                                                    src={cellPage.thumbnail}
+                                                    alt={`Zoomed page ${cellPage.pageNumber}`}
+                                                    style={{
+                                                        clipPath: `inset(${cropPercentages.top}% ${cropPercentages.right}% ${cropPercentages.bottom}% ${cropPercentages.left}%)`,
+                                                        transform: `scale(${scaleFactor})`
+                                                    }}
+                                                />
+                                                <span className="mp-cell-badge">P{cellPage.pageNumber}</span>
+                                            </>
+                                        ) : (
+                                            <span className="mp-cell-empty">—</span>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </div>,
+                document.body
+            )}
 
             {error && createPortal(
-                <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="error-toast">
+                <div className="error-toast">
                     <AlertCircle color="#ef4444" size={20} />
                     <span>{error}</span>
-                    <button onClick={() => setError(null)}><X size={18} /></button>
-                </motion.div>,
+                    <button onClick={() => setError(null)} className="toast-close-btn"><X size={18} /></button>
+                </div>,
                 document.body
             )}
 
             {success && createPortal(
-                <motion.div 
-                    initial={{ opacity: 0, y: 10 }} 
-                    animate={{ opacity: 1, y: 0 }} 
-                    className="success-toast"
-                >
-                    <div className="toast-icon">✓</div>
+                <div className="success-toast">
+                    <Check color="white" size={20} />
                     <span>{success}</span>
-                </motion.div>,
+                </div>,
                 document.body
             )}
 
-            {createPortal(
-                <AnimatePresence>
-                    {modalProps && (
-                        <motion.div 
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="pdf-modal-backdrop"
+            {!outputResult && deletedHistory.length > 0 && createPortal(
+                <div className="mp-undo-dock" role="status" aria-live="polite">
+                    <div className="mp-undo-dock-info">
+                        <span className="mp-undo-dock-icon">
+                            <RotateCcw size={13} strokeWidth={2.2} />
+                        </span>
+                        <span className="mp-undo-dock-text">
+                            {deletedHistory.length === 1
+                                ? `Removed P${deletedHistory[0].page.pageNumber}`
+                                : `${deletedHistory.length} pages removed`}
+                        </span>
+                    </div>
+                    <div className="mp-undo-dock-actions">
+                        <button type="button" onClick={handleUndoDelete} className="mp-undo-dock-btn primary">
+                            Undo
+                        </button>
+                        {deletedHistory.length > 1 && (
+                            <button type="button" onClick={handleRestoreAllDeleted} className="mp-undo-dock-btn subtle">
+                                Restore all
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setDeletedHistory([])}
+                            className="mp-undo-dock-close"
+                            aria-label="Dismiss undo notice"
+                            title="Dismiss"
                         >
-                            <motion.div
-                                initial={{ scale: 0.95, opacity: 0, y: 15 }}
-                                animate={{ scale: 1, opacity: 1, y: 0 }}
-                                exit={{ scale: 0.95, opacity: 0, y: 15 }}
-                                transition={{ type: "spring", duration: 0.4 }}
-                                className="pdf-modal-card"
-                            >
-                                {/* Blurry pink decorative spot in top-left */}
-                                <div className="pink-gradient-spot" />
-
-                                {/* Center progress ring */}
-                                <div className="progress-ring-outer">
-                                    <svg className="progress-ring-svg" width="96" height="96" viewBox="0 0 96 96">
-                                        <circle 
-                                            className="progress-ring-track" 
-                                            cx="48" 
-                                            cy="48" 
-                                            r="42" 
-                                        />
-                                        <motion.circle 
-                                            className="progress-ring-indicator" 
-                                            cx="48" 
-                                            cy="48" 
-                                            r="42" 
-                                            strokeDasharray={263.89}
-                                            animate={{ strokeDashoffset: 263.89 - (263.89 * modalProps.progress) / 100 }}
-                                            transition={{ ease: "easeOut", duration: 0.3 }}
-                                        />
-                                    </svg>
-                                    <div className="progress-ring-center">
-                                        <Upload size={28} />
-                                    </div>
-                                </div>
-
-                                {/* Title & Subtitle */}
-                                <h3 className="pdf-modal-title">{modalProps.title}</h3>
-                                <p className="pdf-modal-subtitle">{modalProps.subtitle}</p>
-
-                                {/* Progress Info Row */}
-                                <div className="progress-info-container">
-                                    <div className="progress-info-row">
-                                        <span className="progress-percentage">{modalProps.progress}%</span>
-                                        <span className="progress-status-text">{modalProps.statusText}</span>
-                                    </div>
-                                </div>
-
-                                {/* Steps Checklist */}
-                                <div className="steps-list">
-                                    {modalProps.steps.map((step) => (
-                                        <div key={step.id} className={`step-row status-${step.status}`}>
-                                            <div className="step-indicator">
-                                                {step.status === 'completed' ? (
-                                                    <Check size={11} strokeWidth={4} />
-                                                ) : step.status === 'active' ? (
-                                                    <div className="step-dot-active-inner" />
-                                                ) : (
-                                                    <div className="step-dot-pending-inner" />
-                                                )}
-                                            </div>
-                                            <span className="step-label">{step.label}</span>
-                                        </div>
-                                    ))}
-                                </div>
-                            </motion.div>
-                        </motion.div>
-                    )}
-                </AnimatePresence>,
-                document.body
-            )}
-
-            {createPortal(
-                <AnimatePresence>
-                    {fullscreenPage && (
-                        <motion.div 
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="fullscreen-overlay"
-                            onClick={() => setFullscreenPage(null)}
-                        >
-                            <motion.div 
-                                initial={{ scale: 0.95, opacity: 0 }}
-                                animate={{ scale: 1, opacity: 1 }}
-                                exit={{ scale: 0.95, opacity: 0 }}
-                                transition={{ type: "spring", duration: 0.35 }}
-                                className="fullscreen-content" 
-                                onClick={(e) => e.stopPropagation()}
-                            >
-                                <button 
-                                    className="fullscreen-close-btn"
-                                    onClick={() => setFullscreenPage(null)}
-                                >
-                                    <X size={20} />
-                                </button>
-                                <img 
-                                    src={fullscreenPage.thumbnail} 
-                                    alt={`Page ${fullscreenPage.pageNumber}`} 
-                                    className="fullscreen-img"
-                                />
-                                <div className="fullscreen-footer">
-                                    <span>Page {fullscreenPage.pageNumber}</span>
-                                </div>
-                            </motion.div>
-                        </motion.div>
-                    )}
-                </AnimatePresence>,
+                            <X size={13} />
+                        </button>
+                    </div>
+                </div>,
                 document.body
             )}
 
             <style>{`
-                .studio-top-nav {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    margin-bottom: 1.5rem;
-                }
-
-                .studio-header {
-                    margin-bottom: 2rem;
-                }
-
-                .studio-header-title-container {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    margin-bottom: 0.5rem;
-                }
-
-                .studio-header-icon-wrapper {
-                    background: #ffe4e6;
-                    color: #f43f5e;
-                    padding: 0.5rem;
-                    border-radius: 12px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-
-                .studio-header-title {
-                    font-size: 1.5rem;
-                    font-weight: 900;
-                    margin: 0;
-                    color: #1e293b;
-                }
-
-                .studio-header-subtitle {
-                    color: var(--text-muted);
-                    font-size: 0.9rem;
-                    margin: 0;
-                }
-
-                .dropzone {
-                    height: 120px;
-                    border: 2px dashed #f43f5e;
-                    border-radius: 16px;
+                /* Pages per Sheet - Workspace Rose Depth UI Palette */
+                .micro-pdf-container {
+                    min-height: 100vh;
+                    min-height: 100svh;
                     display: flex;
                     flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    background: white;
-                    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-                }
-                .dropzone:hover {
-                    border-color: #e11d48;
-                    background: rgba(244, 63, 94, 0.02);
-                    transform: scale(0.995);
-                }
-                .upload-icon-box {
-                    width: 48px;
-                    height: 48px;
-                    background: #fff1f2;
-                    color: #f43f5e;
-                    border-radius: 12px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 0.75rem;
-                }
-                .dropzone h3 { font-size: 1rem; font-weight: 800; margin-bottom: 0.25rem; color: #1e293b; }
-                .dropzone p { font-size: 0.8rem; color: var(--text-muted); }
-
-                /* Viewfinder Workspace */
-                .viewfinder-section {
-                    background: white;
-                    border: 1px solid #e2e8f0;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.02);
-                    margin-bottom: 2rem;
-                }
-                .split-grid-toolbar.scan-toolbar {
-                    border-bottom: 1px solid #f1f5f9;
-                    border-top: none;
-                    border-left: none;
-                    border-right: none;
-                    margin-bottom: 0;
-                }
-                .viewfinder-workspace {
-                    display: grid;
-                    grid-template-columns: 1fr 340px;
-                    background: #f8fafc;
-                }
-                @media (max-width: 768px) {
-                    .viewfinder-workspace {
-                        grid-template-columns: 1fr;
-                    }
-                }
-                .viewfinder-canvas-box {
-                    padding: 1rem;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    background: #1e293b;
-                    background-image: radial-gradient(#334155 1.5px, transparent 1.5px);
-                    background-size: 16px 16px;
-                }
-                .canvas-crop-relative {
-                    position: relative;
-                    box-shadow: 0 10px 30px rgba(0,0,0,0.3);
-                    border: 1px solid rgba(255,255,255,0.1);
-                    line-height: 0;
-                }
-                .viewfinder-target-img {
-                    max-width: 100%;
-                    max-height: 190px;
-                    display: block;
-                }
-                
-                /* Red dotted viewfinder overlay rectangle */
-                .viewfinder-crop-overlay-rect {
-                    position: absolute;
-                    border: 2px dashed #f43f5e;
-                    background: rgba(244, 63, 94, 0.12);
-                    box-shadow: none; /* Dark shadow overlay is completely removed here */
-                    overflow: hidden;
-                    transition: all 0.15s ease-out;
+                    padding-top: 0.75rem;
+                    padding-bottom: 3.5rem;
+                    --mp-depth-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 4px 12px -6px rgba(244, 63, 94, 0.16), inset 0 1px 0 #ffffff;
+                    --mp-depth-inset-lg: inset 0 4px 10px rgba(244, 63, 94, 0.09), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+                    --mp-depth-inset-sm: inset 0 2px 5px rgba(244, 63, 94, 0.08);
                 }
 
-                .viewfinder-controls-inputs {
-                    padding: 1.25rem;
-                    background: white;
-                    border-left: 1px solid #e2e8f0;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 1.25rem;
-                    justify-content: center;
+                .mp-header {
+                    position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
+                    gap: 0.75rem; padding: 0.45rem 0 0.75rem; margin-bottom: 0.85rem;
+                    background: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 72%, rgba(248, 250, 252, 0) 100%);
+                    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
                 }
-                .crop-input-item {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.35rem;
+                .mp-header-left { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+                .mp-bare-back-btn {
+                    width: 30px; height: 30px; padding: 0; border: none; border-radius: 999px; background: transparent;
+                    color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+                    flex-shrink: 0; transition: transform 0.16s ease, color 0.16s ease;
                 }
-                .crop-input-label {
-                    font-size: 0.65rem;
-                    font-weight: 800;
-                    color: #64748b;
-                    text-transform: uppercase;
+                .mp-bare-back-btn:hover { color: #f43f5e; transform: translateX(-1px); }
+                .mp-header-brand { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .mp-brand-icon { color: #f43f5e; flex-shrink: 0; }
+                .mp-title { font-size: 1.05rem; font-weight: 550; color: #0f172a; margin: 0; line-height: 1.2; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-header-actions { display: inline-flex; align-items: center; gap: 0.75rem; flex-shrink: 0; }
+                .mp-undo-inline-btn {
+                    display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.26rem 0.62rem;
+                    border: 1px solid rgba(244, 63, 94, 0.24); border-radius: 999px; background: rgb(255, 241, 242);
+                    color: #f43f5e; font-size: 0.72rem; font-weight: 550; cursor: pointer; transition: transform 0.15s ease;
                 }
-                .crop-input-wrapper {
-                    position: relative;
-                    width: 100%;
+                .mp-undo-inline-btn:hover { transform: translateY(-1px); }
+                .mp-bare-clear-btn {
+                    display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.25rem 0.2rem; border: none;
+                    background: transparent; color: #f43f5e; font-size: 0.78rem; font-weight: 500; cursor: pointer;
+                    flex-shrink: 0; transition: opacity 0.16s ease, transform 0.16s ease;
                 }
-                .crop-input-wrapper .soft-input-studio {
-                    padding-right: 2.2rem;
-                    padding-left: 0.75rem;
-                    width: 100%;
-                    box-sizing: border-box;
-                }
-                .unit-suffix {
-                    position: absolute;
-                    right: 0.75rem;
-                    top: 50%;
-                    transform: translateY(-50%);
-                    font-size: 0.78rem;
-                    font-weight: 800;
-                    color: #94a3b8;
-                    pointer-events: none;
-                    text-transform: lowercase;
-                }
-                @media (max-width: 768px) {
-                    .viewfinder-controls-inputs {
-                        border-left: none;
-                        border-top: 1px solid #e2e8f0;
-                    }
-                }
+                .mp-bare-clear-btn:hover { opacity: 0.8; transform: translateY(-1px); }
 
-                /* Sidebar Details */
-                .control-label-header {
-                    font-size: 0.72rem;
-                    text-transform: uppercase;
-                    color: #64748b;
-                    font-weight: 800;
-                    margin-bottom: 0.5rem;
-                    display: block;
-                }
-
-                .soft-input-studio {
-                    width: 100%;
-                    padding: 0.45rem 0.6rem;
-                    font-size: 0.8rem;
-                    font-weight: 700;
-                    border: 1px solid #cbd5e1;
-                    border-radius: 0;
-                    outline: none;
-                    color: #1e293b;
-                    background: #f8fafc;
-                }
-                .soft-input-studio:focus {
-                    border-color: #f43f5e;
-                    background: white;
-                    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.1);
-                }
-
-                /* Layout details */
-                .merge-layout-grid {
-                    display: grid;
-                    grid-template-columns: 1fr;
-                    gap: 1.25rem;
-                }
-                .merge-main {
-                    min-width: 0; /* Prevents grid cell overflow on narrow screens */
-                }
-
-                .split-grid-toolbar {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    background: white;
-                    border: 1px solid rgba(0,0,0,0.06);
-                    padding: 0.8rem 1.25rem;
-                    margin-bottom: 1rem;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.02);
-                }
-                .toolbar-details h3 { font-size: 0.85rem; font-weight: 900; margin: 0 0 0.15rem 0; color: #1e293b; }
-                .toolbar-details p { font-size: 0.72rem; color: #64748b; margin: 0; }
-                .toolbar-actions { display: flex; gap: 0.5rem; }
-                .btn-toolbar-sec {
-                    background: #f8fafc;
-                    border: 1px solid #cbd5e1;
-                    padding: 0.4rem 0.75rem;
-                    font-size: 0.7rem;
-                    font-weight: 700;
-                    color: #475569;
-                    cursor: pointer;
-                    transition: all 0.2s;
-                }
-                .btn-toolbar-sec:hover {
-                    background: #fff1f2;
-                    border-color: #f43f5e;
-                    color: #f43f5e;
-                }
-
-                /* Grid pages selector */
-                .split-workspace {
-                    background: #0f172a;
-                    background-image: radial-gradient(#1e293b 2px, transparent 2px);
-                    background-size: 24px 24px;
-                    padding: 0.75rem;
-                    height: 500px;
-                    overflow-y: auto;
-                    overflow-x: hidden;
-                    border: 1px solid rgba(255, 255, 255, 0.05);
-                    border-radius: 0;
-                    box-sizing: border-box;
-                }
-                @media (max-width: 768px) {
-                    .split-workspace {
-                        height: auto;
-                        min-height: 280px;
-                        max-height: 420px;
-                    }
-                }
-
-                /* Live Preview Mockup sheets container */
-                .mockup-sheets-container {
-                    background: #0f172a;
-                    background-image: radial-gradient(#1e293b 2px, transparent 2px);
-                    background-size: 24px 24px;
-                    padding: 1.25rem;
-                    min-height: 300px;
-                    max-height: 600px;
-                    overflow-y: auto;
-                    overflow-x: hidden;
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr); /* Three sheets side-by-side on desktop! */
-                    gap: 1.25rem;
-                    align-content: start;
-                    border: 1px solid rgba(255, 255, 255, 0.05);
-                    border-radius: 0;
-                    box-sizing: border-box;
-                }
-                @media (max-width: 1200px) {
-                    .mockup-sheets-container {
-                        grid-template-columns: repeat(2, 1fr); /* Two sheets side-by-side on medium screens/laptops */
-                    }
-                }
-                @media (max-width: 768px) {
-                    .mockup-sheets-container {
-                        grid-template-columns: 1fr; /* Single column on tablet & mobile */
-                        max-height: none;           /* Let height grow naturally so landscape sheets fully show */
-                        min-height: 220px;
-                        padding: 1rem;
-                        gap: 1rem;
-                    }
-                }
-                @media (max-width: 480px) {
-                    .mockup-sheets-container {
-                        padding: 0.75rem;
-                        gap: 0.75rem;
-                    }
-                }
-                .mockup-sheet-wrapper {
-                    display: flex;
-                    flex-direction: column;
-                }
-
-                /* Custom Scrollbar Styles for Dark Containers */
-                .split-workspace::-webkit-scrollbar,
-                .mockup-sheets-container::-webkit-scrollbar {
-                    width: 8px;
-                }
-                .split-workspace::-webkit-scrollbar-track,
-                .mockup-sheets-container::-webkit-scrollbar-track {
-                    background: #090d16;
-                    border-radius: 0;
-                }
-                .split-workspace::-webkit-scrollbar-thumb,
-                .mockup-sheets-container::-webkit-scrollbar-thumb {
-                    background: #334155;
-                    border-radius: 0;
-                    border: 2px solid #090d16;
-                }
-                .split-workspace::-webkit-scrollbar-thumb:hover,
-                .mockup-sheets-container::-webkit-scrollbar-thumb:hover {
-                    background: #f43f5e;
-                }
-
-                .loader-container {
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    color: white;
-                    min-height: 30vh;
-                    gap: 1rem;
-                }
-
-                .split-grid {
-                    display: grid;
-                    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-                    gap: 0.75rem;
-                }
-
-                  .pdf-page-card {
-                    background: white;
-                    cursor: zoom-in;
-                    border: 1px solid rgba(0, 0, 0, 0.08);
-                    border-radius: 0;
-                    display: flex;
-                    flex-direction: column;
-                    position: relative;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+                /* Empty State Dropzone */
+                .mp-empty-wrap { width: 100%; max-width: 660px; margin: auto; display: flex; flex-direction: column; gap: 1rem; }
+                .mp-dropzone {
+                    position: relative; height: 164px; border: 1.5px dashed rgba(244, 63, 94, 0.34); border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+                    padding: 1.15rem 1.25rem; cursor: pointer;
+                    box-shadow: var(--mp-depth-inset-lg), 0 12px 26px -16px rgba(244, 63, 94, 0.24);
+                    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
                     overflow: hidden;
                 }
-                .pdf-page-card.drag-ready {
-                    transform: translateY(-6px) scale(1.04);
-                    border: 2px solid #f43f5e;
-                    box-shadow: 0 20px 40px rgba(244, 63, 94, 0.3);
-                    cursor: grabbing;
-                    z-index: 30;
-                    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+                .mp-dropzone::before { content: ''; position: absolute; inset: 8px; border-radius: 16px; border: 1px dashed rgba(244, 63, 94, 0.16); pointer-events: none; }
+                .mp-dropzone:hover, .mp-dropzone.is-dragging { transform: translateY(-2px); border-color: #f43f5e; box-shadow: var(--mp-depth-inset-lg), 0 18px 34px -14px rgba(244, 63, 94, 0.32); }
+                .mp-hero-emblem { position: relative; width: 82px; height: 50px; display: flex; align-items: center; justify-content: center; margin-bottom: 0.65rem; }
+                .mp-paper-card {
+                    position: absolute; width: 32px; height: 38px; border-radius: 6px; background: #ffffff;
+                    border: 1px solid rgba(244, 63, 94, 0.2); box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+                    padding: 4px; display: flex; align-items: center; justify-content: center;
+                    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .pdf-page-card.dragging {
-                    opacity: 0.2;
-                    border: 2px dashed rgba(244, 63, 94, 0.4);
-                    background: #f8fafc;
-                    transform: scale(0.95);
-                    box-shadow: none;
+                .mp-paper-back { transform: translate(-18px, 3px) rotate(-13deg); opacity: 0.9; }
+                .mp-paper-front { transform: translate(18px, 3px) rotate(13deg); opacity: 0.94; }
+                .mp-mini-grid-cells {
+                    width: 100%; height: 100%; display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px;
                 }
-                .pdf-page-card.dragging:hover {
-                    transform: scale(0.95);
-                    box-shadow: none;
+                .mp-mini-grid-cells span { display: block; background: rgba(244, 63, 94, 0.16); border-radius: 2px; }
+                .mp-dropzone:hover .mp-paper-back, .mp-dropzone.is-dragging .mp-paper-back { transform: translate(-22px, 0) rotate(-17deg); }
+                .mp-dropzone:hover .mp-paper-front, .mp-dropzone.is-dragging .mp-paper-front { transform: translate(22px, 0) rotate(17deg); }
+                .mp-dropzone-icon {
+                    position: relative; z-index: 2; width: 44px; height: 44px; border-radius: 13px;
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(244, 63, 94, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex; align-items: center; justify-content: center;
+                    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
                 }
-                .pdf-page-card.drag-over {
-                    border: 2px solid #f43f5e;
-                    transform: scale(1.02) translateY(-2px);
-                    box-shadow: 0 20px 50px rgba(244, 63, 94, 0.2);
-                    z-index: 25;
+                .mp-dropzone:hover .mp-dropzone-icon, .mp-dropzone.is-dragging .mp-dropzone-icon { transform: translateY(-3px) scale(1.05); }
+                .mp-dropzone-title { font-size: 1rem; font-weight: 550; color: #0f172a; margin: 0 0 0.2rem; line-height: 1.3; position: relative; z-index: 2; }
+                .mp-dropzone-title span { color: #f43f5e; }
+                .mp-dropzone-sub { font-size: 0.78rem; font-weight: 450; color: #475569; margin: 0; line-height: 1.4; position: relative; z-index: 2; }
+
+                .mp-capabilities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; width: 100%; }
+                .mp-cap-item {
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.38rem; padding: 0.42rem 0.55rem;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 245, 246) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.14); border-radius: 999px;
+                    box-shadow: 0 4px 10px -6px rgba(244, 63, 94, 0.14), inset 0 1px 0 #ffffff; min-width: 0;
                 }
-                .pdf-page-card:hover {
-                    transform: translateY(-4px);
-                    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
-                    border-color: #cbd5e1;
-                }
-                .pdf-page-card.selected {
-                    box-shadow: 0 20px 50px rgba(244, 63, 94, 0.25);
-                    border: 1px solid #f43f5e;
-                }
-                .card-header {
-                    position: absolute;
-                    top: 0;
-                    left: 0;
-                    right: 0;
-                    padding: 0.5rem;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    z-index: 10;
-                }
-                .page-badge {
-                    background: rgba(15, 23, 42, 0.85);
-                    backdrop-filter: blur(8px);
-                    border: 1px solid rgba(255,255,255,0.1);
-                    color: white;
-                    font-family: monospace;
-                    font-size: 0.58rem;
-                    font-weight: 700;
-                    padding: 1px 4px;
-                }
-                .page-checkbox {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 0;
-                    border: 1.5px solid white;
-                    background: rgba(15, 23, 42, 0.4);
-                    backdrop-filter: blur(4px);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: white;
-                    transition: all 0.2s;
-                    cursor: pointer;
-                }
-                .page-checkbox.checked {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
-                }
-                .thumbnail-container {
-                    flex: 1;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    background: white;
-                    padding: 0.25rem;
-                }
-                .page-thumbnail-img {
-                    max-width: 100%;
-                    max-height: 140px;
-                    box-shadow: 0 4px 10px rgba(0,0,0,0.05);
-                    display: block;
+                .mp-cap-bare-icon { flex-shrink: 0; }
+                .mp-cap-bare-icon.is-green { color: #10b981; }
+                .mp-cap-bare-icon.is-rose { color: #f43f5e; }
+                .mp-cap-bare-icon.is-amber { color: #f59e0b; }
+                .mp-cap-text { min-width: 0; }
+                .mp-cap-text h3 { font-size: 0.72rem; font-weight: 500; color: #334155; margin: 0; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+                /* Responsive 2-Col Grid */
+                .micropdf-layout-grid { display: grid; grid-template-columns: 1fr; gap: 1.2rem; align-items: start; max-width: 100%; overflow: hidden; }
+                .micropdf-main { max-width: 100%; overflow: hidden; min-width: 0; }
+                .micropdf-sidebar { min-width: 0; width: 100%; }
+                @media (min-width: 960px) {
+                    .micropdf-layout-grid.has-files { grid-template-columns: minmax(0, 1fr) 300px; }
                 }
 
-                /* Always visible swap arrows on left/right edges */
-                .card-swap-btn {
-                    position: absolute;
-                    top: 50%;
-                    transform: translateY(-50%);
-                    background: rgba(15, 23, 42, 0.7);
-                    backdrop-filter: blur(8px);
-                    border: 1px solid rgba(255, 255, 255, 0.15);
-                    color: white;
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 0;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-                    z-index: 20;
+                /* Section Bars & File Card */
+                .mp-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; margin-bottom: 0.6rem; }
+                .mp-section-title-group { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .mp-section-title { margin: 0; font-size: 0.86rem; font-weight: 550; color: #0f172a; }
+                .mp-count-badge { font-size: 0.68rem; font-weight: 550; color: #f43f5e; background: rgba(244, 63, 94, 0.1); padding: 0.15rem 0.52rem; border-radius: 999px; white-space: nowrap; }
+                .mp-add-pill-btn {
+                    display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.35rem 0.78rem; border-radius: 999px;
+                    border: 1px solid rgba(244, 63, 94, 0.22);
+                    background: linear-gradient(135deg, rgba(244, 63, 94, 0.09) 0%, rgba(244, 63, 94, 0.16) 100%);
+                    color: #f43f5e; font-size: 0.72rem; font-weight: 550; cursor: pointer;
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 6px rgba(244, 63, 94, 0.08);
+                    transition: transform 0.15s ease, box-shadow 0.15s ease;
                 }
-                .card-swap-btn.left {
-                    left: 0.35rem;
+                .mp-add-pill-btn:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(244, 63, 94, 0.16); }
+                .mp-link-pill-btn {
+                    display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.28rem 0.65rem; border-radius: 999px;
+                    border: 1px solid rgba(244, 63, 94, 0.2); background: #ffffff; color: #f43f5e; font-size: 0.7rem; font-weight: 550;
+                    cursor: pointer; transition: transform 0.15s ease;
                 }
-                .card-swap-btn.right {
-                    right: 0.35rem;
+                .mp-link-pill-btn:hover { transform: translateY(-1px); border-color: rgba(244, 63, 94, 0.38); }
+
+                .mp-files-well {
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    border: 1.5px solid rgba(244, 63, 94, 0.16); border-radius: 18px; padding: 0.62rem; box-shadow: var(--mp-depth-inset-lg);
                 }
-                .card-swap-btn:hover:not(:disabled) {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
-                    transform: translateY(-50%) scale(1.15);
+                .mp-file-card {
+                    display: flex; align-items: center; gap: 0.65rem; padding: 0.56rem 0.72rem; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08); border-left: 3px solid #f43f5e; border-radius: 0;
+                    box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
                 }
-                .card-swap-btn:disabled {
-                    opacity: 0;
-                    pointer-events: none;
+                .mp-file-icon { color: #f43f5e; display: flex; align-items: center; flex-shrink: 0; }
+                .mp-file-details { flex: 1; min-width: 0; }
+                .mp-file-name { font-size: 0.78rem; font-weight: 550; color: #0f172a; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-file-meta { font-size: 0.66rem; font-weight: 450; color: #64748b; margin: 0.08rem 0 0; }
+                .mp-file-remove-btn {
+                    width: 24px; height: 24px; border-radius: 999px; border: none; background: transparent;
+                    color: #94a3b8; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+                }
+                .mp-file-remove-btn:hover { color: #f43f5e; background: rgba(244, 63, 94, 0.1); }
+
+                /* Scanning Banner */
+                .mp-inline-progress {
+                    background: linear-gradient(135deg, #ffffff 0%, rgb(255, 245, 246) 55%, rgb(255, 234, 237) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.18); border-radius: 16px; padding: 0.72rem 0.92rem; margin-top: 0.85rem;
+                    box-shadow: 0 10px 22px -12px rgba(244, 63, 94, 0.2), inset 0 1px 0 #ffffff;
+                    animation: mpPageEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .mp-inline-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.55rem; }
+                .mp-loader-head { display: flex; align-items: center; gap: 0.62rem; min-width: 0; flex: 1; }
+                .mp-loader-emblem {
+                    position: relative; width: 30px; height: 30px; border-radius: 9px;
+                    background: rgba(244, 63, 94, 0.1); border: 1px solid rgba(244, 63, 94, 0.18);
+                    color: #f43f5e; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+                    overflow: hidden; animation: mpPulseRing 1.9s ease-in-out infinite;
+                }
+                .mp-loader-scan {
+                    position: absolute; left: 2px; right: 2px; height: 2px; border-radius: 999px;
+                    background: linear-gradient(90deg, transparent 0%, #f43f5e 50%, transparent 100%);
+                    box-shadow: 0 0 6px rgba(244, 63, 94, 0.55); animation: mpScanBeam 1.25s ease-in-out infinite;
+                }
+                .mp-loader-copy { display: flex; flex-direction: column; min-width: 0; gap: 0.06rem; }
+                .mp-loader-title { font-size: 0.76rem; font-weight: 550; color: #0f172a; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-loader-file { font-size: 0.67rem; font-weight: 450; color: #64748b; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-inline-progress-pct {
+                    font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; color: #f43f5e;
+                    background: rgba(255, 255, 255, 0.9); border: 1px solid rgba(244, 63, 94, 0.16);
+                    padding: 0.18rem 0.52rem; border-radius: 999px; box-shadow: inset 0 1px 0 #ffffff; flex-shrink: 0;
+                }
+                .mp-inline-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(244, 63, 94, 0.12); box-shadow: inset 0 1px 2px rgba(244, 63, 94, 0.12); overflow: hidden; position: relative; }
+                .mp-inline-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #fda4af 0%, #fb7185 45%, #f43f5e 100%); transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1); position: relative; overflow: hidden; }
+                .mp-inline-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%); transform: translateX(-100%); animation: mpProgressFlow 1.2s ease-in-out infinite; }
+                @keyframes mpScanBeam { 0%, 100% { top: 4px; opacity: 0.35; } 50% { top: calc(100% - 6px); opacity: 1; } }
+                @keyframes mpPulseRing { 0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.22); } 50% { box-shadow: 0 0 0 5px rgba(244, 63, 94, 0); } }
+                @keyframes mpProgressFlow { 0% { transform: translateX(-100%); } 100% { transform: translateX(180%); } }
+                @keyframes mpPageEnter { 0% { opacity: 0; transform: translateY(10px) scale(0.96); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
+                @keyframes mpShimmerSlide { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+
+                /* Segmented Workspace View Tabs */
+                .mp-workspace-tabs-wrap { margin-top: 1.05rem; margin-bottom: 0.85rem; }
+                .mp-seg-tabs {
+                    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.35rem; padding: 0.32rem;
+                    border-radius: 15px; background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.14); box-shadow: var(--mp-depth-inset-sm);
+                }
+                .mp-seg-tab {
+                    border: none; border-radius: 11px; padding: 0.48rem 0.5rem; background: transparent; color: #475569;
+                    font-size: 0.74rem; font-weight: 550; cursor: pointer; transition: all 0.18s ease;
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                }
+                .mp-seg-tab.active {
+                    background: #ffffff; color: #f43f5e;
+                    box-shadow: 0 4px 10px -4px rgba(244, 63, 94, 0.24), inset 0 1px 0 #ffffff;
                 }
 
-                /* Fullscreen View overlay */
-                .fullscreen-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.9);
-                    backdrop-filter: blur(12px);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    z-index: 1100;
-                    padding: 2rem;
+                /* Horizontal Single-Row Sheet Preview Well */
+                .mp-sheets-well, .mp-pages-well {
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    border: 1.5px solid rgba(244, 63, 94, 0.16); border-radius: 18px; padding: 0.85rem;
+                    box-shadow: var(--mp-depth-inset-lg); overflow-x: auto; overflow-y: hidden;
+                    -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;
+                    scrollbar-width: thin; scrollbar-color: rgba(244, 63, 94, 0.25) transparent;
                 }
-                .fullscreen-content {
-                    position: relative;
-                    max-width: 90%;
-                    max-height: 90%;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                }
-                .fullscreen-img {
-                    max-width: 100%;
-                    max-height: 80vh;
-                    object-fit: contain;
-                    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
-                    border: 1px solid rgba(255, 255, 255, 0.1);
-                }
-                .fullscreen-close-btn {
-                    position: absolute;
-                    top: -3rem;
-                    right: 0;
-                    background: rgba(255, 255, 255, 0.1);
-                    border: none;
-                    color: white;
-                    width: 40px;
-                    height: 40px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    transition: all 0.2s;
-                }
-                .fullscreen-close-btn:hover {
-                    background: #f43f5e;
-                    color: white;
-                }
-                .fullscreen-footer {
-                    margin-top: 1rem;
-                    color: white;
-                    font-size: 0.95rem;
-                    font-weight: 800;
-                    letter-spacing: 0.5px;
+                .mp-sheets-well::-webkit-scrollbar, .mp-pages-well::-webkit-scrollbar { height: 6px; }
+                .mp-sheets-well::-webkit-scrollbar-track, .mp-pages-well::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.55); border-radius: 999px; }
+                .mp-sheets-well::-webkit-scrollbar-thumb, .mp-pages-well::-webkit-scrollbar-thumb { background: rgba(244, 63, 94, 0.25); border-radius: 999px; }
+
+                .mp-sheets-track, .mp-pages-track {
+                    display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0.8rem;
+                    width: max-content; min-width: 100%; align-items: stretch; touch-action: pan-x;
                 }
 
-                /* Sidebar panel */
-                .status-card {
-                    background: white;
-                    border-radius: 0;
-                    padding: 1.25rem 1.5rem;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-                    border: 1px solid #e2e8f0;
-                    border-left: 4px solid #f43f5e; /* Left accent border bar */
-                    position: sticky;
-                    top: 1rem;
+                .mp-sheet-card {
+                    flex: 0 0 198px; width: 198px; scroll-snap-align: start; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.09); border-radius: 0; padding: 0.45rem;
+                    display: flex; flex-direction: column; gap: 0.4rem; cursor: pointer;
+                    box-shadow: 0 8px 18px -10px rgba(15, 23, 42, 0.16), inset 0 1px 0 #ffffff;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease;
+                    animation: mpPageEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .status-card h4 { font-size: 0.95rem; font-weight: 900; margin: 0 0 1rem 0; color: #1e293b; }
+                .mp-sheet-card.is-landscape { flex: 0 0 245px; width: 245px; }
+                .mp-sheet-card:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rgba(244, 63, 94, 0.22); }
+                .mp-sheet-paper {
+                    width: 100%; background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 0;
+                    display: grid; box-sizing: border-box; overflow: hidden;
+                }
+                .mp-sheet-cell {
+                    width: 100%; height: 100%; background: #f8fafc; position: relative; overflow: hidden;
+                    display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+                    border: 1px solid rgba(15, 23, 42, 0.06);
+                }
+                .mp-sheet-cell.with-guides { border: 1px dashed rgba(244, 63, 94, 0.34); }
+                .mp-sheet-cell img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; transition: transform 0.15s ease; }
+                .mp-cell-badge {
+                    position: absolute; bottom: 2px; right: 2px; background: rgba(15, 23, 42, 0.8); color: #ffffff;
+                    font-size: 0.56rem; font-weight: 550; padding: 1px 4px; border-radius: 3px; line-height: 1.2;
+                }
+                .mp-cell-empty { font-size: 0.65rem; color: #cbd5e1; }
+                .mp-sheet-footer { display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; font-weight: 550; color: #475569; padding-top: 0.1rem; }
+                .mp-sheet-zoom-hint { color: #f43f5e; display: inline-flex; align-items: center; }
+                .mp-sheet-skel-paper { width: 100%; aspect-ratio: 1 / 1.414; background: linear-gradient(90deg, #f8fafc 25%, #fff1f2 50%, #f8fafc 75%); background-size: 200% 100%; animation: mpShimmerSlide 1.35s infinite linear; }
 
-                /* Side-by-side control row */
-                .sidebar-controls-row {
-                    display: flex;
-                    gap: 0.5rem;
-                    align-items: flex-start;
+                /* Crop Margins Panel */
+                .mp-crop-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 248, 249) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 18px; padding: 1rem;
+                    box-shadow: var(--mp-depth-card);
                 }
-                .sidebar-control-half {
-                    flex: 1;
-                    min-width: 0;
+                .mp-crop-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.9rem; }
+                .mp-crop-sub { margin: 0.18rem 0 0; font-size: 0.72rem; font-weight: 450; color: #64748b; }
+                .mp-crop-unit-row { display: inline-flex; gap: 0.25rem; flex-shrink: 0; }
+                .mp-crop-grid { display: grid; grid-template-columns: 1fr; gap: 1rem; align-items: center; }
+                @media (min-width: 600px) {
+                    .mp-crop-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+                }
+                .mp-crop-preview-box {
+                    display: flex; flex-direction: column; align-items: center; gap: 0.55rem;
+                    background: rgb(255, 241, 242); border: 1px solid rgba(244, 63, 94, 0.14);
+                    border-radius: 14px; padding: 0.75rem; box-shadow: var(--mp-depth-inset-sm);
+                }
+                .mp-crop-canvas { position: relative; max-height: 215px; display: inline-flex; background: #ffffff; box-shadow: 0 6px 14px rgba(15, 23, 42, 0.12); overflow: hidden; }
+                .mp-crop-canvas img { max-height: 215px; max-width: 100%; width: auto; height: auto; display: block; object-fit: contain; }
+                .mp-crop-rect {
+                    position: absolute; border: 2px dashed #f43f5e; box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.22);
+                    pointer-events: none; transition: all 0.14s ease-out;
+                }
+                .mp-sample-pager { display: inline-flex; align-items: center; gap: 0.55rem; font-size: 0.7rem; font-weight: 500; color: #475569; }
+                .mp-sample-pager button {
+                    width: 24px; height: 24px; border-radius: 999px; border: 1px solid rgba(244, 63, 94, 0.2);
+                    background: #ffffff; color: #f43f5e; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+                }
+                .mp-sample-pager button:disabled { opacity: 0.4; cursor: not-allowed; }
+                .mp-crop-controls { display: flex; flex-direction: column; gap: 0.85rem; }
+                .mp-crop-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+                .mp-preset-chip {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 999px;
+                    padding: 0.3rem 0.68rem; font-size: 0.7rem; font-weight: 500; color: #475569; cursor: pointer; transition: all 0.15s ease;
+                }
+                .mp-preset-chip:hover { border-color: rgba(244, 63, 94, 0.35); color: #f43f5e; }
+                .mp-margin-inputs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem; }
+                .mp-margin-field label { display: block; font-size: 0.68rem; font-weight: 500; color: #475569; margin-bottom: 0.25rem; }
+                .mp-margin-input-box {
+                    display: flex; align-items: center; gap: 0.3rem; background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.12);
+                    border-radius: 10px; padding: 0.38rem 0.55rem;
+                }
+                .mp-margin-input-box:focus-within { border-color: #f43f5e; box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.12); }
+                .mp-margin-input-box input { border: none; outline: none; width: 100%; min-width: 0; font-size: 0.78rem; font-weight: 550; color: #0f172a; background: transparent; }
+                .mp-margin-input-box span { font-size: 0.68rem; font-weight: 500; color: #94a3b8; flex-shrink: 0; }
+
+                /* Source Pages Horizontal DnD Strip */
+                .mp-toggle-group { display: flex; gap: 0.32rem; flex-shrink: 0; }
+                .mp-toggle-btn {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); padding: 0.28rem 0.65rem;
+                    font-size: 0.7rem; font-weight: 500; color: #475569; cursor: pointer; border-radius: 999px; transition: all 0.16s ease;
+                }
+                .mp-toggle-btn:hover { border-color: rgba(244, 63, 94, 0.32); color: #f43f5e; }
+                .mp-toggle-btn.active { background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); color: #ffffff; border-color: transparent; font-weight: 550; }
+
+                .mp-page-card {
+                    flex: 0 0 126px; width: 126px; scroll-snap-align: start; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.09); border-radius: 0;
+                    display: flex; flex-direction: column; position: relative;
+                    box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                    overflow: hidden; cursor: pointer;
+                    animation: mpPageEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .mp-page-card.is-selected { border-color: rgba(244, 63, 94, 0.45); box-shadow: 0 8px 18px -8px rgba(244, 63, 94, 0.22), inset 0 1px 0 #ffffff; }
+                .mp-page-card.is-dragging { opacity: 0.92; box-shadow: 0 16px 32px rgba(244, 63, 94, 0.26); }
+
+                .mp-page-check {
+                    position: absolute; top: 6px; right: 6px; z-index: 20; width: 19px; height: 19px; border-radius: 6px;
+                    border: 1.5px solid #cbd5e1; background: rgba(255, 255, 255, 0.96);
+                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+                    display: flex; align-items: center; justify-content: center; color: #ffffff;
+                    cursor: pointer; padding: 0; transition: all 0.16s ease;
+                }
+                .mp-page-check.checked { background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); border-color: transparent; box-shadow: 0 3px 8px rgba(244, 63, 94, 0.36); }
+
+                .mp-thumb-box {
+                    flex: 1; display: flex; align-items: center; justify-content: center;
+                    background: #f8fafc; padding: 0.2rem; aspect-ratio: 1 / 1.18;
+                    position: relative; overflow: hidden; cursor: grab; touch-action: none;
+                }
+                .mp-thumb-box img { max-width: 100%; max-height: 100%; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08); display: block; }
+                .mp-glass-blur {
+                    position: absolute; inset: 0; z-index: 8; pointer-events: none;
+                    background: rgba(255, 255, 255, 0.48); backdrop-filter: blur(4px) saturate(115%);
+                    -webkit-backdrop-filter: blur(4px) saturate(115%);
+                    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55); transition: opacity 0.18s ease;
+                }
+                .mp-card-footer {
+                    padding: 0.3rem 0.42rem; background: #ffffff; border-top: 1px solid rgba(15, 23, 42, 0.06);
+                    display: flex; align-items: center; justify-content: space-between; gap: 0.25rem;
+                }
+                .mp-footer-left { display: inline-flex; align-items: center; gap: 0.18rem; cursor: grab; touch-action: none; }
+                .mp-drag-grip { color: #cbd5e1; }
+                .mp-page-num { color: #475569; font-weight: 600; font-size: 0.66rem; white-space: nowrap; }
+                .mp-card-delete-btn {
+                    width: 22px; height: 22px; padding: 0; border-radius: 6px; border: 1px solid transparent;
+                    background: transparent; color: #94a3b8; display: inline-flex; align-items: center; justify-content: center;
+                    cursor: pointer; transition: all 0.15s ease;
+                }
+                .mp-card-delete-btn:hover { background: rgba(244, 63, 94, 0.1); color: #f43f5e; }
+                .mp-skel-body { background: linear-gradient(90deg, #f8fafc 25%, #fff1f2 50%, #f8fafc 75%); background-size: 200% 100%; animation: mpShimmerSlide 1.35s infinite linear; }
+                .mp-skel-label { width: 38px; height: 9px; border-radius: 999px; background: #e2e8f0; }
+
+                .mp-empty-inline { width: 100%; padding: 1.5rem 1rem; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 0.7rem; }
+                .mp-empty-inline p { margin: 0; font-size: 0.76rem; color: #475569; font-weight: 500; }
+                .mp-empty-inline-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: center; }
+
+                /* Sidebar Summary & Export Card */
+                .mp-summary-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 248, 249) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 20px; padding: 1.1rem;
+                    box-shadow: var(--mp-depth-card); position: sticky; top: 3.4rem; width: 100%; box-sizing: border-box;
+                }
+                .mp-summary-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.85rem; }
+                .mp-summary-title { font-size: 0.92rem; font-weight: 550; margin: 0; color: #0f172a; }
+                .mp-summary-count { font-size: 0.7rem; font-weight: 500; color: #64748b; }
+
+                .mp-field-group { margin-bottom: 0.85rem; }
+                .mp-field-label { display: block; font-size: 0.7rem; font-weight: 500; color: #475569; margin-bottom: 0.35rem; }
+
+                .mp-preset-pills { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.3rem; }
+                .mp-preset-pill {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 10px;
+                    padding: 0.42rem 0.2rem; font-size: 0.68rem; font-weight: 500; color: #475569; cursor: pointer;
+                    transition: all 0.16s ease; text-align: center;
+                }
+                .mp-preset-pill:hover { border-color: rgba(244, 63, 94, 0.32); color: #f43f5e; }
+                .mp-preset-pill.active {
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); color: #ffffff; border-color: transparent; font-weight: 550;
                 }
 
-                /* Compact sidebar select dropdown */
-                .sidebar-select-wrapper {
-                    position: relative;
-                    width: 100%;
+                .mp-custom-grid-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin-bottom: 0.85rem; }
+
+                .mp-option-row { display: grid; gap: 0.35rem; }
+                .mp-option-row.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+                .mp-option-row.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+                .mp-option-pill {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 11px;
+                    padding: 0.42rem 0.3rem; font-size: 0.7rem; font-weight: 500; color: #475569; cursor: pointer; transition: all 0.16s ease;
                 }
-                .sidebar-select-control {
-                    width: 100%;
-                    padding: 0.5rem 2rem 0.5rem 0.75rem;
-                    font-size: 0.78rem;
-                    font-weight: 700;
-                    font-family: inherit;
-                    color: #1e293b;
-                    background: #f8fafc;
-                    border: 1px solid #e2e8f0;
-                    border-radius: 0;
-                    outline: none;
-                    appearance: none;
-                    -webkit-appearance: none;
-                    cursor: pointer;
-                    transition: border-color 0.15s, box-shadow 0.15s;
-                    box-sizing: border-box;
-                }
-                .sidebar-select-control:focus {
-                    border-color: #f43f5e;
-                    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.1);
-                    background: white;
-                }
-                .sidebar-select-arrow {
-                    position: absolute;
-                    right: 0.6rem;
-                    top: 50%;
-                    transform: translateY(-50%);
-                    font-size: 0.7rem;
-                    color: #f43f5e;
-                    pointer-events: none;
-                    font-weight: 900;
+                .mp-option-pill:hover { border-color: rgba(244, 63, 94, 0.32); color: #f43f5e; }
+                .mp-option-pill.active {
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); color: #ffffff; border-color: transparent; font-weight: 550;
                 }
 
-                .btn-toggle-option {
-                    background: #f8fafc;
-                    border: 1px solid #e2e8f0;
-                    padding: 0.5rem;
-                    font-size: 0.72rem;
-                    font-weight: 700;
-                    color: #475569;
-                    cursor: pointer;
-                    border-radius: 0;
-                    transition: all 0.2s;
-                    text-align: center;
-                    flex: 1;
+                .mp-slider-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; }
+                .mp-slider-head .mp-field-label { margin-bottom: 0; }
+                .mp-slider-val { font-size: 0.68rem; font-weight: 600; color: #f43f5e; }
+                .mp-range-slider { width: 100%; accent-color: #f43f5e; cursor: pointer; }
+
+                .mp-guide-toggle-row {
+                    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 11px;
+                    padding: 0.46rem 0.68rem; font-size: 0.73rem; font-weight: 500; color: #334155; cursor: pointer;
                 }
-                .btn-toggle-option.active {
-                    background: #f43f5e;
-                    color: white;
-                    border-color: #f43f5e;
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.2);
+                .mp-guide-toggle-row input { accent-color: #f43f5e; width: 15px; height: 15px; cursor: pointer; }
+
+                .mp-filename-row { display: flex; align-items: center; gap: 0.4rem; }
+                .mp-filename-input {
+                    flex: 1; min-width: 0; padding: 0.5rem 0.68rem; font-size: 0.78rem; font-weight: 500;
+                    border: 1px solid rgba(15, 23, 42, 0.12); border-radius: 11px; outline: none; color: #0f172a;
+                    background: #ffffff; box-sizing: border-box; transition: border-color 0.16s ease, box-shadow 0.16s ease;
+                }
+                .mp-filename-input:focus { border-color: #f43f5e; box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.12); }
+                .mp-ext-badge { font-size: 0.68rem; font-weight: 550; color: #f43f5e; background: rgba(244, 63, 94, 0.1); padding: 0.4rem 0.55rem; border-radius: 10px; flex-shrink: 0; }
+
+                .mp-export-btn {
+                    width: 100%; border: none; padding: 0.74rem 1rem; font-weight: 550;
+                    display: flex; align-items: center; justify-content: center; gap: 7px;
+                    cursor: pointer; transition: all 0.2s ease; font-size: 0.82rem; border-radius: 999px; color: #ffffff;
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%);
+                    box-shadow: 0 8px 18px -6px rgba(244, 63, 94, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                }
+                .mp-export-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 22px -6px rgba(244, 63, 94, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32); }
+                .mp-export-btn:disabled { opacity: 0.45; cursor: not-allowed; background: #cbd5e1 !important; box-shadow: none !important; color: #64748b !important; }
+                .mp-export-btn.is-processing { opacity: 0.96 !important; background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%) !important; color: #ffffff !important; position: relative; overflow: hidden; cursor: wait; }
+                .mp-export-btn.is-processing::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.36) 50%, transparent 100%); transform: translateX(-100%); animation: mpProgressFlow 1.1s ease-in-out infinite; }
+
+                /* Light Sheet Zoom Dialog */
+                .mp-zoom-backdrop {
+                    position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, 0.45);
+                    backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 1rem;
+                }
+                .mp-zoom-dialog {
+                    width: min(92vw, 560px); max-height: 90vh; background: #ffffff; border-radius: 20px; padding: 1rem;
+                    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25); display: flex; flex-direction: column; gap: 0.75rem;
+                }
+                .mp-zoom-head { display: flex; align-items: center; justify-content: space-between; font-size: 0.82rem; font-weight: 550; color: #0f172a; }
+                .mp-zoom-close {
+                    width: 28px; height: 28px; border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.1);
+                    background: #f8fafc; color: #475569; display: flex; align-items: center; justify-content: center; cursor: pointer;
+                }
+                .mp-zoom-paper {
+                    width: 100%; max-height: 75vh; margin: 0 auto; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.14); display: grid; box-sizing: border-box; overflow: hidden;
                 }
 
-                .slider-item { display: flex; flex-direction: column; gap: 0.25rem; }
-                .slider-label { display: flex; justify-content: space-between; font-size: 0.7rem; font-weight: 750; color: #475569; }
-                .range-slider-sub {
-                    width: 100%;
-                    height: 5px;
-                    background: #e2e8f0;
-                    border-radius: 0;
-                    outline: none;
-                    cursor: pointer;
-                    accent-color: #f43f5e;
+                /* Floating Undo Dock */
+                .mp-undo-dock {
+                    position: fixed; bottom: 5.2rem; left: 50%; transform: translateX(-50%); z-index: 9990;
+                    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+                    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(14px);
+                    border: 1px solid rgba(244, 63, 94, 0.24); border-radius: 16px;
+                    padding: 0.55rem 0.72rem; box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.2), 0 4px 12px -4px rgba(244, 63, 94, 0.18);
+                    max-width: min(92vw, 440px); animation: mpPageEnter 0.2s ease;
                 }
+                .mp-undo-dock-info { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+                .mp-undo-dock-icon { width: 26px; height: 26px; border-radius: 8px; background: rgb(255, 241, 242); color: #f43f5e; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+                .mp-undo-dock-text { font-size: 0.76rem; font-weight: 500; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-undo-dock-actions { display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
+                .mp-undo-dock-btn { border: none; border-radius: 999px; padding: 0.32rem 0.68rem; font-size: 0.72rem; font-weight: 550; cursor: pointer; }
+                .mp-undo-dock-btn.primary { background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); color: #ffffff; }
+                .mp-undo-dock-btn.subtle { background: #f1f5f9; color: #334155; }
+                .mp-undo-dock-close { background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 0.2rem; display: flex; align-items: center; }
 
-                .split-actions-container {
-                    margin-top: 1.5rem;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.75rem;
+                /* Post-Download Completion View & Other Tools */
+                .mp-complete-wrap { width: 100%; max-width: 720px; margin: 0.75rem auto 0; display: flex; flex-direction: column; gap: 1.5rem; animation: mpPageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+                .mp-complete-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 248, 249) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 22px; padding: 1.35rem;
+                    box-shadow: var(--mp-depth-card); display: flex; flex-direction: column; gap: 1rem;
                 }
-                .btn-split-primary {
-                    width: 100%;
-                    border: none;
-                    padding: 0.75rem;
-                    font-weight: 800;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 8px;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                    font-size: 0.82rem;
-                    border-radius: 0;
-                    color: white;
+                .mp-complete-top { display: flex; flex-direction: column; align-items: flex-start; gap: 0.45rem; }
+                .mp-complete-badge { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.28rem 0.72rem; border-radius: 999px; background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.22); color: #059669; font-size: 0.72rem; font-weight: 550; }
+                .mp-complete-heading { margin: 0; font-size: 1.12rem; font-weight: 600; color: #0f172a; letter-spacing: -0.015em; }
+                .mp-final-file-well {
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 16px; padding: 0.85rem; box-shadow: var(--mp-depth-inset-lg);
                 }
-                .btn-split-primary:hover:not(:disabled) {
-                    background: #e11d48;
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.25);
+                .mp-final-file-row { background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 0; padding: 0.7rem 0.85rem; display: flex; align-items: center; gap: 0.85rem; box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12); }
+                .mp-final-thumb { width: 44px; height: 58px; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 0; background: #f8fafc; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+                .mp-final-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+                .mp-final-meta-col { min-width: 0; flex: 1; }
+                .mp-final-filename { margin: 0 0 0.22rem; font-size: 0.92rem; font-weight: 600; color: #0f172a; word-break: break-word; }
+                .mp-final-specs { margin: 0; font-size: 0.74rem; font-weight: 450; color: #64748b; }
+                .mp-complete-actions { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+                .mp-download-again-btn { flex: 1; min-width: 170px; }
+                .mp-secondary-pill-btn {
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.32rem; padding: 0.72rem 1.05rem;
+                    border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.12); background: #ffffff; color: #334155;
+                    font-size: 0.8rem; font-weight: 550; cursor: pointer; transition: all 0.18s ease;
                 }
-                .btn-split-primary:disabled {
-                    opacity: 0.4;
-                    cursor: not-allowed;
-                    background: #cbd5e1 !important;
-                    border-color: #cbd5e1 !important;
-                    color: #64748b !important;
-                }
+                .mp-secondary-pill-btn:hover { border-color: rgba(244, 63, 94, 0.35); color: #f43f5e; }
 
+                .mp-other-tools-section { display: flex; flex-direction: column; gap: 0.72rem; }
+                .mp-other-tools-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+                .mp-other-tools-header h3 { margin: 0; font-size: 0.9rem; font-weight: 550; color: #0f172a; }
+                .mp-all-tools-link { display: inline-flex; align-items: center; gap: 0.28rem; border: none; background: transparent; color: #f43f5e; font-size: 0.76rem; font-weight: 550; cursor: pointer; padding: 0.2rem 0.1rem; }
+                .mp-other-tools-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 0.65rem; }
+                .mp-other-tool-card {
+                    display: flex; align-items: center; gap: 0.65rem; padding: 0.72rem 0.85rem; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 16px;
+                    box-shadow: 0 6px 16px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff; cursor: pointer; text-align: left;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+                }
+                .mp-other-tool-card:hover { transform: translateY(-2px); border-color: rgba(244, 63, 94, 0.3); box-shadow: 0 10px 22px -10px rgba(244, 63, 94, 0.22); }
+                .mp-other-tool-icon { width: 34px; height: 34px; border-radius: 10px; background: rgba(244, 63, 94, 0.1); color: #f43f5e; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+                .mp-other-tool-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+                .mp-other-tool-text strong { font-size: 0.78rem; font-weight: 550; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-other-tool-text span { font-size: 0.67rem; font-weight: 450; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .mp-other-tool-arrow { color: #94a3b8; flex-shrink: 0; }
 
+                .error-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); background: #ffffff; padding: 0.85rem 1.35rem; border-radius: 14px; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14); display: flex; align-items: center; gap: 10px; z-index: 10000; border: 1px solid #fee2e2; font-size: 0.82rem; }
+                .success-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); color: #ffffff; padding: 0.78rem 1.35rem; border-radius: 999px; display: flex; align-items: center; gap: 10px; z-index: 10000; font-size: 0.82rem; font-weight: 550; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2); background: #0f172a; }
+                .toast-close-btn { background: none; border: none; color: #94a3b8; cursor: pointer; }
                 .spin { animation: spin 1s linear infinite; }
                 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-                /* Back button hover */
-                .btn-back-compact:hover {
-                    background: #e2e8f0 !important;
-                    color: #1e293b !important;
-                }
-
-                /* Skeleton loading cards for pages not yet rendered */
-                .skeleton-pulse-card {
-                    background: white;
-                    border: 1px solid rgba(0,0,0,0.08);
-                    display: flex;
-                    flex-direction: column;
-                    overflow: hidden;
-                    min-height: 140px;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.04);
-                }
-                .skeleton-thumbnail-shimmer {
-                    flex: 1;
-                    background: linear-gradient(90deg, #f1f5f9 0%, #e2e8f0 50%, #f1f5f9 100%);
-                    background-size: 200% 100%;
-                    animation: shimmer-skeleton 1.5s ease-in-out infinite;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.5rem;
-                    color: #94a3b8;
-                    font-size: 0.7rem;
-                    font-weight: 700;
-                    padding: 1rem;
-                }
-                @keyframes shimmer-skeleton {
-                    0% { background-position: -200% 0; }
-                    100% { background-position: 200% 0; }
-                }
-
-                /* Tab switcher mobile margin fix */
                 @media (max-width: 768px) {
-                    .tab-switcher-nav {
-                        margin-top: 1.25rem !important;
-                    }
-                }
-
-                @media (min-width: 769px) {
-                    .merge-layout-grid.has-files {
-                        grid-template-columns: 1fr 310px;
-                    }
-                }
-
-                @media (max-width: 768px) {
-                    .studio-top-nav {
-                        margin-bottom: 0.75rem;
-                    }
-                    .studio-header {
-                        margin-bottom: 1rem;
-                        display: flex;
-                        align-items: center;
-                        gap: 0.5rem;
-                    }
-                    .studio-header-title-container {
-                        margin-bottom: 0;
-                    }
-                    .studio-header-icon-wrapper {
-                        padding: 0.35rem;
-                        border-radius: 0;
-                    }
-                    .studio-header-icon-wrapper svg {
-                        width: 16px;
-                        height: 16px;
-                    }
-                    .studio-header-title {
-                        font-size: 1.1rem;
-                    }
-                    .studio-header-subtitle {
-                        display: none;
-                    }
-                    
-                    .viewfinder-workspace {
-                        grid-template-columns: 1fr;
-                    }
-                    /* .viewfinder-controls-sliders rule removed — correct rule applied at 768px above */
-                    
-                    .merge-layout-grid {
-                        gap: 1.25rem;
-                    }
-                    .merge-sidebar {
-                        width: 100%;
-                    }
-                    .status-card {
-                        position: static;
-                        margin-top: 1rem;
-                    }
-                    .split-grid-toolbar {
-                        flex-direction: column;
-                        gap: 0.75rem;
-                        align-items: flex-start;
-                        padding: 0.8rem 1rem;
-                    }
-                    .toolbar-actions {
-                        width: 100%;
-                        justify-content: space-between;
-                    }
-                    .btn-toolbar-sec {
-                        flex: 1;
-                        text-align: center;
-                    }
-                    .split-workspace {
-                        padding: 1.5rem 1rem;
-                    }
-                    .split-grid {
-                        grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
-                        gap: 0.75rem;
-                    }
-                }
-
-                /* Processing/Upload Modal mockup styling */
-                .pdf-modal-backdrop {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.65);
-                    backdrop-filter: blur(8px);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    z-index: 1000;
-                }
-                .pdf-modal-card {
-                    position: relative;
-                    background: #ffffff;
-                    width: 100%;
-                    max-width: 440px;
-                    border-radius: 0;
-                    padding: 2.5rem;
-                    box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25), 0 0 1px rgba(15, 23, 42, 0.1);
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    overflow: hidden;
-                    box-sizing: border-box;
-                }
-                .pink-gradient-spot {
-                    position: absolute;
-                    top: 0;
-                    left: 0;
-                    width: 150px;
-                    height: 150px;
-                    background: radial-gradient(circle at 0% 0%, rgba(244, 63, 94, 0.16) 0%, transparent 70%);
-                    pointer-events: none;
-                }
-                .progress-ring-outer {
-                    position: relative;
-                    width: 96px;
-                    height: 96px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 1.5rem;
-                }
-                .progress-ring-svg {
-                    transform: rotate(-90deg);
-                    position: absolute;
-                    top: 0;
-                    left: 0;
-                }
-                .progress-ring-track {
-                    fill: none;
-                    stroke: rgba(244, 63, 94, 0.08);
-                    stroke-width: 3.5px;
-                }
-                .progress-ring-indicator {
-                    fill: none;
-                    stroke: #f43f5e;
-                    stroke-width: 3.5px;
-                    stroke-linecap: round;
-                }
-                .progress-ring-center {
-                    width: 68px;
-                    height: 68px;
-                    border-radius: 50%;
-                    background: #fff1f2;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #f43f5e;
-                    box-shadow: inset 0 2px 4px rgba(244, 63, 94, 0.04);
-                }
-                .pdf-modal-title {
-                    font-size: 1.35rem;
-                    font-weight: 800;
-                    color: #0f172a;
-                    margin: 0 0 0.4rem 0;
-                    letter-spacing: -0.02em;
-                }
-                .pdf-modal-subtitle {
-                    font-size: 0.85rem;
-                    color: #64748b;
-                    margin: 0 0 1.75rem 0;
-                    font-weight: 500;
-                }
-                .progress-info-container {
-                    width: 100%;
-                    margin-bottom: 2rem;
-                }
-                .progress-info-row {
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    font-size: 0.85rem;
-                }
-                .progress-percentage {
-                    color: #f43f5e;
-                    font-size: 0.95rem;
-                    font-weight: 900;
-                }
-                .progress-status-text {
-                    color: #64748b;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                }
-                .steps-list {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.85rem;
-                    padding-top: 1.5rem;
-                    border-top: 1px solid #f1f5f9;
-                    align-items: flex-start;
-                }
-                .step-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    width: 100%;
-                }
-                .step-indicator {
-                    width: 18px;
-                    height: 18px;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    flex-shrink: 0;
-                    transition: all 0.25s ease;
-                }
-                .step-label {
-                    font-size: 0.82rem;
-                    font-weight: 600;
-                    transition: all 0.25s ease;
-                }
-                .status-completed .step-indicator {
-                    background: #ffe4e6;
-                    color: #f43f5e;
-                }
-                .status-completed .step-label {
-                    color: #f43f5e;
-                    font-weight: 700;
-                }
-                .status-active .step-indicator {
-                    background: #ffe4e6;
-                    border: 1px solid rgba(244, 63, 94, 0.1);
-                    animation: pulse-ring 2s infinite;
-                }
-                .step-dot-active-inner {
-                    width: 6px;
-                    height: 6px;
-                    border-radius: 50%;
-                    background: #f43f5e;
-                }
-                .status-active .step-label {
-                    color: #f43f5e;
-                    font-weight: 800;
-                }
-                .status-pending .step-indicator {
-                    background: #f8fafc;
-                    border: 1.5px solid #cbd5e1;
-                }
-                .step-dot-pending-inner {
-                    width: 6px;
-                    height: 6px;
-                    border-radius: 50%;
-                    background: #cbd5e1;
-                }
-                .status-pending .step-label {
-                    color: #94a3b8;
-                    font-weight: 500;
-                }
-                @keyframes pulse-ring {
-                    0% {
-                        box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.4);
-                    }
-                    70% {
-                        box-shadow: 0 0 0 6px rgba(244, 63, 94, 0);
-                    }
-                    100% {
-                        box-shadow: 0 0 0 0 rgba(244, 63, 94, 0);
-                    }
+                    .micro-pdf-container { padding-top: 0 !important; padding-bottom: 5.5rem !important; }
+                    .mp-header { margin: 0 -0.75rem 0.85rem; padding: calc(env(safe-area-inset-top, 0px) + 0.65rem) 0.75rem 0.65rem; }
+                    .mp-title { font-size: 0.94rem; }
+                    .mp-dropzone { height: 148px; }
+                    .mp-cap-item { padding: 0.38rem 0.42rem; gap: 0.3rem; }
+                    .mp-cap-text h3 { font-size: 0.66rem; }
+                    .mp-files-well, .mp-sheets-well, .mp-pages-well { padding: 0.62rem; border-radius: 16px; }
+                    .mp-sheet-card { flex: 0 0 174px; width: 174px; }
+                    .mp-sheet-card.is-landscape { flex: 0 0 212px; width: 212px; }
+                    .mp-page-card { flex: 0 0 116px; width: 116px; border-radius: 0; }
+                    .mp-summary-card { position: static; margin-top: 0.25rem; padding: 1rem; }
+                    .mp-complete-card { padding: 1rem; border-radius: 18px; }
+                    .mp-other-tools-grid { grid-template-columns: 1fr; }
                 }
             `}</style>
         </main>

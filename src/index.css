@@ -96,6 +96,82 @@ body {
   min-height: 100dvh;
 }
 
+@media (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui) {
+  html,
+  body,
+  #root {
+    overscroll-behavior: none;
+    overscroll-behavior-y: none;
+    touch-action: pan-x pan-y;
+  }
+
+  *,
+  *::before,
+  *::after {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  img,
+  a,
+  svg {
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable="true"],
+  [contenteditable=""],
+  code,
+  pre,
+  [data-selectable="true"],
+  .selectable-text {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+}
+
+html.pwa-standalone,
+html.pwa-standalone body,
+html.pwa-standalone #root {
+  overscroll-behavior: none;
+  overscroll-behavior-y: none;
+  touch-action: pan-x pan-y;
+}
+
+html.pwa-standalone *,
+html.pwa-standalone *::before,
+html.pwa-standalone *::after {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html.pwa-standalone img,
+html.pwa-standalone a,
+html.pwa-standalone svg {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+
+html.pwa-standalone input,
+html.pwa-standalone textarea,
+html.pwa-standalone select,
+html.pwa-standalone [contenteditable="true"],
+html.pwa-standalone [contenteditable=""],
+html.pwa-standalone code,
+html.pwa-standalone pre,
+html.pwa-standalone [data-selectable="true"],
+html.pwa-standalone .selectable-text {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 .profile-page-container {
   padding-top: 2rem;
   padding-bottom: 6rem;
@@ -271,13 +347,16 @@ img {
 .shimmer,
 .skeleton {
   background: linear-gradient(
-    90deg,
-    rgba(163, 177, 198, 0.12) 0%,
-    rgba(163, 177, 198, 0.24) 50%,
-    rgba(163, 177, 198, 0.12) 100%
+    105deg,
+    rgba(226, 232, 240, 0.58) 0%,
+    rgba(237, 233, 254, 0.72) 38%,
+    rgba(255, 255, 255, 0.92) 50%,
+    rgba(226, 232, 240, 0.58) 64%,
+    rgba(226, 232, 240, 0.58) 100%
   );
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite ease-in-out;
+  background-size: 240% 100%;
+  animation: shimmer 1.45s infinite cubic-bezier(0.4, 0, 0.2, 1);
+  animation-delay: var(--sk-delay, 0ms);
   border-radius: 6px;
 }
 
@@ -311,9 +390,10 @@ img {
 }
 
 .skeleton-recessed {
-  border-radius: 18px;
-  box-shadow: var(--shadow-inset);
-  background: var(--bg-main, #f1f5f9);
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.05);
+  box-shadow: inset 0 2px 6px rgba(15, 23, 42, 0.045), inset 0 -1px 0 rgba(255, 255, 255, 0.9);
+  background: linear-gradient(145deg, #f8fafc 0%, #f1f5f9 100%);
 }
 
 @keyframes pulse {
@@ -330,6 +410,13 @@ img {
 
 .pop-in {
   animation: softPop 0.45s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@media (max-width: 768px) {
+  .pop-in,
+  .fade-up {
+    animation: none !important;
+  }
 }
 
 .fade-up {
@@ -400,9 +487,14 @@ img {
 
 .notes-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
   grid-auto-rows: min-content;
   gap: 1.5rem;
+}
+
+.notes-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .detail-grid {
@@ -510,13 +602,13 @@ img {
 
 .profile-tab-btn {
   border-radius: var(--radius-pill);
-  padding: 0.65rem 1.35rem;
-  font-weight: 700;
-  font-size: 0.8rem;
+  padding: 0.48rem 1rem;
+  font-weight: 550;
+  font-size: 0.74rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
+  gap: 0.4rem;
   transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   cursor: pointer;
   flex-shrink: 0;
@@ -656,8 +748,8 @@ img {
   }
 
   .notes-grid {
-    grid-template-columns: repeat(2, 1fr);
-    gap: 0.75rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
   }
 
   /* hide bottom nav spacer on desktop */
@@ -2139,10 +2231,11 @@ img {
   flex: 1;
   position: relative;
   text-decoration: none;
-  transition: all 0.2s ease-in-out;
+  transition: color 0.08s ease, transform 0.06s ease;
   height: 100%;
   padding: 4px 2px;
   user-select: none;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -2160,7 +2253,7 @@ img {
   height: 3px;
   background: #2563eb;
   border-radius: 0 0 4px 4px;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: width 0.1s ease, opacity 0.1s ease;
   opacity: 0;
 }
 
@@ -2185,7 +2278,7 @@ img {
   text-overflow: ellipsis;
   max-width: 100%;
   text-align: center;
-  transition: color 0.2s ease, font-weight 0.2s ease;
+  transition: color 0.08s ease;
 }
 
 .bottom-nav-item.active > span,
@@ -2195,7 +2288,7 @@ img {
 }
 
 .bottom-nav-item svg {
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: color 0.08s ease, transform 0.08s ease;
   color: #94a3b8;
   flex-shrink: 0;
 }
@@ -2203,7 +2296,6 @@ img {
 .bottom-nav-item.active svg {
   transform: translateY(0) scale(1.05);
   color: #2563eb;
-  filter: drop-shadow(0 3px 8px rgba(37, 99, 235, 0.2));
 }
 
 /* Custom Premium Toasts */

@@ -1,14 +1,16 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw, Home } from 'lucide-react';
+import { RefreshCw, Home, Compass } from 'lucide-react';
 
 class GlobalErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, isChunkError: false };
   }
 
   static getDerivedStateFromError(error) {
-    return { hasError: true, error };
+    const msg = String(error?.message || error || '');
+    const isChunkError = /dynamically imported module|Importing a module script failed|Loading chunk/i.test(msg);
+    return { hasError: true, isChunkError };
   }
 
   componentDidCatch(error, errorInfo) {
@@ -16,105 +18,126 @@ class GlobalErrorBoundary extends React.Component {
   }
 
   handleReset = () => {
-    this.setState({ hasError: false, error: null });
+    this.setState({ hasError: false, isChunkError: false });
     window.location.reload();
   };
 
   handleGoHome = () => {
-    this.setState({ hasError: false, error: null });
-    window.location.href = '/';
+    this.setState({ hasError: false, isChunkError: false });
+    window.location.assign('/');
   };
 
   render() {
     if (this.state.hasError) {
+      const { isChunkError } = this.state;
       return (
         <div style={{
-          minHeight: '80vh',
+          minHeight: '78vh',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: '2rem 1.5rem',
+          padding: '2rem 1.25rem',
           fontFamily: "'Outfit', sans-serif"
         }}>
           <div style={{
-            maxWidth: '440px',
+            maxWidth: '450px',
             width: '100%',
-            background: '#ffffff',
-            borderRadius: '24px',
+            background: 'linear-gradient(180deg, #ffffff 0%, #f8faff 100%)',
+            borderRadius: '28px',
             padding: '2.5rem 2rem',
             textAlign: 'center',
-            boxShadow: '0 20px 40px -10px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05)',
+            boxShadow: '0 22px 46px -18px rgba(15, 23, 42, 0.14), 0 6px 16px -8px rgba(79, 70, 229, 0.18), inset 0 1px 0 #ffffff',
+            border: '1px solid rgba(79, 70, 229, 0.14)',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            gap: '1.25rem'
+            gap: '1.1rem'
           }}>
-            {/* Warning Icon Badge */}
             <div style={{
-              background: '#fef2f2',
-              color: '#ef4444',
-              width: '58px',
-              height: '58px',
-              borderRadius: '50%',
+              background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
+              color: '#ffffff',
+              width: '66px',
+              height: '66px',
+              borderRadius: '20px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              boxShadow: 'inset 0 2px 4px rgba(239, 68, 68, 0.08)'
+              boxShadow: '0 14px 26px -10px rgba(79, 70, 229, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.3)'
             }}>
-              <AlertTriangle size={30} strokeWidth={2.2} />
+              <Compass size={32} strokeWidth={1.9} />
             </div>
 
+            <span style={{
+              fontSize: '0.7rem',
+              fontWeight: '600',
+              letterSpacing: '0.02em',
+              color: '#4f46e5',
+              background: 'rgba(79, 70, 229, 0.09)',
+              border: '1px solid rgba(79, 70, 229, 0.16)',
+              padding: '0.26rem 0.72rem',
+              borderRadius: '999px'
+            }}>
+              {isChunkError ? 'Update Available' : 'Page Unavailable'}
+            </span>
+
             <div>
-              <h2 style={{ fontSize: '1.25rem', fontWeight: '800', color: '#0f172a', marginBottom: '0.4rem', letterSpacing: '-0.3px' }}>
-                Page Encountered an Error
+              <h2 style={{ fontSize: '1.3rem', fontWeight: '650', color: '#0f172a', margin: '0 0 0.45rem', letterSpacing: '-0.02em' }}>
+                {isChunkError ? 'This Page Needs a Quick Refresh' : "Something Didn't Load Right"}
               </h2>
-              <p style={{ fontSize: '0.84rem', color: '#64748b', lineHeight: '1.5', margin: 0 }}>
-                An unexpected issue occurred while loading this page. You can reload the page or return to the homepage safely.
+              <p style={{ fontSize: '0.86rem', color: '#64748b', lineHeight: '1.55', margin: 0 }}>
+                {isChunkError
+                  ? 'A brief connection hiccup or fresh update interrupted loading this view. Refreshing usually fixes it immediately.'
+                  : 'We ran into a temporary issue loading this page. You can refresh or head back home safely.'}
               </p>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.75rem', width: '100%', marginTop: '0.5rem' }}>
+            <div style={{ display: 'flex', gap: '0.65rem', width: '100%', marginTop: '0.4rem', flexWrap: 'wrap' }}>
               <button
+                type="button"
                 onClick={this.handleReset}
                 style={{
                   flex: 1,
-                  padding: '0.75rem 1rem',
-                  borderRadius: '50px',
-                  background: '#0f172a',
+                  minWidth: '135px',
+                  padding: '0.78rem 1.15rem',
+                  borderRadius: '999px',
+                  background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
                   color: '#ffffff',
                   border: 'none',
                   fontSize: '0.82rem',
-                  fontWeight: '700',
+                  fontWeight: '600',
                   cursor: 'pointer',
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '6px'
+                  gap: '7px',
+                  boxShadow: '0 10px 20px -8px rgba(79, 70, 229, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28)'
                 }}
               >
-                <RotateCcw size={15} />
-                <span>Reload</span>
+                <RefreshCw size={14} />
+                <span>Refresh Page</span>
               </button>
 
               <button
+                type="button"
                 onClick={this.handleGoHome}
                 style={{
                   flex: 1,
-                  padding: '0.75rem 1rem',
-                  borderRadius: '50px',
+                  minWidth: '135px',
+                  padding: '0.78rem 1.15rem',
+                  borderRadius: '999px',
                   background: '#f1f5f9',
                   color: '#334155',
-                  border: '1px solid #cbd5e1',
+                  border: '1px solid rgba(15, 23, 42, 0.08)',
                   fontSize: '0.82rem',
                   fontWeight: '600',
                   cursor: 'pointer',
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '6px'
+                  gap: '7px'
                 }}
               >
-                <Home size={15} />
+                <Home size={14} />
                 <span>Go Home</span>
               </button>
             </div>

@@ -68,8 +68,10 @@ const DeleteAccountModal = ({ isOpen, onCancel, onConfirm, isGoogleUser }) => {
         } catch (err) {
             console.error("Account deletion error:", err);
             let msg = 'Deletion failed. ';
-            if (err.code === 'auth/wrong-password') msg += 'Incorrect password.';
+            if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') msg += 'Incorrect password.';
             else if (err.code === 'auth/requires-recent-login') msg += 'Please log out and log back in to perform this sensitive action.';
+            else if (err.code === 'auth/popup-closed-by-user') msg += 'Google verification popup was closed. Please try again.';
+            else if (err.code === 'auth/user-mismatch') msg += 'Please verify with the same Google account that owns this profile.';
             else msg += err.message || 'Please try again.';
             
             setError(msg);
@@ -380,8 +382,21 @@ const DeleteAccountModal = ({ isOpen, onCancel, onConfirm, isGoogleUser }) => {
                                             />
                                         </div>
 
-                                        {/* Password Verification for Non-Google Accounts */}
-                                        {!isGoogleUser && (
+                                        {/* Password Verification for Non-Google Accounts, Popup Notice for Google Accounts */}
+                                        {isGoogleUser ? (
+                                            <div style={{
+                                                background: '#f8fafc',
+                                                border: '1px solid rgba(15, 23, 42, 0.08)',
+                                                borderRadius: '10px',
+                                                padding: '9px 12px',
+                                                fontSize: '0.73rem',
+                                                color: 'var(--text-muted)',
+                                                lineHeight: 1.45,
+                                                textAlign: 'center'
+                                            }}>
+                                                You will be prompted to confirm with your Google account before deletion completes.
+                                            </div>
+                                        ) : (
                                             <div style={{ position: 'relative' }}>
                                                 <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: '500', color: 'var(--text-muted)', marginBottom: '5px' }}>
                                                     Account Password

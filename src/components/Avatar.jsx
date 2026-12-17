@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { User } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { resolveAvatarSrc } from '../utils/profileAvatars';
 
-const Avatar = ({ src, name, size = '52px', borderSize = '2px', status, showBadge = false, style }) => {
+const Avatar = ({ src, name, size = '52px', borderSize = '2px', status, showBadge = false, flat = false, style }) => {
+    const resolvedSrc = resolveAvatarSrc(src);
     const [isLoaded, setIsLoaded] = useState(false);
     const initials = name ? name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) : '';
 
@@ -18,13 +20,14 @@ const Avatar = ({ src, name, size = '52px', borderSize = '2px', status, showBadg
                 width: '100%',
                 height: '100%',
                 borderRadius: '50%', // Circular
-                background: 'linear-gradient(145deg, #ffffff, #d8dee1)',
-                boxShadow: '5px 5px 10px #c5cbce, -5px -5px 10px #ffffff',
-                padding: borderSize,
+                background: flat ? '#f8fafc' : 'linear-gradient(145deg, #ffffff, #d8dee1)',
+                border: flat ? '1px solid rgba(15, 23, 42, 0.08)' : 'none',
+                boxShadow: flat ? 'none' : '5px 5px 10px #c5cbce, -5px -5px 10px #ffffff',
+                padding: flat ? 0 : borderSize,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                transition: 'all 0.2s ease',
                 position: 'relative',
                 overflow: 'hidden'
             }}>
@@ -36,11 +39,11 @@ const Avatar = ({ src, name, size = '52px', borderSize = '2px', status, showBadg
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    background: 'var(--bg-main)',
-                    boxShadow: 'inset 2px 2px 5px #c5cbce, inset -2px -2px 5px #ffffff',
+                    background: flat ? '#f1f5f9' : 'var(--bg-main)',
+                    boxShadow: flat ? 'none' : 'inset 2px 2px 5px #c5cbce, inset -2px -2px 5px #ffffff',
                     position: 'relative'
                 }}>
-                    {src ? (
+                    {resolvedSrc ? (
                         <>
                             <AnimatePresence>
                                 {!isLoaded && (
@@ -57,10 +60,11 @@ const Avatar = ({ src, name, size = '52px', borderSize = '2px', status, showBadg
                                 )}
                             </AnimatePresence>
                             <motion.img 
+                                key={resolvedSrc}
                                 initial={{ opacity: 0 }}
                                 animate={{ opacity: isLoaded ? 1 : 0 }}
                                 transition={{ duration: 0.5, ease: "easeOut" }}
-                                src={src} 
+                                src={resolvedSrc} 
                                 alt={name} 
                                 onLoad={() => setIsLoaded(true)}
                                 style={{ 

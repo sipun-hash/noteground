@@ -1,9 +1,10 @@
 import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useEffect, useState, useRef } from 'react';
 
 import { createPortal } from 'react-dom';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { doc, getDoc, updateDoc, increment, arrayUnion, arrayRemove, setDoc, addDoc, deleteDoc, collection, query, where, limit, getDocs, onSnapshot, orderBy } from 'firebase/firestore';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { doc, getDoc, updateDoc, increment, arrayUnion, arrayRemove, setDoc, addDoc, deleteDoc, collection, query, where, limit, getDocs, onSnapshot, orderBy, runTransaction } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { Download, ChevronLeft, ChevronRight, Calendar, User, Book, Share2, Bookmark, CheckCircle2, Flame, Flag, Star, Maximize, X, MessageSquare, Loader2, Search, Zap, Copy, Check, Image as ImageIcon, Link2, HardDrive, BookOpen, Trash2, ThumbsUp, Send, CornerDownRight, HelpCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -13,12 +14,17 @@ import { ConfirmModal, AlertModal } from '../components/Feedback';
 import VerifiedBadge from '../components/VerifiedBadge';
 import NoteCard from '../components/NoteCard';
 import Avatar from '../components/Avatar';
+import { NoteDetailsSkeleton, NotePreviewSheetSkeleton } from '../components/Skeleton';
 import { usePersistentState } from '../hooks/usePersistentState';
 import { downloadFile } from '../services/download';
 import { useNotesCache } from '../context/NotesContext';
 import { generateBrandedShareCardFile } from '../services/shareCardGenerator';
 import { hasOfflineNote, saveOfflineNote, removeOfflineNote } from '../services/offlineLibrary';
 import { buildPreDownloadSpecs } from '../utils/pdfMetadata';
+import { buildCloudinaryPageUrl, isCloudinaryPdfUrl, MAX_DISCOVERY_PAGES } from '../utils/cloudinaryPageUrls';
+import { toTimestampMs } from '../utils/dateFormat';
+import { isAdminUser, isSafeHttpsUrl } from '../utils/adminAuth';
+import { VERIFICATION_DEFINITION, getNoteReviewStatus } from '../utils/verificationStatus';
 import {
     QUESTION_TAGS,
     clampQuestionPage,
@@ -48,10 +54,10 @@ const NoteDetailsComponent = () => {
 
     // Dynamic SEO – derived from the fetched note
     const seoTitle = note
-        ? `${note.title?.slice(0, 45) || 'Note'} – Free PDF`
-        : 'View Note – Noteground';
+        ? `${note.title?.slice(0, 52) || 'Note'} – Free PDF`
+        : 'View Note';
     const seoDesc = note
-        ? `Download "${note.title}" ${note.subject ? `(${note.subject}) ` : ''}for free on Noteground. ${note.description ? note.description.slice(0, 80).trim() + '...' : 'Free academic PDF shared by the student community.'}`
+        ? `Download "${note.title}" ${note.subject ? `(${note.subject}) ` : ''}for free on Noteground. ${note.description ? note.description.slice(0, 100).trim() + '...' : 'Free academic PDF shared by the student community.'}`
         : 'View and download this free academic note PDF on Noteground. Shared by students, for students.';
 
     const [showLoginModal, setShowLoginModal] = useState(false);
@@ -80,6 +86,7 @@ const NoteDetailsComponent = () => {
     const [reportReason, setReportReason, clearReportDraft] = usePersistentState(`report_draft_${id || slug}`, '');
     const [submittingReport, setSubmittingReport] = useState(false);
     const [hoverScore, setHoverScore] = useState(0);
+    const [showVerifyInfo, setShowVerifyInfo] = useState(false);
     const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'success' });
 
     const [page, setPage] = useState(1);
@@ -88,7 +95,8 @@ const NoteDetailsComponent = () => {
     const [direction, setDirection] = useState(1); // 1 = right, -1 = left
     const [imgError, setImgError] = useState(false);
     const [isFullscreen, setIsFullscreen] = useState(false);
-    const [isPageLoading, setIsPageLoading] = useState(false);
+    const [downloadingFile, setDownloadingFile] = useState(false);
+    const [loadedUrlMap, setLoadedUrlMap] = useState({});
     const [relatedNotes, setRelatedNotes] = useState([]);
     const [isLandscape, setIsLandscape] = useState(false);
     const [isDiscoveringPages, setIsDiscoveringPages] = useState(true);
@@ -97,11 +105,23 @@ const NoteDetailsComponent = () => {
     const modalOpenedRef = useRef(false);
     const shareImageFileRef = useRef(null);
     const thumbStripRef = useRef(null);
+    const previewImgRef = useRef(null);
+    const fullscreenImgRef = useRef(null);
 
     useEffect(() => {
-        const raf = requestAnimationFrame(() => setPageJumpInput(String(page)));
+        const raf = requestAnimationFrame(() => {
+            setPageJumpInput(String(page));
+            const markLoadedIfComplete = (imgEl) => {
+                if (imgEl?.complete && imgEl.naturalWidth > 0 && imgEl.src) {
+                    if (imgEl.naturalWidth > imgEl.naturalHeight) setIsLandscape(true);
+                    setLoadedUrlMap((prev) => (prev[imgEl.src] ? prev : { ...prev, [imgEl.src]: true }));
+                }
+            };
+            markLoadedIfComplete(previewImgRef.current);
+            markLoadedIfComplete(fullscreenImgRef.current);
+        });
         return () => cancelAnimationFrame(raf);
-    }, [page]);
+    }, [page, note?.fileURL, isFullscreen]);
 
     useEffect(() => {
         const activeThumb = thumbStripRef.current?.querySelector(`[data-nd-thumb="${page}"]`);
@@ -117,7 +137,6 @@ const NoteDetailsComponent = () => {
         if (clamped === page) return;
         setDirection(clamped > page ? 1 : -1);
         setPage(clamped);
-        setIsPageLoading(true);
     };
 
     // Modals synced with URL
@@ -153,21 +172,12 @@ const NoteDetailsComponent = () => {
         }
     };
 
-    const PageSkeleton = () => (
-        <div
-            className="shimmer"
-            style={{
-                width: '100%', maxWidth: isLandscape ? '100%' : '420px',
-                aspectRatio: isLandscape ? '1.4/1' : '1/1.4',
-                borderRadius: '4px', boxShadow: 'var(--shadow-inset)'
-            }}
-        />
-    );
-
-    const handleImageLoad = (e) => {
+    const handleImageLoad = (e, loadedSrc = '') => {
         const { naturalWidth, naturalHeight } = e.target;
         if (naturalWidth > naturalHeight && !isLandscape) setIsLandscape(true);
-        setIsPageLoading(false);
+        if (loadedSrc) {
+            setLoadedUrlMap((prev) => (prev[loadedSrc] ? prev : { ...prev, [loadedSrc]: true }));
+        }
     };
     const [touchStart, setTouchStart] = useState(null);
     const [touchEnd, setTouchEnd] = useState(null);
@@ -176,8 +186,8 @@ const NoteDetailsComponent = () => {
     const onTouchEnd = () => {
         if (!touchStart || !touchEnd) return;
         const dist = touchStart - touchEnd;
-        if (dist > 50 && page < maxPage) { setDirection(1); setPage(p => p + 1); setIsPageLoading(true); }
-        if (dist < -50 && page > 1) { setDirection(-1); setPage(p => p - 1); setIsPageLoading(true); }
+        if (dist > 50 && page < maxPage) { setDirection(1); setPage(p => p + 1); }
+        if (dist < -50 && page > 1) { setDirection(-1); setPage(p => p - 1); }
     };
 
     useEffect(() => {
@@ -198,8 +208,8 @@ const NoteDetailsComponent = () => {
                 const docRef = doc(db, 'notes', id);
                 docSnap = await getDoc(docRef);
                 
-                // If it has a slug, redirect to the slug route
-                if (docSnap.exists() && docSnap.data().slug) {
+                // If it has a slug and is not archived, redirect to the canonical slug route
+                if (docSnap.exists() && docSnap.data().slug && docSnap.data().archived !== true) {
                     navigate(`/notes/${docSnap.data().slug}`, { replace: true });
                     return;
                 }
@@ -240,11 +250,21 @@ const NoteDetailsComponent = () => {
             return;
         }
 
+        if (!isCloudinaryPdfUrl(note.fileURL)) {
+            setMaxPage(1);
+            setIsDiscoveringPages(false);
+            return;
+        }
+
         let isMounted = true;
         const checkPage = (p) => {
             return new Promise(resolve => {
+                const url = buildCloudinaryPageUrl(note.fileURL, p, 'w_10,c_limit,q_10,f_auto');
+                if (!url) {
+                    resolve(false);
+                    return;
+                }
                 const img = new Image();
-                const url = note.fileURL.replace('.pdf', '.jpg').replace('/upload/', `/upload/w_10,c_limit,pg_${p},q_10,f_auto/`);
                 img.onload = () => resolve(true);
                 img.onerror = () => resolve(false);
                 img.src = url;
@@ -255,9 +275,11 @@ const NoteDetailsComponent = () => {
             let currentBase = 1;
             const BATCH_SIZE = 10;
 
-            while (isMounted) {
+            while (isMounted && currentBase < MAX_DISCOVERY_PAGES) {
                 // Check a batch of pages in parallel
-                const batch = Array.from({ length: BATCH_SIZE }, (_, i) => currentBase + i + 1);
+                const batch = Array.from({ length: BATCH_SIZE }, (_, i) => currentBase + i + 1)
+                    .filter((p) => p <= MAX_DISCOVERY_PAGES);
+                if (batch.length === 0) break;
                 const results = await Promise.all(batch.map(p => checkPage(p)));
 
                 if (!isMounted) break;
@@ -265,7 +287,7 @@ const NoteDetailsComponent = () => {
                 const firstFalseIndex = results.indexOf(false);
                 if (firstFalseIndex === -1) {
                     // All pages in batch exist
-                    currentBase += BATCH_SIZE;
+                    currentBase = batch[batch.length - 1];
                     setMaxPage(currentBase);
                 } else {
                     // Some pages in batch don't exist
@@ -275,21 +297,28 @@ const NoteDetailsComponent = () => {
                     break;
                 }
             }
+            if (isMounted) setIsDiscoveringPages(false);
         };
         discoverPages();
         return () => { isMounted = false; };
-    }, [note?.fileURL]);
+    }, [note?.fileURL, note?.pages]);
 
     // Preload next and previous high-res pages for instant transitions
     useEffect(() => {
-        if (!note?.fileURL || maxPage <= 1) return;
+        if (!note?.fileURL || maxPage <= 1 || !isCloudinaryPdfUrl(note.fileURL)) return;
         if (page < maxPage) {
-            const nextImg = new Image();
-            nextImg.src = note.fileURL.replace('.pdf', '.jpg').replace('/upload/', `/upload/w_900,c_limit,pg_${page + 1},q_auto,f_auto/`);
+            const nextUrl = buildCloudinaryPageUrl(note.fileURL, page + 1, 'w_900,c_limit,q_auto,f_auto');
+            if (nextUrl) {
+                const nextImg = new Image();
+                nextImg.src = nextUrl;
+            }
         }
         if (page > 1) {
-            const prevImg = new Image();
-            prevImg.src = note.fileURL.replace('.pdf', '.jpg').replace('/upload/', `/upload/w_900,c_limit,pg_${page - 1},q_auto,f_auto/`);
+            const prevUrl = buildCloudinaryPageUrl(note.fileURL, page - 1, 'w_900,c_limit,q_auto,f_auto');
+            if (prevUrl) {
+                const prevImg = new Image();
+                prevImg.src = prevUrl;
+            }
         }
     }, [page, maxPage, note?.fileURL]);
 
@@ -333,7 +362,7 @@ const NoteDetailsComponent = () => {
 
             const scoredNotes = snap.docs
                 .map(doc => ({ id: doc.id, ...doc.data() }))
-                .filter(n => n.id !== note.id)
+                .filter(n => n.id !== note.id && n.archived !== true)
                 .map(n => {
                     const nWords = [
                         ...getWords(n.title),
@@ -361,9 +390,11 @@ const NoteDetailsComponent = () => {
 
     useEffect(() => {
         if (!note?.uploadedBy) return;
-        getDoc(doc(db, 'users', note.uploadedBy)).then(snap => {
-            if (snap.exists()) setUploaderProfile(snap.data());
-        });
+        getDoc(doc(db, 'publicProfiles', note.uploadedBy))
+            .then(snap => {
+                if (snap.exists()) setUploaderProfile(snap.data());
+            })
+            .catch(() => {});
     }, [note?.uploadedBy]);
 
     useEffect(() => {
@@ -384,11 +415,9 @@ const NoteDetailsComponent = () => {
             if (e.key === 'ArrowRight' && page < maxPage) {
                 setDirection(1);
                 setPage(p => p + 1);
-                setIsPageLoading(true);
             } else if (e.key === 'ArrowLeft' && page > 1) {
                 setDirection(-1);
                 setPage(p => p - 1);
-                setIsPageLoading(true);
             } else if (e.key === 'Escape' && isFullscreen) {
                 closeModals();
             }
@@ -418,38 +447,89 @@ const NoteDetailsComponent = () => {
             openModal('login');
             return;
         }
-        const isAlreadyDownloaded = userProfile?.downloadHistory?.includes(note.id);
+        if (!currentUser.emailVerified) {
+            navigate('/login?verify=1');
+            return;
+        }
+        if (downloadingFile) return;
+
+        const isAdmin = isAdminUser(currentUser);
+        const isAlreadyDownloaded = Boolean(
+            isAdmin ||
+            note.uploadedBy === currentUser.uid ||
+            userProfile?.downloadHistory?.includes(note.id)
+        );
         const cost = isAlreadyDownloaded ? 0 : (config?.downloadCost || 1);
         const credits = userProfile?.credits ?? 5;
-        if (currentUser.email !== 'mrsipun476@gmail.com' && credits < cost) {
+        if (!isAlreadyDownloaded && credits < cost) {
             openModal('credits');
             return;
         }
 
+        setDownloadingFile(true);
         try {
-            await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) });
-            const userUpdates = {
-                downloadHistory: arrayUnion(note.id)
-            };
-            if (cost > 0) {
-                userUpdates.credits = increment(-cost);
+            if (!isAdmin) {
+                const userRef = doc(db, 'users', currentUser.uid);
+                await runTransaction(db, async (transaction) => {
+                    const userSnap = await transaction.get(userRef);
+                    if (!userSnap.exists()) {
+                        throw new Error('PROFILE_NOT_READY');
+                    }
+                    const userData = userSnap.data();
+                    const liveHistory = Array.isArray(userData.downloadHistory) ? userData.downloadHistory : [];
+                    const alreadyPaid = note.uploadedBy === currentUser.uid || liveHistory.includes(note.id);
+                    const liveCost = alreadyPaid ? 0 : (config?.downloadCost || 1);
+                    const liveCredits = Number(userData.credits ?? 0);
+
+                    if (!alreadyPaid && liveCredits < liveCost) {
+                        throw new Error('INSUFFICIENT_CREDITS');
+                    }
+
+                    const userUpdates = {
+                        downloadHistory: arrayUnion(note.id)
+                    };
+                    if (liveCost > 0) {
+                        userUpdates.credits = increment(-liveCost);
+                    }
+                    transaction.update(userRef, userUpdates);
+                });
             }
-            await setDoc(doc(db, 'users', currentUser.uid), userUpdates, { merge: true });
+
+            await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) }).catch(() => {});
 
             if (note.uploadedBy && note.uploadedBy !== currentUser.uid) {
-                await setDoc(doc(db, 'users', note.uploadedBy), {
-                    notifications: arrayUnion({
-                        id: 'dl_' + Date.now() + Math.random().toString(36).substr(2, 5),
+                try {
+                    const notifId = 'dl_' + Date.now() + Math.random().toString(36).substr(2, 5);
+                    await setDoc(doc(db, 'users', note.uploadedBy, 'notifications', notifId), {
+                        id: notifId,
                         type: 'download',
                         title: 'Note Activity',
-                        message: `Archive Access: A user has downloaded your resource "${note.title}".`,
+                        message: `Archive Access: A user has downloaded your resource "${(note.title || 'Academic Note').slice(0, 120)}".`,
                         time: new Date().toISOString(),
-                        read: false
-                    })
-                }, { merge: true });
+                        read: false,
+                        senderId: currentUser.uid,
+                        noteId: note.id
+                    });
+                } catch { /* ignore non-critical notification failure */ }
             }
-        } catch (e) { console.error("Download tracking failed:", e); }
-        downloadFile(note.fileURL, note.title);
+
+            downloadFile(note.fileURL, note.title);
+        } catch (e) {
+            if (e?.message === 'INSUFFICIENT_CREDITS') {
+                openModal('credits');
+                return;
+            }
+            console.error('Download blocked because credit tracking failed:', e);
+            setAlertConfig({
+                isOpen: true,
+                title: 'Download Blocked',
+                message: 'Could not verify or deduct your credits right now. Please check your connection and try again.',
+                type: 'error'
+            });
+            return;
+        } finally {
+            setDownloadingFile(false);
+        }
     };
 
     // Check IndexedDB offline availability for this note
@@ -476,11 +556,16 @@ const NoteDetailsComponent = () => {
             openModal('login');
             return;
         }
+        if (!currentUser.emailVerified) {
+            navigate('/login?verify=1');
+            return;
+        }
 
+        const isAdmin = isAdminUser(currentUser);
         const isAlreadyUnlocked =
             userProfile?.downloadHistory?.includes(note.id) ||
             note.uploadedBy === currentUser.uid ||
-            currentUser.email === 'mrsipun476@gmail.com';
+            isAdmin;
         const cost = isAlreadyUnlocked ? 0 : (config?.downloadCost || 1);
         const credits = userProfile?.credits ?? 5;
         if (!isAlreadyUnlocked && credits < cost) {
@@ -495,33 +580,42 @@ const NoteDetailsComponent = () => {
             const pdfBlob = await pdfRes.blob();
             if (!pdfBlob || pdfBlob.size === 0) throw new Error('Empty PDF binary received.');
 
-            // Record unlock / credit deduction only after PDF binary succeeds
+            // Enforce atomic credit deduction before saving an offline copy
             if (!isAlreadyUnlocked) {
-                try {
-                    await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) });
+                const userRef = doc(db, 'users', currentUser.uid);
+                await runTransaction(db, async (transaction) => {
+                    const userSnap = await transaction.get(userRef);
+                    if (!userSnap.exists()) throw new Error('PROFILE_NOT_READY');
+                    const userData = userSnap.data();
+                    const liveHistory = Array.isArray(userData.downloadHistory) ? userData.downloadHistory : [];
+                    const alreadyPaid = note.uploadedBy === currentUser.uid || liveHistory.includes(note.id);
+                    const liveCost = alreadyPaid ? 0 : (config?.downloadCost || 1);
+                    const liveCredits = Number(userData.credits ?? 0);
+                    if (!alreadyPaid && liveCredits < liveCost) {
+                        throw new Error('INSUFFICIENT_CREDITS');
+                    }
                     const userUpdates = { downloadHistory: arrayUnion(note.id) };
-                    if (cost > 0) userUpdates.credits = increment(-cost);
-                    await setDoc(doc(db, 'users', currentUser.uid), userUpdates, { merge: true });
-                } catch (trackErr) {
-                    console.warn('Offline unlock credit tracking warning:', trackErr);
-                }
+                    if (liveCost > 0) userUpdates.credits = increment(-liveCost);
+                    transaction.update(userRef, userUpdates);
+                });
+                await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) }).catch(() => {});
             }
 
             // Optional lightweight cover thumbnail stored locally as dataUrl for offline UI
             let thumbnailDataUrl = '';
             try {
-                const thumbUrl = note.fileURL
-                    .replace(/\.pdf($|\?)/i, '.jpg$1')
-                    .replace('/upload/', '/upload/w_320,c_limit,pg_1,q_auto:low,f_jpg/');
-                const tRes = await fetch(thumbUrl, { mode: 'cors' });
-                if (tRes.ok) {
-                    const tBlob = await tRes.blob();
-                    thumbnailDataUrl = await new Promise((resolve) => {
-                        const reader = new FileReader();
-                        reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-                        reader.onerror = () => resolve('');
-                        reader.readAsDataURL(tBlob);
-                    });
+                const thumbUrl = buildCloudinaryPageUrl(note.fileURL, 1, 'w_320,c_limit,q_auto:low,f_jpg');
+                if (thumbUrl) {
+                    const tRes = await fetch(thumbUrl, { mode: 'cors' });
+                    if (tRes.ok) {
+                        const tBlob = await tRes.blob();
+                        thumbnailDataUrl = await new Promise((resolve) => {
+                            const reader = new FileReader();
+                            reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+                            reader.onerror = () => resolve('');
+                            reader.readAsDataURL(tBlob);
+                        });
+                    }
                 }
             } catch {
                 thumbnailDataUrl = '';
@@ -541,11 +635,15 @@ const NoteDetailsComponent = () => {
                 type: 'success'
             });
         } catch (err) {
+            if (err?.message === 'INSUFFICIENT_CREDITS') {
+                openModal('credits');
+                return;
+            }
             console.error('Offline save failed:', err);
             setAlertConfig({
                 isOpen: true,
                 title: 'Offline Save Failed',
-                message: 'Could not download this PDF to device storage. Please check your connection and try again.',
+                message: 'Could not verify credits or download this PDF to device storage. Please check your connection and try again.',
                 type: 'error'
             });
         } finally {
@@ -607,16 +705,17 @@ const NoteDetailsComponent = () => {
             // Notify uploader gently when a student raises a new page doubt
             if (note.uploadedBy && note.uploadedBy !== currentUser.uid) {
                 try {
-                    await setDoc(doc(db, 'users', note.uploadedBy), {
-                        notifications: arrayUnion({
-                            id: 'qa_' + Date.now() + Math.random().toString(36).slice(2, 6),
-                            type: 'message',
-                            title: `Question on Page ${payload.pageNumber}`,
-                            message: `${payload.authorName} asked on "${note.title}" (Page ${payload.pageNumber}): "${payload.text.slice(0, 75)}"`,
-                            time: new Date().toISOString(),
-                            read: false
-                        })
-                    }, { merge: true });
+                    const notifId = 'qa_' + Date.now() + Math.random().toString(36).slice(2, 6);
+                    await setDoc(doc(db, 'users', note.uploadedBy, 'notifications', notifId), {
+                        id: notifId,
+                        type: 'message',
+                        title: `Question on Page ${payload.pageNumber}`,
+                        message: `${(payload.authorName || 'A student').slice(0, 50)} asked on "${(note.title || 'Note').slice(0, 80)}" (Page ${payload.pageNumber}): "${payload.text.slice(0, 75)}"`,
+                        time: new Date().toISOString(),
+                        read: false,
+                        senderId: currentUser.uid,
+                        noteId: note.id
+                    });
                 } catch {
                     // Notification non-critical
                 }
@@ -714,23 +813,6 @@ const NoteDetailsComponent = () => {
                 status: 'pending'
             });
 
-            // 2. Optional: Increment uploader's report count and notify them (may fail due to permissions)
-            try {
-                await setDoc(doc(db, 'users', note.uploadedBy), {
-                    reports: increment(1),
-                    notifications: arrayUnion({
-                        id: 'rep_' + Date.now() + Math.random().toString(36).substr(2, 5),
-                        type: 'report',
-                        title: 'Compliance Alert',
-                        message: `Internal Audit: Your note "${note.title}" has been flagged for review. Multiple violations may result in account restriction.`,
-                        time: new Date().toISOString(),
-                        read: false
-                    })
-                }, { merge: true });
-            } catch (permError) {
-                console.warn("Could not update uploader profile (expected security restriction):", permError);
-            }
-
             setHasReported(true);
             clearReportDraft();
             closeModals();
@@ -779,11 +861,7 @@ const NoteDetailsComponent = () => {
         }
     };
 
-    const shareImageUrl = note?.fileURL
-        ? note.fileURL
-            .replace(/\.pdf($|\?)/i, '.jpg$1')
-            .replace('/upload/', '/upload/w_1200,c_limit,pg_1,q_auto:good,f_jpg/')
-        : '';
+    const shareImageUrl = buildCloudinaryPageUrl(note?.fileURL, 1, 'w_1200,c_limit,q_auto:good,f_jpg') || '';
 
     const shareUrlClean = `${window.location.origin}${window.location.pathname}`;
 
@@ -957,7 +1035,7 @@ const NoteDetailsComponent = () => {
                 return;
             }
         } catch {
-            if (shareImageUrl) window.open(shareImageUrl, '_blank');
+            if (isSafeHttpsUrl(shareImageUrl)) window.open(shareImageUrl, '_blank', 'noopener,noreferrer');
         }
     };
 
@@ -1038,185 +1116,12 @@ const NoteDetailsComponent = () => {
         </div>
     );
 
-    const seoImage = note?.fileURL
-        ? note.fileURL.replace(/\.pdf($|\?)/i, '.jpg$1').replace('/upload/', '/upload/w_1200,h_630,c_fill,g_north,pg_1,q_auto,f_jpg/')
-        : undefined;
+    const seoImage = buildCloudinaryPageUrl(note?.fileURL, 1, 'w_1200,h_630,c_fill,g_north,q_auto,f_jpg') || undefined;
 
     if (loading) return (
         <div style={{ width: '100%', maxWidth: '100vw', overflowX: 'hidden', position: 'relative' }}>
-            <SEO title={seoTitle} description={seoDesc} image={seoImage} noindex={false} />
             {Header}
-            <main className="container note-details-container" style={{ paddingTop: '1.5rem', paddingBottom: '5rem' }}>
-                <style>{`
-                    .skeleton-preview-slider {
-                        width: 100%;
-                        aspect-ratio: 1/1.414;
-                        max-width: 420px;
-                        margin: 0 auto;
-                        border-radius: 16px;
-                        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
-                        border: 1px solid rgba(0,0,0,0.06);
-                    }
-                    .skeleton-title {
-                        width: 90%;
-                        height: 24px;
-                        border-radius: 6px;
-                    }
-                    .skeleton-subtitle {
-                        width: 60%;
-                        height: 18px;
-                        border-radius: 6px;
-                    }
-                    .skeleton-text-line {
-                        width: 100%;
-                        height: 12px;
-                        border-radius: 4px;
-                    }
-                    .skeleton-btn {
-                        width: 100%;
-                        height: 42px;
-                        border-radius: 50px;
-                    }
-                    .skeleton-action-btn {
-                        height: 36px;
-                        border-radius: 50px;
-                    }
-                    .skeleton-avatar {
-                        width: 36px;
-                        height: 36px;
-                        border-radius: 50%;
-                    }
-                    .skeleton-uploader-btn {
-                        width: 70px;
-                        height: 32px;
-                        border-radius: 50px;
-                    }
-                    .skeleton-stat-box {
-                        width: 45px;
-                        height: 18px;
-                        border-radius: 4px;
-                    }
-                    .skeleton-stat-lbl {
-                        width: 60px;
-                        height: 10px;
-                        border-radius: 3px;
-                    }
-                    .skeleton-badge {
-                        width: 80px;
-                        height: 18px;
-                        border-radius: 50px;
-                    }
-                    .skeleton-related-card {
-                        padding: 0.75rem;
-                        display: flex;
-                        gap: 1rem;
-                        align-items: center;
-                    }
-                    .skeleton-related-thumb {
-                        width: 60px;
-                        height: 80px;
-                        border-radius: 6px;
-                        flex-shrink: 0;
-                    }
-                `}</style>
-                <div className="detail-grid">
-                    {/* LEFT: Preview Skeleton */}
-                    <div style={{ padding: 'var(--preview-p)', width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                        <div className="skeleton-preview-slider shimmer" />
-                    </div>
-
-                    {/* RIGHT: Sidebar Skeleton */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                        {/* Card 1: Note Details */}
-                        <div className="soft-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                            {/* Badges */}
-                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                                <div className="skeleton-badge shimmer" />
-                                <div className="skeleton-badge shimmer" style={{ width: '50px' }} />
-                            </div>
-
-                            {/* Title */}
-                            <div className="skeleton-title shimmer" />
-                            <div className="skeleton-subtitle shimmer" />
-
-                            {/* Description */}
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.25rem' }}>
-                                <div className="skeleton-text-line shimmer" />
-                                <div className="skeleton-text-line shimmer" style={{ width: '95%' }} />
-                                <div className="skeleton-text-line shimmer" style={{ width: '80%' }} />
-                            </div>
-
-                            {/* Stats */}
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 0', borderTop: '1px solid rgba(0,0,0,0.05)', borderBottom: '1px solid rgba(0,0,0,0.05)', marginTop: '0.5rem' }}>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                    <div className="skeleton-stat-box shimmer" />
-                                    <div className="skeleton-stat-lbl shimmer" />
-                                </div>
-                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
-                                    <div className="skeleton-stat-box shimmer" style={{ width: '80px', height: '14px' }} />
-                                    <div className="skeleton-stat-lbl shimmer" style={{ width: '70px' }} />
-                                </div>
-                            </div>
-
-                            {/* Download Button */}
-                            <div className="skeleton-btn shimmer" />
-
-                            {/* Action Buttons */}
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem' }}>
-                                <div className="skeleton-action-btn shimmer" />
-                                <div className="skeleton-action-btn shimmer" />
-                                <div className="skeleton-action-btn shimmer" />
-                            </div>
-                        </div>
-
-                        {/* Card 2: Uploader Info */}
-                        <div className="soft-card" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                                <div className="skeleton-avatar shimmer" />
-                                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                    <div className="skeleton-stat-lbl shimmer" style={{ width: '50px', height: '8px' }} />
-                                    <div className="skeleton-stat-box shimmer" style={{ width: '100px', height: '14px' }} />
-                                </div>
-                                <div className="skeleton-uploader-btn shimmer" />
-                            </div>
-
-                            {/* Info Grid */}
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', padding: '0.75rem', background: 'rgba(0,0,0,0.02)', borderRadius: '14px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                    <div className="shimmer" style={{ width: '13px', height: '13px', borderRadius: '3px' }} />
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                        <div className="shimmer" style={{ width: '30px', height: '6px', borderRadius: '2px' }} />
-                                        <div className="shimmer" style={{ width: '50px', height: '10px', borderRadius: '3px' }} />
-                                    </div>
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                    <div className="shimmer" style={{ width: '13px', height: '13px', borderRadius: '3px' }} />
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                        <div className="shimmer" style={{ width: '30px', height: '6px', borderRadius: '2px' }} />
-                                        <div className="shimmer" style={{ width: '50px', height: '10px', borderRadius: '3px' }} />
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                {/* Related Notes Skeleton (Full Width) */}
-                <div style={{ width: '100%', marginTop: '3rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                    <div className="shimmer" style={{ width: '90px', height: '14px', borderRadius: '4px', marginLeft: '0.5rem' }} />
-                    <div className="related-notes-desktop-row">
-                        {[1, 2, 3, 4].map(i => (
-                            <div key={i} className="skeleton-related-card soft-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.75rem', alignItems: 'stretch' }}>
-                                <div className="skeleton-related-thumb shimmer" style={{ width: '100%', height: '120px', borderRadius: '8px' }} />
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                    <div className="shimmer" style={{ width: '80%', height: '14px', borderRadius: '4px' }} />
-                                    <div className="shimmer" style={{ width: '40%', height: '10px', borderRadius: '3px' }} />
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            </main>
+            <NoteDetailsSkeleton embedded={true} />
         </div>
     );
 
@@ -1228,17 +1133,19 @@ const NoteDetailsComponent = () => {
         </div>
     );
 
-    const previewUrl = note.fileURL
-        .replace('.pdf', '.jpg')
-        .replace('/upload/', `/upload/w_900,c_limit,pg_${page},q_auto,f_auto/`);
+    const previewUrl = buildCloudinaryPageUrl(note?.fileURL, page, 'w_900,c_limit,q_auto,f_auto') || '';
 
-    const fullscreenUrl = note.fileURL
-        .replace('.pdf', '.jpg')
-        .replace('/upload/', `/upload/w_1800,c_limit,pg_${page},q_auto,f_auto/`);
+    const fullscreenUrl = buildCloudinaryPageUrl(note?.fileURL, page, 'w_1800,c_limit,q_auto,f_auto') || '';
 
-    const formattedDate = note.createdAt?.toDate 
-        ? note.createdAt.toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' })
-        : (note.createdAt ? new Date(note.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) : 'Recently');
+    const isPreviewLoaded = Boolean(previewUrl && loadedUrlMap[previewUrl]);
+    const isFullscreenLoaded = Boolean(fullscreenUrl && loadedUrlMap[fullscreenUrl]);
+    const isPageLoading = Boolean(previewUrl && !isPreviewLoaded && !imgError);
+    const isFullscreenLoading = Boolean(fullscreenUrl && !isFullscreenLoaded && !imgError);
+
+    const createdMs = toTimestampMs(note.createdAt);
+    const formattedDate = createdMs !== null
+        ? new Date(createdMs).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' })
+        : 'Recently';
 
     const meta = [
         { icon: User, label: 'By', value: note.userName || 'Student' },
@@ -1256,32 +1163,49 @@ const NoteDetailsComponent = () => {
                 title={seoTitle}
                 description={seoDesc}
                 image={seoImage}
-                canonicalPath={note?.slug ? `/notes/${note.slug}` : undefined}
-                noindex={!note || note.archived === true}
-                structuredData={note ? {
-                    '@context': 'https://schema.org',
-                    '@type': 'LearningResource',
-                    name: note.title,
-                    description: seoDesc,
-                    url: `https://noteground.in${note.slug ? `/notes/${note.slug}` : `/note/${note.id}`}`,
-                    image: seoImage,
-                    learningResourceType: 'Notes',
-                    encodingFormat: 'application/pdf',
-                    isAccessibleForFree: true,
-                    ...(note.subject ? { about: note.subject } : {}),
-                    author: { '@type': 'Person', name: note.userName || 'Student' },
-                    publisher: { '@type': 'Organization', name: 'Noteground', url: 'https://noteground.in' }
-                } : null}
+                canonicalPath={note?.slug ? `/notes/${encodeURIComponent(note.slug)}` : undefined}
+                noindex={!note || note.archived === true || !note.slug}
+                structuredData={note && note.archived !== true && note.slug ? [
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'LearningResource',
+                        name: note.title,
+                        description: seoDesc,
+                        url: `https://noteground.in${note.slug ? `/notes/${encodeURIComponent(note.slug)}` : `/note/${note.id}`}`,
+                        image: seoImage || 'https://noteground.in/og-default.jpg',
+                        learningResourceType: 'Notes',
+                        educationalUse: 'Study Material',
+                        encodingFormat: 'application/pdf',
+                        isAccessibleForFree: true,
+                        ...(note.subject ? { about: note.subject } : {}),
+                        ...(note.createdAt?.toDate ? { datePublished: note.createdAt.toDate().toISOString() } : {}),
+                        author: { '@type': 'Person', name: note.userName || 'Student' },
+                        publisher: { '@type': 'Organization', name: 'Noteground', url: 'https://noteground.in' }
+                    },
+                    {
+                        '@type': 'BreadcrumbList',
+                        itemListElement: [
+                            { '@type': 'ListItem', position: 1, name: 'Noteground', item: 'https://noteground.in/' },
+                            ...(note.subject ? [{ '@type': 'ListItem', position: 2, name: note.subject, item: `https://noteground.in/search?q=${encodeURIComponent(note.subject)}` }] : []),
+                            {
+                                '@type': 'ListItem',
+                                position: note.subject ? 3 : 2,
+                                name: note.title || 'Note',
+                                item: `https://noteground.in${note.slug ? `/notes/${encodeURIComponent(note.slug)}` : `/note/${note.id}`}`
+                            }
+                        ]
+                    }
+                ] : null}
             />
             {Header}
-            <main className="container note-details-container" style={{ paddingTop: '1.5rem', paddingBottom: '5rem' }}>
+            <main className="container note-details-container" style={{ paddingTop: '0.6rem', paddingBottom: '5rem' }}>
 
                 <style>{`
                 :root {
                     --preview-h: 650px;
                     --preview-inner-h: 620px;
                     --preview-img-h: 820px;
-                    --preview-p: 1.5rem;
+                    --preview-p: 0px;
                     --card-p: 1.25rem;
                 }
                 .note-details-container {
@@ -1292,7 +1216,7 @@ const NoteDetailsComponent = () => {
                 .fullscreen-overlay { position: fixed; inset: 0; z-index: 5000; background: rgba(0,0,0,0.95); display: flex; align-items: center; justify-content: center; backdrop-filter: blur(10px); }
                 .fs-btn { position: absolute; z-index: 100; background: rgba(0, 0, 0, 0.5); color: #fff; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 50%; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s; backdrop-filter: blur(15px); }
                 .fs-btn:hover { background: rgba(0, 0, 0, 0.75); transform: scale(1.05); border-color: rgba(255, 255, 255, 0.4); }
-                .fs-trigger { position: absolute; top: 1.5rem; right: 1.5rem; z-index: 30; background: var(--primary); border: none; border-radius: 50%; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.15); color: #fff; transition: all 0.2s; cursor: pointer; }
+                .fs-trigger { position: absolute; top: 0.65rem; right: 0.65rem; z-index: 30; background: var(--primary); border: none; border-radius: 50%; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.15); color: #fff; transition: all 0.2s; cursor: pointer; }
                 .fs-trigger:hover { transform: scale(1.05); background: #000; }
 
                 /* ── Quick Thumbnail Strip & Page Jumper ── */
@@ -1425,20 +1349,83 @@ const NoteDetailsComponent = () => {
                 .nd-thumb-item.is-active .nd-thumb-num {
                     background: var(--primary);
                 }
+                .nd-preview-shell {
+                    display: flex;
+                    flex-direction: column;
+                    min-width: 0;
+                    width: 100%;
+                }
+                @media (min-width: 901px) {
+                    .nd-preview-shell.has-scrubber {
+                        display: grid;
+                        grid-template-columns: 108px minmax(0, 1fr);
+                        gap: 0.9rem;
+                        align-items: start;
+                        margin-bottom: 1.25rem;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-scrubber-card {
+                        grid-column: 1;
+                        grid-row: 1;
+                        margin-bottom: 0;
+                        max-height: var(--preview-h, 650px);
+                        padding: 0.65rem 0.5rem;
+                        align-items: center;
+                        min-height: 0;
+                    }
+                    .nd-preview-shell.has-scrubber .preview-touch-area {
+                        grid-column: 2;
+                        grid-row: 1;
+                        margin-bottom: 0 !important;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-scrubber-bar {
+                        flex-direction: column;
+                        align-items: center;
+                        gap: 0.4rem;
+                        width: 100%;
+                        flex-shrink: 0;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-jump-group {
+                        justify-content: center;
+                        font-size: 0.69rem;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-jump-input {
+                        width: 34px;
+                        height: 24px;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-quick-pill {
+                        display: none;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-thumb-scroll {
+                        flex-direction: column;
+                        overflow-x: hidden;
+                        overflow-y: auto;
+                        width: 100%;
+                        flex: 1;
+                        min-height: 0;
+                        align-items: center;
+                        padding: 0.25rem 0.1rem;
+                        gap: 0.55rem;
+                        scroll-snap-type: y proximity;
+                    }
+                    .nd-preview-shell.has-scrubber .nd-thumb-item {
+                        width: 72px;
+                        height: 96px;
+                    }
+                }
                 @media (max-width: 768px) { 
                     :root {
-                        --preview-h: 480px;
-                        --preview-inner-h: 450px;
+                        --preview-h: auto;
+                        --preview-inner-h: auto;
                         --preview-img-h: 440px;
-                        --preview-p: 0.75rem;
+                        --preview-p: 0px;
                         --card-p: 0.75rem;
                     }
                     .preview-arrow { display: none !important; } 
-                    .fs-trigger { box-shadow: none !important; top: 1rem; right: 1rem; background: var(--primary); }
+                    .fs-trigger { box-shadow: none !important; top: 0.55rem; right: 0.55rem; background: var(--primary); }
                 }
                 @media (max-width: 480px) {
                     :root {
-                        --preview-p: 0.5rem;
+                        --preview-p: 0px;
                         --card-p: 0.5rem;
                     }
                     .note-details-container {
@@ -1455,22 +1442,27 @@ const NoteDetailsComponent = () => {
                 .nd-preview-col {
                     grid-column: 1;
                     grid-row: 1;
+                    position: sticky;
+                    top: 1rem;
                     min-width: 0;
                 }
                 .nd-info-col {
                     grid-column: 2;
-                    grid-row: 1 / span 2;
-                    position: sticky;
-                    top: 5.5rem;
+                    grid-row: 1;
                     display: flex;
                     flex-direction: column;
                     gap: 0.85rem;
                     min-width: 0;
                 }
                 .nd-qa-col {
-                    grid-column: 1;
-                    grid-row: 2;
                     min-width: 0;
+                    width: 100%;
+                }
+                .nd-preview-paper {
+                    background: #ffffff;
+                    border: 1px solid rgba(99, 102, 241, 0.18);
+                    border-radius: 0;
+                    box-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.12);
                 }
                 @media (max-width: 900px) {
                     .nd-detail-grid {
@@ -1480,7 +1472,35 @@ const NoteDetailsComponent = () => {
                     .nd-preview-col {
                         grid-column: 1;
                         grid-row: auto;
+                        position: static !important;
                         order: 1;
+                        background: transparent !important;
+                        border: none !important;
+                        box-shadow: none !important;
+                        padding: 0 !important;
+                    }
+                    .nd-preview-shell,
+                    .preview-touch-area {
+                        background: transparent !important;
+                        border: none !important;
+                        box-shadow: none !important;
+                        border-radius: 0 !important;
+                        padding: 0 !important;
+                    }
+                    .nd-preview-paper {
+                        width: 100% !important;
+                        box-shadow: none !important;
+                        border: 1px solid rgba(99, 102, 241, 0.22) !important;
+                        border-radius: 0 !important;
+                    }
+                    .nd-preview-paper img {
+                        width: 100%;
+                        max-height: none !important;
+                    }
+                    .nd-preview-sheet-skeleton.is-sharp {
+                        box-shadow: none !important;
+                        border-color: rgba(99, 102, 241, 0.22) !important;
+                        max-width: 100% !important;
                     }
                     .nd-info-col {
                         grid-column: 1;
@@ -1488,11 +1508,6 @@ const NoteDetailsComponent = () => {
                         position: static !important;
                         order: 2;
                         gap: 0.75rem;
-                    }
-                    .nd-qa-col {
-                        grid-column: 1;
-                        grid-row: auto;
-                        order: 3;
                     }
                 }
                 .related-notes-desktop-row {
@@ -1501,56 +1516,7 @@ const NoteDetailsComponent = () => {
                     gap: 1.5rem;
                 }
                 @media (max-width: 640px) {
-                    .nd-detail-grid {
-                    display: grid;
-                    grid-template-columns: minmax(0, 1fr) 400px;
-                    gap: 1.5rem 2rem;
-                    align-items: start;
-                }
-                .nd-preview-col {
-                    grid-column: 1;
-                    grid-row: 1;
-                    min-width: 0;
-                }
-                .nd-info-col {
-                    grid-column: 2;
-                    grid-row: 1 / span 2;
-                    position: sticky;
-                    top: 5.5rem;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.85rem;
-                    min-width: 0;
-                }
-                .nd-qa-col {
-                    grid-column: 1;
-                    grid-row: 2;
-                    min-width: 0;
-                }
-                @media (max-width: 900px) {
-                    .nd-detail-grid {
-                        grid-template-columns: 1fr;
-                        gap: 0.9rem;
-                    }
-                    .nd-preview-col {
-                        grid-column: 1;
-                        grid-row: auto;
-                        order: 1;
-                    }
-                    .nd-info-col {
-                        grid-column: 1;
-                        grid-row: auto;
-                        position: static !important;
-                        order: 2;
-                        gap: 0.75rem;
-                    }
-                    .nd-qa-col {
-                        grid-column: 1;
-                        grid-row: auto;
-                        order: 3;
-                    }
-                }
-                .related-notes-desktop-row {
+                    .related-notes-desktop-row {
                         grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
                         gap: 0.75rem;
                     }
@@ -1561,64 +1527,105 @@ const NoteDetailsComponent = () => {
                     {isFullscreen && (
                         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fullscreen-overlay"
                             onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
-                            <button onClick={() => closeModals()} style={{ position: 'absolute', top: '2rem', right: '2rem' }} className="fs-btn">
-                                <X size={24} />
+                            <button onClick={() => closeModals()} style={{ position: 'absolute', top: '1.25rem', right: '1.25rem' }} className="fs-btn" aria-label="Exit fullscreen">
+                                <X size={22} />
                             </button>
 
                             {page > 1 && (
-                                <button className="preview-arrow" onClick={() => { setDirection(-1); setPage(p => p - 1); setIsPageLoading(true); }} style={{ left: '2rem', position: 'fixed', background: 'rgba(0, 0, 0, 0.5)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(15px)', boxShadow: 'none' }}>
-                                    <ChevronLeft size={32} />
+                                <button className="preview-arrow" onClick={() => { setDirection(-1); setPage(p => p - 1); }} style={{ left: '1.25rem', position: 'fixed', background: 'rgba(15, 23, 42, 0.62)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(12px)', boxShadow: 'none' }} aria-label="Previous page">
+                                    <ChevronLeft size={28} />
                                 </button>
                             )}
                             {page < maxPage && !imgError && (
-                                <button className="preview-arrow" onClick={() => { setDirection(1); setPage(p => p + 1); setIsPageLoading(true); }} style={{ right: '2rem', position: 'fixed', background: 'rgba(0, 0, 0, 0.5)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(15px)', boxShadow: 'none' }}>
-                                    <ChevronRight size={32} />
+                                <button className="preview-arrow" onClick={() => { setDirection(1); setPage(p => p + 1); }} style={{ right: '1.25rem', position: 'fixed', background: 'rgba(15, 23, 42, 0.62)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(12px)', boxShadow: 'none' }} aria-label="Next page">
+                                    <ChevronRight size={28} />
                                 </button>
                             )}
 
-                            {/* Stable Loader (Outside transition container) */}
-                            <AnimatePresence>
-                                {isPageLoading && (
-                                    <motion.div
-                                        initial={{ opacity: 0 }}
-                                        animate={{ opacity: 1 }}
-                                        exit={{ opacity: 0 }}
-                                        style={{ position: 'absolute', zIndex: 60, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1.25rem' }}
-                                    >
-                                        <div className="loader-ring" style={{ width: '50px', height: '50px', borderRadius: '50%', border: '3px solid rgba(99, 102, 241, 0.1)', borderTopColor: 'var(--primary-accent)', animation: 'spin 1s linear infinite' }} />
-                                        <span style={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.75rem', fontWeight: '800', letterSpacing: '2px', textTransform: 'uppercase' }}>Synchronizing...</span>
-                                    </motion.div>
-                                )}
-                            </AnimatePresence>
-
                             <AnimatePresence mode="wait">
                                 <motion.div key={page}
-                                    initial={{ opacity: 0, x: direction * 50 }}
+                                    initial={{ opacity: 0, x: direction * 40 }}
                                     animate={{ opacity: 1, x: 0 }}
-                                    exit={{ opacity: 0, x: direction * -50 }}
-                                    transition={{ duration: 0.3, ease: 'easeOut' }}
-                                    style={{ width: '100%', height: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-                                    <img src={fullscreenUrl} alt={`${note?.title || 'Note'} - Page ${page} (Full Screen)`} loading="lazy"
-                                        onLoad={handleImageLoad}
+                                    exit={{ opacity: 0, x: direction * -40 }}
+                                    transition={{ duration: 0.24, ease: 'easeOut' }}
+                                    style={{ width: '100%', height: '100%', padding: '1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', position: 'relative' }}>
+                                    {/* When neither preview nor HD fullscreen has loaded yet, show a clean dark-stage document skeleton */}
+                                    {isFullscreenLoading && !isPreviewLoaded && (
+                                        <NotePreviewSheetSkeleton page={page} isLandscape={isLandscape} sharp={true} fullscreen={true} />
+                                    )}
+
+                                    {/* Instant blur-up base from already-loaded preview image while HD 1800px loads seamlessly */}
+                                    {isFullscreenLoading && isPreviewLoaded && (
+                                        <img
+                                            src={previewUrl}
+                                            alt=""
+                                            aria-hidden="true"
+                                            style={{
+                                                position: 'absolute',
+                                                maxWidth: '94vw',
+                                                maxHeight: '88vh',
+                                                objectFit: 'contain',
+                                                borderRadius: 0,
+                                                boxShadow: '0 26px 60px rgba(0, 0, 0, 0.55)',
+                                                pointerEvents: 'none'
+                                            }}
+                                        />
+                                    )}
+
+                                    <img
+                                        ref={fullscreenImgRef}
+                                        src={fullscreenUrl}
+                                        alt={`${note?.title || 'Note'} - Page ${page} (Full Screen)`}
+                                        loading="eager"
+                                        decoding="async"
+                                        fetchPriority="high"
+                                        onLoad={(e) => handleImageLoad(e, fullscreenUrl)}
                                         style={{
-                                            maxWidth: '100%', maxHeight: '90vh', objectFit: 'contain',
-                                            borderRadius: '0px', boxShadow: '0 30px 60px rgba(0,0,0,0.6)',
-                                            opacity: isPageLoading ? 0 : 1, transition: 'opacity 0.4s ease'
-                                        }} />
+                                            position: 'relative',
+                                            zIndex: 2,
+                                            maxWidth: '94vw',
+                                            maxHeight: '88vh',
+                                            objectFit: 'contain',
+                                            borderRadius: 0,
+                                            boxShadow: '0 26px 60px rgba(0, 0, 0, 0.58)',
+                                            display: (isFullscreenLoading && !isPreviewLoaded) ? 'none' : 'block',
+                                            opacity: isFullscreenLoading ? 0 : 1,
+                                            transition: 'opacity 0.25s ease'
+                                        }}
+                                    />
                                 </motion.div>
                             </AnimatePresence>
 
-                            {/* ESC Hint Top-Left */}
-                            <div style={{ position: 'absolute', top: '2.25rem', left: '2.25rem', zIndex: 100, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                <div style={{ background: 'rgba(255, 255, 255, 0.15)', border: '1px solid rgba(255, 255, 255, 0.25)', padding: '0.35rem 0.65rem', borderRadius: '8px', color: '#fff', fontSize: '0.65rem', fontWeight: '900', boxShadow: 'none', backdropFilter: 'blur(10px)' }}>ESC</div>
-                                <span style={{ color: 'rgba(255,255,255,0.5)', fontSize: '0.6rem', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '1.2px' }}>
+                            {/* ESC Hint Top-Left (Desktop only) */}
+                            <div className="hide-on-mobile" style={{ position: 'absolute', top: '1.5rem', left: '1.5rem', zIndex: 100, display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                                <div style={{ background: 'rgba(255, 255, 255, 0.14)', border: '1px solid rgba(255, 255, 255, 0.24)', padding: '0.32rem 0.62rem', borderRadius: '8px', color: '#fff', fontSize: '0.65rem', fontWeight: '800', backdropFilter: 'blur(10px)' }}>ESC</div>
+                                <span style={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.62rem', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '1px' }}>
                                     Exit Preview
                                 </span>
                             </div>
 
-                            <div style={{ position: 'absolute', bottom: '2.5rem', left: '50%', transform: 'translateX(-50%)', zIndex: 100 }}>
-                                <div style={{ color: '#fff', fontSize: '0.75rem', fontWeight: '900', background: 'rgba(0, 0, 0, 0.6)', padding: '0.45rem 1.25rem', borderRadius: '50px', border: '1px solid rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(15px)', boxShadow: 'none', letterSpacing: '0.5px' }}>
-                                    Page {page} of {maxPage}
+                            {/* Subtle bottom page & HD loading capsule (never obscures PDF text) */}
+                            <div style={{ position: 'absolute', bottom: '1.4rem', left: '50%', transform: 'translateX(-50%)', zIndex: 100 }}>
+                                <div style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.45rem',
+                                    color: '#fff',
+                                    fontSize: '0.75rem',
+                                    fontWeight: '700',
+                                    background: 'rgba(15, 23, 42, 0.72)',
+                                    padding: '0.45rem 1.05rem',
+                                    borderRadius: '999px',
+                                    border: '1px solid rgba(255, 255, 255, 0.18)',
+                                    backdropFilter: 'blur(14px)',
+                                    whiteSpace: 'nowrap'
+                                }}>
+                                    <span>Page {page} of {maxPage}</span>
+                                    {isFullscreenLoading && (
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: '#a5b4fc', fontSize: '0.68rem', fontWeight: 600 }}>
+                                            · <Loader2 size={11} style={{ animation: 'spin 1s linear infinite' }} /> HD
+                                        </span>
+                                    )}
                                 </div>
                             </div>
                         </motion.div>
@@ -1627,25 +1634,26 @@ const NoteDetailsComponent = () => {
 
                 {/* ── Responsive Detail Layout ── */}
                 <div className="nd-detail-grid">
-                    {/* 1. Preview Slider + Thumbnail Scrubber */}
+                    {/* 1. Preview Slider + Left-Column Page Rail on Desktop */}
                     <motion.section className="nd-preview-col" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}>
-                        {/* PDF Preview Slider */}
+                        <div className={`nd-preview-shell ${!imgError && maxPage > 1 ? 'has-scrubber' : ''}`}>
+                        {/* Bare Preview Page (No rounded container card, lifted to top edge) */}
                         <div className="preview-touch-area"
                             onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}
-                            style={{ position: 'relative', borderRadius: 'var(--radius-card)', padding: 'var(--preview-p)', width: '100%', minHeight: 'var(--preview-h)', overflow: 'hidden', touchAction: 'pan-y', marginBottom: (!imgError && maxPage > 1) ? '0.65rem' : '1.25rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                            style={{ position: 'relative', borderRadius: 0, padding: 0, width: '100%', minHeight: 'auto', background: 'transparent', border: 'none', boxShadow: 'none', overflow: 'visible', touchAction: 'pan-y', marginBottom: (!imgError && maxPage > 1) ? '0.65rem' : '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start' }}>
 
-                            <button className="fs-trigger" onClick={() => { openFullscreen(); setIsPageLoading(true); }} title="View Full Screen">
+                            <button className="fs-trigger" onClick={() => openFullscreen()} title="View Full Screen">
                                 <Maximize size={18} />
                             </button>
 
                             {/* Prev Arrow Desktop */}
                             {page > 1 && (
-                                <button className="preview-arrow" onClick={() => { setDirection(-1); setPage(p => p - 1); setIsPageLoading(true); }} style={{ left: '0.75rem' }}>
+                                <button className="preview-arrow" onClick={() => { setDirection(-1); setPage(p => p - 1); }} style={{ left: '0.75rem' }}>
                                     <ChevronLeft size={20} />
                                 </button>
                             )}
 
-                            <div style={{ position: 'relative', width: '100%', flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: isLandscape ? '280px' : 'var(--preview-inner-h)', overflow: 'hidden', alignSelf: 'stretch' }}>
+                            <div style={{ position: 'relative', width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', overflow: 'visible', alignSelf: 'stretch' }}>
                                 <AnimatePresence initial={false} custom={direction} mode="wait">
                                     <motion.div
                                         key={page}
@@ -1657,12 +1665,16 @@ const NoteDetailsComponent = () => {
                                             x: { type: "spring", stiffness: 300, damping: 30 },
                                             opacity: { duration: 0.2 }
                                         }}
-                                        style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center' }}
+                                        style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'flex-start' }}
                                     >
-                                        <div style={{ position: 'relative', display: 'flex', justifyContent: 'center', alignItems: 'center', width: '100%', maxWidth: isLandscape ? '800px' : '420px' }}>
-                                            {isPageLoading && <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}><PageSkeleton /></div>}
-                                            <div className="paper-depth"
-                                                onClick={() => { openFullscreen(); setIsPageLoading(true); }}
+                                        <div style={{ position: 'relative', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', width: '100%', maxWidth: isLandscape ? '800px' : '460px' }}>
+                                            {isPageLoading && (
+                                                <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
+                                                    <NotePreviewSheetSkeleton page={page} isLandscape={isLandscape} sharp={true} />
+                                                </div>
+                                            )}
+                                            <div className="paper-depth nd-preview-paper"
+                                                onClick={() => openFullscreen()}
                                                 style={{
                                                     position: 'relative',
                                                     display: (imgError || isPageLoading) ? 'none' : 'inline-block',
@@ -1670,12 +1682,17 @@ const NoteDetailsComponent = () => {
                                                     overflow: 'hidden',
                                                     margin: '0 auto',
                                                     width: isLandscape ? '100%' : 'auto',
-                                                    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.08)',
-                                                    border: '1px solid rgba(0,0,0,0.12)',
                                                     cursor: 'pointer'
                                                 }}>
-                                                <img src={previewUrl} alt={`${note?.title || 'Note'} - Page ${page}`} loading="lazy"
-                                                    onLoad={handleImageLoad}
+                                                <img
+                                                    ref={previewImgRef}
+                                                    src={previewUrl}
+                                                    alt={`${note?.title || 'Note'} - Page ${page}`}
+                                                    width={isLandscape ? 800 : 420}
+                                                    height={isLandscape ? 570 : 594}
+                                                    decoding="async"
+                                                    fetchPriority="high"
+                                                    onLoad={(e) => handleImageLoad(e, previewUrl)}
                                                     onError={() => {
                                                         if (page > 1) {
                                                             setMaxPage(page - 1);
@@ -1688,7 +1705,7 @@ const NoteDetailsComponent = () => {
                                                         maxWidth: '100%', height: 'auto', maxHeight: isLandscape ? '450px' : 'var(--preview-img-h)',
                                                         display: 'block', objectFit: 'contain',
                                                         pointerEvents: 'none',
-                                                        opacity: isPageLoading ? 0 : 1, transition: 'opacity 0.3s ease'
+                                                        opacity: isPageLoading ? 0 : 1, transition: 'opacity 0.25s ease'
                                                     }} />
                                             </div>
                                         </div>
@@ -1698,7 +1715,7 @@ const NoteDetailsComponent = () => {
 
                             {/* Next Arrow Desktop */}
                             {page < maxPage && !imgError && (
-                                <button className="preview-arrow" onClick={() => { setDirection(1); setPage(p => p + 1); setIsPageLoading(true); }} style={{ right: '0.75rem' }}>
+                                <button className="preview-arrow" onClick={() => { setDirection(1); setPage(p => p + 1); }} style={{ right: '0.75rem' }}>
                                     <ChevronRight size={20} />
                                 </button>
                             )}
@@ -1805,9 +1822,7 @@ const NoteDetailsComponent = () => {
 
                                 <div ref={thumbStripRef} className="nd-thumb-scroll" aria-label="Page thumbnails">
                                     {Array.from({ length: maxPage }, (_, i) => i + 1).map((pNum) => {
-                                        const thumbSrc = note.fileURL
-                                            .replace(/\.pdf($|\?)/i, '.jpg$1')
-                                            .replace('/upload/', `/upload/w_140,c_limit,pg_${pNum},q_auto:low,f_auto/`);
+                                        const thumbSrc = buildCloudinaryPageUrl(note?.fileURL, pNum, 'w_140,c_limit,q_auto:low,f_auto') || '';
                                         const active = pNum === page;
                                         const qCount = pageQuestionCounts[pNum] || 0;
                                         return (
@@ -1823,6 +1838,9 @@ const NoteDetailsComponent = () => {
                                                 <img
                                                     src={thumbSrc}
                                                     alt={`Page ${pNum}`}
+                                                    width={100}
+                                                    height={130}
+                                                    decoding="async"
                                                     loading="lazy"
                                                     className="nd-thumb-img"
                                                 />
@@ -1852,6 +1870,7 @@ const NoteDetailsComponent = () => {
                                 </div>
                             </div>
                         )}
+                        </div>
                     </motion.section>
 
                     {/* 2. Note Details & Quick Actions (Appears immediately after Preview on mobile; Sticky right on desktop) */}
@@ -1868,13 +1887,73 @@ const NoteDetailsComponent = () => {
                                 <span style={{ background: 'var(--primary)', color: '#fff', padding: '0.14rem 0.5rem', borderRadius: '50px', fontSize: '0.58rem', fontWeight: '800', letterSpacing: '0.4px', display: 'inline-flex', alignItems: 'center' }}>
                                     {note.subject?.toUpperCase()}
                                 </span>
-                                {note.verified && <VerifiedBadge showText={false} size={12} />}
+                                <VerifiedBadge
+                                    verified={Boolean(note.verified)}
+                                    showText={true}
+                                    size={11}
+                                    onClick={() => setShowVerifyInfo((prev) => !prev)}
+                                />
                                 {note.downloadCount > 9 && (
                                     <span style={{ background: 'rgba(245,158,11,0.1)', color: '#d97706', display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '0.14rem 0.5rem', borderRadius: '50px', fontSize: '0.6rem', fontWeight: '800' }}>
                                         <Flame size={11} fill="currentColor" /> Top
                                     </span>
                                 )}
+                                <button
+                                    type="button"
+                                    onClick={() => setShowVerifyInfo((prev) => !prev)}
+                                    aria-expanded={showVerifyInfo}
+                                    style={{
+                                        border: 'none',
+                                        background: 'transparent',
+                                        padding: '0 0.2rem',
+                                        fontSize: '0.62rem',
+                                        fontWeight: '700',
+                                        color: 'var(--text-muted)',
+                                        textDecoration: 'underline',
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    {showVerifyInfo ? 'Hide review info' : "What's this?"}
+                                </button>
                             </div>
+
+                            {showVerifyInfo && (() => {
+                                const reviewStatus = getNoteReviewStatus(note);
+                                return (
+                                    <div
+                                        style={{
+                                            padding: '0.72rem 0.85rem',
+                                            borderRadius: '12px',
+                                            background: reviewStatus.verified ? 'rgba(16, 185, 129, 0.06)' : 'rgba(245, 158, 11, 0.06)',
+                                            border: reviewStatus.verified ? '1px solid rgba(16, 185, 129, 0.2)' : '1px solid rgba(245, 158, 11, 0.22)',
+                                            fontSize: '0.7rem',
+                                            lineHeight: 1.48,
+                                            color: 'var(--text-main)'
+                                        }}
+                                    >
+                                        <div style={{ fontWeight: '800', marginBottom: '0.25rem', color: reviewStatus.verified ? '#047857' : '#b45309' }}>
+                                            Review Status: {reviewStatus.label}
+                                        </div>
+                                        <p style={{ margin: '0 0 0.35rem', color: 'var(--text-muted)', fontWeight: '500' }}>
+                                            {reviewStatus.summary}
+                                        </p>
+                                        <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+                                            <strong style={{ color: 'var(--text-main)' }}>What Verified checks:</strong>{' '}
+                                            {VERIFICATION_DEFINITION.criteria.join('; ')}.
+                                        </div>
+                                        <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+                                            <strong style={{ color: 'var(--text-main)' }}>Not guaranteed:</strong>{' '}
+                                            {VERIFICATION_DEFINITION.disclaimer}
+                                        </div>
+                                        <Link
+                                            to="/guidelines#verification"
+                                            style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--primary)', textDecoration: 'underline' }}
+                                        >
+                                            Read full verification policy
+                                        </Link>
+                                    </div>
+                                );
+                            })()}
 
                             {/* Title & Description */}
                             <div>
@@ -1944,10 +2023,9 @@ const NoteDetailsComponent = () => {
                                             );
                                         })}
                                         {topics.map((topic, idx) => (
-                                            <button
+                                            <Link
                                                 key={`topic-${idx}`}
-                                                type="button"
-                                                onClick={() => navigate(`/search?q=${encodeURIComponent(topic)}`)}
+                                                to={`/search?q=${encodeURIComponent(topic)}`}
                                                 style={{
                                                     border: '1px solid rgba(79, 70, 229, 0.16)',
                                                     background: '#eef2ff',
@@ -1956,15 +2034,17 @@ const NoteDetailsComponent = () => {
                                                     fontWeight: 700,
                                                     padding: '0.14rem 0.48rem',
                                                     borderRadius: '999px',
+                                                    textDecoration: 'none',
                                                     cursor: 'pointer',
                                                     maxWidth: '150px',
                                                     whiteSpace: 'nowrap',
                                                     overflow: 'hidden',
-                                                    textOverflow: 'ellipsis'
+                                                    textOverflow: 'ellipsis',
+                                                    display: 'inline-block'
                                                 }}
                                             >
                                                 {topic}
-                                            </button>
+                                            </Link>
                                         ))}
                                     </div>
                                 );
@@ -2097,9 +2177,8 @@ const NoteDetailsComponent = () => {
                                 </div>
                             </div>
                         </div>
-                    </motion.aside>
 
-                    {/* 3. Compact Page Q&A Section (Below Note Details on mobile, under Preview on desktop) */}
+                    {/* 3. Compact Page Q&A Section (Directly below Uploaded User Details on all devices) */}
                     <section className="soft-card nd-qa-col" style={{ padding: '0.9rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }} aria-label="Page Q&A">
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -2260,7 +2339,7 @@ const NoteDetailsComponent = () => {
                                         currentUser && (
                                             currentUser.uid === qItem.authorId ||
                                             currentUser.uid === note.uploadedBy ||
-                                            currentUser.email === 'mrsipun476@gmail.com'
+                                            isAdminUser(currentUser)
                                         )
                                     );
                                     const tagColors = qItem.tag === 'Typo'
@@ -2442,6 +2521,7 @@ const NoteDetailsComponent = () => {
                                 </div>
                             )}
                     </section>
+                    </motion.aside>
                 </div>
 
                 {/* Related Notes (Full Width Row) */}

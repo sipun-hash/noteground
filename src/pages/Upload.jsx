@@ -3,12 +3,12 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { uploadToCloudinary } from '../services/cloudinary';
-import { collection, addDoc, serverTimestamp, doc, updateDoc, increment, query, where, getDocs, arrayUnion, limit } from 'firebase/firestore';
+import { collection, serverTimestamp, doc, increment, query, where, getDocs, arrayUnion, limit, writeBatch } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { 
-    FileUp, CheckCircle2, ChevronLeft, Type, Book, PenTool, FileText, X, 
+    ArrowRight, FileUp, CheckCircle2, ChevronLeft, Type, Book, PenTool, FileText, X, 
     UploadCloud, ShieldCheck, Check, Send, Sparkles, AlertCircle,
-    FileCheck2
+    FileCheck2, Eye
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useConfig } from '../context/ConfigContext';
@@ -17,7 +17,12 @@ import { usePersistentState } from '../hooks/usePersistentState';
 import { generateSlug } from '../utils/slugify';
 import { cacheService } from '../services/cacheService';
 import { useNotesCache } from '../context/NotesContext';
-import { inspectPdfForUpload } from '../services/pdfUploadAnalyzer';
+import { syncPublicProfile } from '../services/publicProfile';
+
+const runLazyPdfAnalysis = async (targetFile) => {
+    const { inspectPdfForUpload } = await import('../services/pdfUploadAnalyzer');
+    return inspectPdfForUpload(targetFile);
+};
 
 const POPULAR_SUBJECTS = [
     'Computer Science',
@@ -110,13 +115,18 @@ const Upload = () => {
             return;
         }
 
-        // Spam Prevention checks
-        if (titleTrimmed.length < 5) {
-            setError('Title must be at least 5 characters long.');
+        // Spam Prevention & Firestore Rule Pre-Flight Length checks (before Cloudinary upload)
+        const subjectTrimmed = (form.subject || '').trim();
+        if (titleTrimmed.length < 5 || titleTrimmed.length > 180) {
+            setError(titleTrimmed.length > 180 ? 'Title must be 180 characters or fewer.' : 'Title must be at least 5 characters long.');
             return;
         }
-        if (descTrimmed.length < 15) {
-            setError('Description must be at least 15 characters long.');
+        if (descTrimmed.length < 15 || descTrimmed.length > 2000) {
+            setError(descTrimmed.length > 2000 ? 'Description must be 2000 characters or fewer.' : 'Description must be at least 15 characters long.');
+            return;
+        }
+        if (!subjectTrimmed || subjectTrimmed.length > 80) {
+            setError(subjectTrimmed ? 'Subject must be 80 characters or fewer.' : 'Subject is required.');
             return;
         }
 
@@ -143,10 +153,10 @@ const Upload = () => {
             setUploadProgress(15);
             setUploadStatusText('Extracting PDF headings & clarity metadata...');
 
-            const analysis = pdfAnalysis || await inspectPdfForUpload(file);
+            const analysis = pdfAnalysis || await runLazyPdfAnalysis(file);
 
             // Generate unique slug
-            let baseSlug = generateSlug(titleTrimmed);
+            let baseSlug = generateSlug(titleTrimmed) || 'note';
             let finalSlug = baseSlug;
             let slugExists = true;
             let counter = 1;
@@ -167,16 +177,18 @@ const Upload = () => {
             const { url, publicId, pages } = await uploadToCloudinary(file, (percent) => {
                 const scaled = 20 + Math.round((percent * 65) / 100); // 20% to 85%
                 setUploadProgress(scaled);
-                setUploadStatusText(`Uploading PDF document (${percent}%)...`);
-            });
+                setUploadStatusText('Uploading PDF document...');
+            }, { expectPdf: true });
 
             setUploadProgress(87);
             setUploadStatusText('Saving note details...');
-            const reward = creditsPerUpload || 5;
+            const reward = Number.isInteger(creditsPerUpload) ? creditsPerUpload : 5;
+            const noteRef = doc(collection(db, 'notes'));
+            const batch = writeBatch(db);
 
-            await addDoc(collection(db, 'notes'), {
+            batch.set(noteRef, {
                 title: titleTrimmed, 
-                subject: form.subject.trim().toLowerCase(),
+                subject: subjectTrimmed.toLowerCase(),
                 slug: finalSlug,
                 description: descTrimmed,
                 fileURL: url, 
@@ -189,7 +201,7 @@ const Upload = () => {
                 keywords: analysis?.keywords || [],
                 searchIndexText: analysis?.searchIndexText || '',
                 uploadedBy: currentUser.uid,
-                userName: currentUser.displayName,
+                userName: (currentUser.displayName || userProfile?.name || 'Anonymous Student').trim().slice(0, 80) || 'Anonymous Student',
                 userPhoto: currentUser.photoURL || userProfile?.photoURL || '',
                 downloadCount: 0,
                 viewCount: 0,
@@ -217,11 +229,16 @@ const Upload = () => {
             else if (newCount === 24) notifs.push({ id: 'aw_' + Date.now().toString() + 'm', type: 'award', title: 'Milestone Reach', message: 'Stewardship Status: You are 1 upload away from being recognized as a Gold Contributor.', time: new Date().toISOString(), read: false });
             else if (newCount === 49) notifs.push({ id: 'aw_' + Date.now().toString() + 'm', type: 'award', title: 'Milestone Reach', message: 'Stewardship Status: You are 1 upload away from being recognized as a Legend. Infinite access unlocked.', time: new Date().toISOString(), read: false });
 
-            await updateDoc(doc(db, 'users', currentUser.uid), {
+            batch.update(doc(db, 'users', currentUser.uid), {
                 uploadCount: increment(1),
                 credits: increment(reward),
+                lastRewardNoteId: noteRef.id,
+                lastCreditAction: `note_upload:${noteRef.id}`,
                 notifications: arrayUnion(...notifs)
             });
+
+            await batch.commit();
+            syncPublicProfile(currentUser.uid, { uploadCount: newCount });
 
             setUploadProgress(100);
             setUploadStatusText('Note published successfully!');
@@ -280,7 +297,7 @@ const Upload = () => {
             setFile(f);
             setPdfAnalysis(null);
             setAnalyzingPdf(true);
-            inspectPdfForUpload(f)
+            runLazyPdfAnalysis(f)
                 .then((res) => {
                     setPdfAnalysis(res);
                 })
@@ -319,6 +336,7 @@ const Upload = () => {
             <SEO 
                 title="Upload Notes – Share & Earn Credits" 
                 description="Share your academic notes on Noteground and earn free download credits. Upload PDF study materials and help fellow students while unlocking unlimited access for yourself." 
+                noindex={true}
             />
 
             <style>{`
@@ -481,28 +499,178 @@ const Upload = () => {
                 .upload-header-btn-publish {
                     padding: 0.48rem 1.35rem;
                     border-radius: 50px;
-                    background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
                     color: #ffffff;
                     font-size: 0.82rem;
-                    font-weight: 500;
+                    font-weight: 550;
                     display: inline-flex;
                     align-items: center;
                     gap: 0.45rem;
-                    border: none;
+                    border: 1px solid rgba(255, 255, 255, 0.22);
                     cursor: pointer;
-                    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.3);
+                    box-shadow: 0 5px 14px rgba(124, 58, 237, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.24);
                     transition: all 0.15s ease;
                     white-space: nowrap;
                 }
 
                 .upload-header-btn-publish:hover:not(:disabled) {
                     transform: translateY(-1px);
-                    box-shadow: 0 6px 16px rgba(99, 102, 241, 0.45);
+                    background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
+                    box-shadow: 0 7px 18px rgba(124, 58, 237, 0.42);
                 }
 
                 .upload-header-btn-publish:disabled {
                     opacity: 0.65;
                     cursor: not-allowed;
+                }
+
+                /* ── Publishing & Published Depth Showcase States ── */
+                .upload-state-wrap {
+                    width: 100%;
+                    max-width: 500px;
+                    margin: 1rem auto;
+                }
+
+                .upload-state-card {
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border-radius: 22px;
+                    padding: 1.25rem;
+                    border: 1.5px solid rgba(124, 58, 237, 0.14);
+                    box-shadow: 0 14px 32px -14px rgba(124, 58, 237, 0.18), 0 4px 10px rgba(15, 23, 42, 0.04), inset 0 1px 0 #ffffff;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1rem;
+                    text-align: center;
+                    box-sizing: border-box;
+                }
+
+                .upload-state-well {
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                    border: 1.5px solid rgba(124, 58, 237, 0.15);
+                    box-shadow: inset 0 5px 12px rgba(124, 58, 237, 0.09), inset 0 -5px 12px rgba(255, 255, 255, 0.85);
+                    border-radius: 16px;
+                    padding: 1.4rem 1.15rem;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    gap: 0.75rem;
+                }
+
+                .upload-state-well-success {
+                    background: linear-gradient(135deg, #ecfdf5 0%, #ede9fe 55%, #f5f3ff 100%);
+                }
+
+                .upload-state-emblem {
+                    width: 58px;
+                    height: 58px;
+                    border-radius: 50%;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    color: #ffffff;
+                    border: 2px solid rgba(255, 255, 255, 0.65);
+                }
+
+                .upload-stage-row {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.45rem;
+                    width: 100%;
+                    margin-top: 0.25rem;
+                }
+
+                .upload-stage-pill {
+                    padding: 0.36rem 0.45rem;
+                    border-radius: 10px;
+                    font-size: 0.68rem;
+                    font-weight: 600;
+                    color: #64748b;
+                    background: rgba(255, 255, 255, 0.72);
+                    border: 1px solid rgba(124, 58, 237, 0.1);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.3rem;
+                    white-space: nowrap;
+                }
+
+                .upload-stage-pill.active {
+                    background: #ffffff;
+                    color: #6d28d9;
+                    border-color: rgba(124, 58, 237, 0.28);
+                    box-shadow: 0 3px 8px rgba(124, 58, 237, 0.12);
+                }
+
+                .upload-stage-pill.done {
+                    background: rgba(16, 185, 129, 0.12);
+                    color: #047857;
+                    border-color: rgba(16, 185, 129, 0.22);
+                }
+
+                .upload-state-actions {
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 0.65rem;
+                    width: 100%;
+                }
+
+                .upload-state-btn-secondary {
+                    padding: 0.68rem 0.9rem;
+                    border-radius: 999px;
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.16);
+                    color: #334155;
+                    font-size: 0.8rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.4rem;
+                    white-space: nowrap;
+                    box-shadow: 0 3px 8px rgba(124, 58, 237, 0.08), inset 0 1px 0 #ffffff;
+                    touch-action: manipulation;
+                    transition: transform 0.15s ease, border-color 0.15s ease;
+                }
+
+                .upload-state-btn-secondary:hover {
+                    transform: translateY(-1px);
+                    border-color: rgba(124, 58, 237, 0.32);
+                }
+
+                .upload-state-btn-primary {
+                    padding: 0.68rem 0.9rem;
+                    border-radius: 999px;
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                    border: 1px solid rgba(255, 255, 255, 0.22);
+                    color: #ffffff;
+                    font-size: 0.8rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.4rem;
+                    white-space: nowrap;
+                    box-shadow: 0 6px 16px -4px rgba(124, 58, 237, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+                    touch-action: manipulation;
+                    transition: transform 0.15s ease, box-shadow 0.15s ease;
+                }
+
+                .upload-state-btn-primary:hover {
+                    transform: translateY(-1px);
+                    box-shadow: 0 8px 20px -4px rgba(124, 58, 237, 0.48);
+                }
+
+                .upload-status-chip {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    padding: 0.36rem 0.85rem;
+                    border-radius: 999px;
+                    font-size: 0.74rem;
+                    font-weight: 600;
+                    white-space: nowrap;
                 }
 
                 /* ── Main Container (Managed Above/Below Space) ── */
@@ -634,6 +802,13 @@ const Upload = () => {
                     background: #ffffff;
                     border-color: var(--primary-accent, #6366f1);
                     box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15), inset 1px 1px 3px rgba(163, 177, 198, 0.15);
+                }
+
+                .upload-3d-input::placeholder, .upload-3d-textarea::placeholder {
+                    font-size: 0.74rem;
+                    font-weight: 400;
+                    color: rgba(148, 163, 184, 0.75);
+                    opacity: 1;
                 }
 
                 .upload-3d-textarea {
@@ -1017,6 +1192,9 @@ const Upload = () => {
                 @media (max-width: 640px) {
                     .upload-full-header {
                         padding: 0.6rem 0.85rem;
+                        background: #f0f3f8;
+                        backdrop-filter: none;
+                        -webkit-backdrop-filter: none;
                     }
                     .upload-header-row {
                         gap: 0.45rem;
@@ -1174,40 +1352,58 @@ const Upload = () => {
                                 <Sparkles size={10} strokeWidth={2.2} />
                                 +{creditsPerUpload || 5} Downloads
                             </span>
-                            <span className="upload-autosave-badge" title="Draft auto-saved">
-                                <span className="upload-pulse-dot" />
-                                <span className="upload-autosave-text">Auto-saved</span>
-                            </span>
+                            {!(loading || success) && (
+                                <span className="upload-autosave-badge" title="Draft auto-saved">
+                                    <span className="upload-pulse-dot" />
+                                    <span className="upload-autosave-text">Auto-saved</span>
+                                </span>
+                            )}
                         </div>
                     </div>
 
                     {/* Top 3D Action Buttons (Responsive) */}
                     <div className="upload-header-actions">
-                        <button 
-                            type="button" 
-                            onClick={() => navigate(-1)} 
-                            className="upload-header-btn-cancel"
-                        >
-                            {success ? 'Done' : 'Cancel'}
-                        </button>
-                        <button 
-                            type="button" 
-                            onClick={handlePublish}
-                            disabled={loading || success}
-                            className="upload-header-btn-publish"
-                        >
-                            {loading ? <ButtonLoader /> : success ? (
-                                <>
-                                    <CheckCircle2 size={13} strokeWidth={2} />
-                                    <span className="upload-header-publish-text">Published</span>
-                                </>
-                            ) : (
-                                <>
+                        {loading ? (
+                            <span
+                                className="upload-status-chip"
+                                style={{
+                                    background: 'rgba(124, 58, 237, 0.1)',
+                                    color: '#6d28d9',
+                                    border: '1px solid rgba(124, 58, 237, 0.2)'
+                                }}
+                            >
+                                <Sparkles size={12} />
+                                <span>{uploadProgress}%</span>
+                            </span>
+                        ) : success ? (
+                            <button
+                                type="button"
+                                onClick={() => navigate('/profile')}
+                                className="upload-state-btn-secondary"
+                                style={{ padding: '0.4rem 0.95rem', fontSize: '0.76rem' }}
+                            >
+                                Done
+                            </button>
+                        ) : (
+                            <>
+                                <button 
+                                    type="button" 
+                                    onClick={() => navigate(-1)} 
+                                    className="upload-header-btn-cancel"
+                                >
+                                    Cancel
+                                </button>
+                                <button 
+                                    type="button" 
+                                    onClick={handlePublish}
+                                    disabled={loading || success}
+                                    className="upload-header-btn-publish"
+                                >
                                     <Send size={13} strokeWidth={2} /> 
                                     <span className="upload-header-publish-text">Publish Notes</span>
-                                </>
-                            )}
-                        </button>
+                                </button>
+                            </>
+                        )}
                     </div>
                 </div>
             </header>
@@ -1221,99 +1417,98 @@ const Upload = () => {
                         initial={{ opacity: 0, y: 12 }} 
                         animate={{ opacity: 1, y: 0 }} 
                         exit={{ opacity: 0 }}
-                        style={{ width: '100%', maxWidth: '580px', margin: '1.5rem auto' }}
+                        className="upload-state-wrap"
                     >
-                        <div className="upload-3d-card" style={{ textAlign: 'center', padding: '2.4rem 1.8rem', alignItems: 'center', gap: '1.25rem' }}>
-                            <motion.div 
-                                initial={{ scale: 0, rotate: -20 }}
-                                animate={{ scale: 1, rotate: 0 }}
-                                transition={{ type: 'spring', damping: 12, stiffness: 200 }}
-                                style={{
-                                    width: '76px', height: '76px', borderRadius: '22px',
-                                    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                    boxShadow: '0 12px 28px rgba(16, 185, 129, 0.35)',
-                                    color: 'white'
-                                }}
-                            >
-                                <CheckCircle2 size={40} strokeWidth={2.2} />
-                            </motion.div>
+                        <div className="upload-state-card">
+                            <div className="upload-state-well upload-state-well-success">
+                                <motion.div 
+                                    initial={{ scale: 0.7, opacity: 0 }}
+                                    animate={{ scale: 1, opacity: 1 }}
+                                    transition={{ type: 'spring', damping: 14, stiffness: 220 }}
+                                    className="upload-state-emblem"
+                                    style={{
+                                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                                        boxShadow: '0 10px 24px -6px rgba(16, 185, 129, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35)'
+                                    }}
+                                >
+                                    <CheckCircle2 size={30} strokeWidth={2.2} />
+                                </motion.div>
 
-                            <div>
                                 <span style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
-                                    gap: '0.4rem',
+                                    gap: '0.35rem',
                                     padding: '4px 12px',
-                                    borderRadius: '50px',
-                                    fontSize: '0.78rem',
-                                    fontWeight: '600',
+                                    borderRadius: '999px',
+                                    fontSize: '0.75rem',
+                                    fontWeight: '650',
                                     background: '#dcfce7',
                                     color: '#15803d',
                                     border: '1px solid rgba(21, 128, 61, 0.2)',
-                                    marginBottom: '0.75rem',
-                                    boxShadow: '2px 2px 6px rgba(163, 177, 198, 0.2), -1px -1px 3px #ffffff'
+                                    boxShadow: '0 2px 6px rgba(16, 185, 129, 0.12), inset 0 1px 0 #ffffff'
                                 }}>
-                                    <Sparkles size={13} strokeWidth={2.2} />
+                                    <Sparkles size={12} strokeWidth={2.2} />
                                     +{publishedNote.credits} Download Credits Added
                                 </span>
-                                <h2 style={{ fontSize: 'clamp(1.25rem, 3.5vw, 1.55rem)', fontWeight: '600', color: '#0f172a', margin: '0 0 0.4rem' }}>
-                                    Note Published Successfully!
-                                </h2>
-                                <p style={{ color: '#64748b', fontSize: '0.85rem', fontWeight: '400', maxWidth: '420px', margin: '0 auto', lineHeight: 1.5 }}>
-                                    Your study material is now live. We've credited <strong style={{ color: '#10b981' }}>+{publishedNote.credits} download credits</strong> to your account balance.
-                                </p>
+
+                                <div>
+                                    <h2 style={{ fontSize: 'clamp(1.18rem, 3.2vw, 1.4rem)', fontWeight: '650', color: '#0f172a', margin: '0 0 0.35rem', letterSpacing: '-0.02em' }}>
+                                        Note Published Successfully!
+                                    </h2>
+                                    <p style={{ color: '#64748b', fontSize: '0.82rem', fontWeight: '450', maxWidth: '380px', margin: '0 auto', lineHeight: 1.5 }}>
+                                        Your study material is now live and <strong style={{ color: '#059669' }}>+{publishedNote.credits} credits</strong> have been added to your balance.
+                                    </p>
+                                </div>
                             </div>
 
+                            {/* Raised Note Summary Card */}
                             <div style={{
-                                background: '#f8fafc',
-                                border: '1px solid rgba(163, 177, 198, 0.3)',
+                                background: 'linear-gradient(180deg, #ffffff 0%, #fcfaff 100%)',
+                                border: '1px solid rgba(124, 58, 237, 0.13)',
                                 borderRadius: '14px',
-                                padding: '0.9rem 1.25rem',
-                                width: '100%',
-                                maxWidth: '440px',
+                                padding: '0.85rem 1rem',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
-                                boxShadow: 'inset 1px 1px 3px rgba(163, 177, 198, 0.15)',
-                                boxSizing: 'border-box'
+                                gap: '0.75rem',
+                                boxShadow: '0 4px 12px rgba(124, 58, 237, 0.07), inset 0 1px 0 #ffffff',
+                                textAlign: 'left'
                             }}>
-                                <div style={{ textAlign: 'left', minWidth: 0, flex: 1, paddingRight: '0.75rem' }}>
-                                    <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: '500' }}>Note Title</div>
-                                    <div style={{ fontSize: '0.84rem', fontWeight: '600', color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {publishedNote.title}
-                                    </div>
-                                    <div style={{ fontSize: '0.72rem', color: '#6366f1', fontWeight: '500', marginTop: '2px', textTransform: 'capitalize' }}>
-                                        {publishedNote.subject}
-                                    </div>
-                                </div>
-                                <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                                    <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: '500' }}>Pages</div>
-                                    <div style={{ fontSize: '0.84rem', fontWeight: '600', color: '#0f172a' }}>
-                                        {publishedNote.pages} {publishedNote.pages === 1 ? 'page' : 'pages'}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0, flex: 1 }}>
+                                    <FileText size={18} color="#7c3aed" strokeWidth={2} style={{ flexShrink: 0 }} />
+                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                        <div style={{ fontSize: '0.84rem', fontWeight: '600', color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            {publishedNote.title}
+                                        </div>
+                                        <div style={{ fontSize: '0.71rem', color: '#6d28d9', fontWeight: '550', marginTop: '2px', textTransform: 'capitalize' }}>
+                                            {publishedNote.subject}
+                                        </div>
                                     </div>
                                 </div>
+
+                                <span style={{
+                                    padding: '0.28rem 0.65rem',
+                                    borderRadius: '999px',
+                                    background: '#f5f3ff',
+                                    border: '1px solid rgba(124, 58, 237, 0.14)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '600',
+                                    color: '#4c1d95',
+                                    whiteSpace: 'nowrap',
+                                    flexShrink: 0
+                                }}>
+                                    {publishedNote.pages} {publishedNote.pages === 1 ? 'page' : 'pages'}
+                                </span>
                             </div>
 
-                            <div style={{ display: 'flex', gap: '0.75rem', width: '100%', maxWidth: '440px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.4rem' }}>
+                            <div className="upload-state-actions">
                                 <button
                                     type="button"
-                                    onClick={() => navigate('/profile')}
-                                    style={{
-                                        flex: '1 1 140px',
-                                        padding: '0.65rem 1.25rem',
-                                        borderRadius: '50px',
-                                        background: 'linear-gradient(135deg, #ffffff 0%, #edf2f7 100%)',
-                                        border: '1px solid rgba(163, 177, 198, 0.35)',
-                                        color: '#334155',
-                                        fontSize: '0.82rem',
-                                        fontWeight: '550',
-                                        cursor: 'pointer',
-                                        boxShadow: '2px 2px 6px rgba(163, 177, 198, 0.25), -2px -2px 6px #ffffff',
-                                        transition: 'all 0.15s ease'
-                                    }}
+                                    onClick={() => navigate(publishedNote.slug ? `/notes/${publishedNote.slug}` : '/profile')}
+                                    className="upload-state-btn-secondary"
                                 >
-                                    View in Profile
+                                    <Eye size={14} />
+                                    <span>View Note</span>
                                 </button>
                                 <button
                                     type="button"
@@ -1323,74 +1518,129 @@ const Upload = () => {
                                         setUploadProgress(0);
                                         setUploadStatusText('');
                                     }}
-                                    style={{
-                                        flex: '1 1 140px',
-                                        padding: '0.65rem 1.25rem',
-                                        borderRadius: '50px',
-                                        background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
-                                        border: 'none',
-                                        color: '#ffffff',
-                                        fontSize: '0.82rem',
-                                        fontWeight: '550',
-                                        cursor: 'pointer',
-                                        boxShadow: '0 4px 12px rgba(99, 102, 241, 0.35)',
-                                        transition: 'all 0.15s ease'
-                                    }}
+                                    className="upload-state-btn-primary"
                                 >
-                                    Upload Another Note
+                                    <FileUp size={14} />
+                                    <span>Upload Another</span>
                                 </button>
                             </div>
+
+                            <button
+                                type="button"
+                                onClick={() => navigate('/profile')}
+                                style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    color: '#64748b',
+                                    fontSize: '0.75rem',
+                                    fontWeight: '550',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '4px',
+                                    margin: '0 auto'
+                                }}
+                            >
+                                <span>Manage uploads in Profile</span>
+                                <ArrowRight size={12} />
+                            </button>
                         </div>
                     </motion.div>
                 ) : loading ? (
-                    <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} style={{ display: 'flex', flex: 1, alignItems: 'center', justifyContent: 'center', padding: '3rem 0' }}>
-                        <div className="upload-3d-card" style={{ maxWidth: '400px', width: '100%', padding: '2.2rem 1.8rem', textAlign: 'center', alignItems: 'center', gap: '1.25rem' }}>
-                            <div style={{ 
-                                width: '56px', 
-                                height: '56px', 
-                                borderRadius: '16px', 
-                                background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)', 
-                                display: 'flex', 
-                                alignItems: 'center', 
-                                justifyContent: 'center', 
-                                color: 'white', 
-                                boxShadow: '0 8px 20px rgba(99, 102, 241, 0.35)' 
-                            }}>
-                                <UploadCloud size={28} />
+                    <motion.div
+                        key="publishing"
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="upload-state-wrap"
+                    >
+                        <div className="upload-state-card">
+                            <div className="upload-state-well">
+                                <div
+                                    className="upload-state-emblem"
+                                    style={{
+                                        background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                                        boxShadow: '0 10px 24px -6px rgba(124, 58, 237, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.3)'
+                                    }}
+                                >
+                                    <UploadCloud size={26} strokeWidth={2.1} />
+                                </div>
+
+                                <div>
+                                    <h2 style={{ fontSize: '1.12rem', fontWeight: '650', color: '#0f172a', margin: '0 0 0.3rem', letterSpacing: '-0.015em' }}>
+                                        Publishing Your Notes
+                                    </h2>
+                                    <p style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '450', margin: 0, minHeight: '1.2rem' }}>
+                                        {uploadStatusText || 'Preparing PDF document...'}
+                                    </p>
+                                </div>
+
+                                <div className="upload-stage-row" aria-label="Publish Steps">
+                                    {[
+                                        { id: 'prepare', label: 'Prepare', active: uploadProgress < 20, done: uploadProgress >= 20 },
+                                        { id: 'upload', label: 'Cloud PDF', active: uploadProgress >= 20 && uploadProgress < 87, done: uploadProgress >= 87 },
+                                        { id: 'save', label: 'Save & Credit', active: uploadProgress >= 87 && uploadProgress < 100, done: uploadProgress >= 100 }
+                                    ].map((step) => (
+                                        <div
+                                            key={step.id}
+                                            className={`upload-stage-pill ${step.done ? 'done' : step.active ? 'active' : ''}`}
+                                        >
+                                            {step.done && <Check size={11} strokeWidth={2.6} />}
+                                            <span>{step.label}</span>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
-                            <div style={{ width: '100%' }}>
-                                <h3 style={{ fontSize: '1.1rem', fontWeight: '600', color: '#0f172a', marginBottom: '0.35rem' }}>
-                                    Publishing Your Notes
-                                </h3>
-                                <p style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '450', margin: '0 0 1.2rem', minHeight: '1.2rem' }}>
-                                    {uploadStatusText || 'Uploading and crediting download tokens...'}
-                                </p>
-                                
-                                {/* 3D Active Progress Bar */}
-                                <div style={{ 
-                                    width: '100%', 
-                                    height: '8px', 
-                                    borderRadius: '50px', 
-                                    background: 'rgba(99, 102, 241, 0.1)', 
-                                    overflow: 'hidden',
-                                    boxShadow: 'inset 1px 1px 3px rgba(0,0,0,0.08)',
-                                    marginBottom: '0.55rem'
+
+                            {/* Active File Preview Strip */}
+                            {form.title?.trim() && (
+                                <div style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '0.6rem',
+                                    padding: '0.65rem 0.9rem',
+                                    borderRadius: '12px',
+                                    background: '#ffffff',
+                                    border: '1px solid rgba(124, 58, 237, 0.12)',
+                                    boxShadow: '0 2px 8px rgba(124, 58, 237, 0.05), inset 0 1px 0 #ffffff',
+                                    textAlign: 'left'
                                 }}>
-                                    <div 
-                                        style={{ 
-                                            width: `${uploadProgress}%`, 
-                                            height: '100%', 
-                                            borderRadius: '50px',
-                                            background: 'linear-gradient(90deg, #6366f1 0%, #8b5cf6 50%, #10b981 100%)',
-                                            boxShadow: '0 0 10px rgba(99, 102, 241, 0.4)',
+                                    <span style={{ fontSize: '0.78rem', fontWeight: '600', color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                                        {form.title.trim()}
+                                    </span>
+                                    <span style={{ fontSize: '0.68rem', fontWeight: '600', color: '#6d28d9', whiteSpace: 'nowrap' }}>
+                                        +{creditsPerUpload || 5} Credits
+                                    </span>
+                                </div>
+                            )}
+
+                            {/* Recessed Depth Progress Track */}
+                            <div>
+                                <div style={{
+                                    width: '100%',
+                                    height: '9px',
+                                    borderRadius: '999px',
+                                    background: '#ede9fe',
+                                    overflow: 'hidden',
+                                    boxShadow: 'inset 0 2px 4px rgba(124, 58, 237, 0.14)',
+                                    marginBottom: '0.5rem'
+                                }}>
+                                    <div
+                                        style={{
+                                            width: `${uploadProgress}%`,
+                                            height: '100%',
+                                            borderRadius: '999px',
+                                            background: 'linear-gradient(90deg, #7c3aed 0%, #6d28d9 55%, #10b981 100%)',
+                                            boxShadow: '0 0 10px rgba(124, 58, 237, 0.35)',
                                             transition: 'width 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
-                                        }} 
+                                        }}
                                     />
                                 </div>
-                                
+
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.74rem', color: '#64748b' }}>
-                                    <span>Progress</span>
-                                    <span style={{ fontWeight: '700', color: '#6366f1' }}>{uploadProgress}%</span>
+                                    <span>Overall progress</span>
+                                    <span style={{ fontWeight: '700', color: '#6d28d9' }}>{uploadProgress}%</span>
                                 </div>
                             </div>
                         </div>

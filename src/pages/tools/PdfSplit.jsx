@@ -1,99 +1,197 @@
 import SEO from '../../components/SEO';
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
+import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-    Upload, FileText, Download, 
-    X, Trash2, RotateCw, 
-    ChevronLeft, LayoutGrid, AlertCircle,
+    FileText, Download, ArrowRight,
+    X, RotateCw, Pencil,
+    ChevronLeft, ChevronRight, AlertCircle,
     Plus, Scissors, Check, Copy, Split,
-    Search, Crop, ZoomIn, ZoomOut, FlipHorizontal, FlipVertical, Shield
+    Crop, ZoomIn, ZoomOut, FlipHorizontal, FlipVertical,
+    Eye, Minimize2, Droplets, Lock, Unlock
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { PDFDocument, degrees } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
+import { loadEditablePdfDoc } from '../../utils/pdfLoadSafe';
+import { applyPageTransformsToExportDoc } from '../../utils/pdfTransformHelpers';
 import * as pdfjsLib from 'pdfjs-dist';
+import { configurePdfWorker } from '../../utils/pdfWorker';
 import JSZip from 'jszip';
-import { throttle } from '../../utils/throttle';
 import { useDebouncedCallback } from '../../hooks/useDebouncedCallback';
+import {
+    isPdfFile,
+    computeThumbnailScale,
+    formatBytesCompact,
+    canvasToThumbnailUrl
+} from '../../utils/pdfMergeHelpers';
+import {
+    parsePageRange,
+    hasReversedPageRange,
+    formatPageRangeString,
+    buildSplitOutputFilename,
+    sanitizeOutputFilename
+} from '../../utils/pdfSplitHelpers';
+import {
+    getChainTargets,
+    setHandoffFiles,
+    consumeHandoffFiles
+} from '../../services/toolHandoffStore';
+import {
+    DndContext,
+    closestCenter,
+    KeyboardSensor,
+    MouseSensor,
+    TouchSensor,
+    useSensors,
+    useSensor,
+    DragOverlay
+} from '@dnd-kit/core';
+import {
+    arrayMove,
+    SortableContext,
+    sortableKeyboardCoordinates,
+    horizontalListSortingStrategy,
+    useSortable
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
 
-// Set up PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+// Set up bundled local PDF.js worker
+configurePdfWorker(pdfjsLib);
 
-const PageSelectionCard = ({ page, index, totalPages, isSelected, onToggle, onPreview, onSwap, dragEnabled, draggingIdx, dragOverIdx, onDragStart, onDragOver, onDrop, onDragEnd, onPointerDown, onPointerMove, onPointerUp, onPointerLeave }) => {
-    const formattedIndex = String(page.pageNumber).padStart(2, '0');
-    const isDraggingThis = draggingIdx === index;
-    const isDragOver = dragOverIdx === index;
+const SortableSplitPageItem = ({
+    page,
+    index,
+    totalPages,
+    isSelected,
+    onToggle,
+    onPreview,
+    onSwap
+}) => {
+    const {
+        attributes,
+        listeners,
+        setNodeRef,
+        transform,
+        transition,
+        isDragging
+    } = useSortable({ id: page.id });
+
+    const style = {
+        transform: CSS.Translate.toString(transform),
+        transition,
+        opacity: isDragging ? 0.3 : 1,
+        zIndex: isDragging ? 100 : 1,
+        cursor: isDragging ? 'grabbing' : 'grab',
+        willChange: 'transform'
+    };
+
+    const preventDrag = (e) => {
+        e.stopPropagation();
+    };
+
+    const hasCustomEdits = Boolean(
+        page.rotation ||
+        page.flipH ||
+        page.flipV ||
+        (page.crop && (page.crop.x > 0 || page.crop.y > 0 || page.crop.w < 100 || page.crop.h < 100))
+    );
 
     return (
-        <motion.div 
-            layout
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={{ type: "spring", stiffness: 350, damping: 25 }}
-            className={`pdf-page-card ${isSelected ? 'selected' : ''} ${isDraggingThis ? 'dragging' : ''} ${isDragOver ? 'drag-over' : ''} ${dragEnabled ? 'draggable' : ''}`}
-            onClick={(e) => {
-                if (!e.target.closest('.btn-edit-split-page') && !e.target.closest('.floating-arrow')) {
-                    onToggle(page.pageNumber);
-                }
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-            draggable={dragEnabled}
-            onDragStart={(e) => onDragStart(e, index)}
-            onDragOver={(e) => onDragOver(e, index)}
-            onDrop={(e) => onDrop(e, index)}
-            onDragEnd={onDragEnd}
-            onPointerDown={(e) => onPointerDown(e, index)}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerLeave={onPointerLeave}
+        <div
+            ref={setNodeRef}
+            style={style}
+            className={`ps-page-card ${isSelected ? 'is-selected' : 'is-excluded'}`}
+            {...attributes}
+            {...listeners}
         >
-            <div className="card-header">
-                <div className={`page-checkbox ${isSelected ? 'checked' : ''}`}>
-                    {isSelected && <Check size={10} strokeWidth={4} />}
-                </div>
-            </div>
-
             <button
+                type="button"
                 disabled={index === 0}
-                onClick={(e) => { e.stopPropagation(); onSwap(index, index - 1); }}
-                className="floating-arrow left"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    onSwap(index, index - 1);
+                }}
+                onPointerDown={preventDrag}
+                onMouseDown={preventDrag}
+                onTouchStart={preventDrag}
+                className="ps-shift-btn left"
+                title="Move Page Back"
             >
-                <ChevronLeft size={20} />
-            </button>
-            <button
-                disabled={index === totalPages - 1}
-                onClick={(e) => { e.stopPropagation(); onSwap(index, index + 1); }}
-                className="floating-arrow right"
-            >
-                <ChevronLeft size={20} style={{ transform: 'rotate(180deg)' }} />
+                <ChevronLeft size={13} />
             </button>
 
-            <div className="thumbnail-container">
-                <img 
-                    src={page.thumbnail} 
-                    alt={`Page ${page.pageNumber}`} 
-                    className="page-thumbnail-img" 
-                    loading="lazy"
-                    draggable="false"
+            <button
+                type="button"
+                disabled={index === totalPages - 1}
+                onClick={(e) => {
+                    e.stopPropagation();
+                    onSwap(index, index + 1);
+                }}
+                onPointerDown={preventDrag}
+                onMouseDown={preventDrag}
+                onTouchStart={preventDrag}
+                className="ps-shift-btn right"
+                title="Move Page Forward"
+            >
+                <ChevronRight size={13} />
+            </button>
+
+            <div
+                className="ps-thumb-box"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    onToggle(page.pageNumber);
+                }}
+            >
+                <button
+                    type="button"
+                    className={`ps-page-check ${isSelected ? 'checked' : ''}`}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onToggle(page.pageNumber);
+                    }}
+                    onPointerDown={preventDrag}
+                    onMouseDown={preventDrag}
+                    onTouchStart={preventDrag}
+                    aria-label={isSelected ? `Deselect page ${page.pageNumber}` : `Select page ${page.pageNumber}`}
+                    title={isSelected ? 'Included in Split' : 'Excluded'}
+                >
+                    {isSelected && <Check size={10} strokeWidth={3.5} />}
+                </button>
+                <img
+                    src={page.thumbnail}
+                    alt={`Page ${page.pageNumber}`}
+                    draggable={false}
                     style={{
                         transform: `rotate(${page.rotation || 0}deg) scaleX(${page.flipH ? -1 : 1}) scaleY(${page.flipV ? -1 : 1})`,
-                        clipPath: page.crop ? `inset(${page.crop.y}% ${100 - (page.crop.x + page.crop.w)}% ${100 - (page.crop.y + page.crop.h)}% ${page.crop.x}%)` : 'none',
-                        transition: 'all 0.3s ease'
+                        clipPath: page.crop ? `inset(${page.crop.y}% ${100 - (page.crop.x + page.crop.w)}% ${100 - (page.crop.y + page.crop.h)}% ${page.crop.x}%)` : 'none'
                     }}
                 />
+                {!isSelected && <div className="ps-glass-blur" aria-hidden="true" />}
+                {hasCustomEdits && <span className="ps-edited-dot" title="Edited" />}
             </div>
 
-            <div className="card-footer">
-                <p className="page-label"><span className="hide-on-mobile">Page </span>{formattedIndex}</p>
-                <button 
-                    className="btn-edit-split-page"
-                    onClick={(e) => { e.stopPropagation(); onPreview(page); }}
+            <div className="ps-card-footer">
+                <span className="ps-page-num">P{page.pageNumber}</span>
+                <button
+                    type="button"
+                    className="ps-edit-icon-btn"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onPreview(page);
+                    }}
+                    onPointerDown={preventDrag}
+                    onMouseDown={preventDrag}
+                    onTouchStart={preventDrag}
+                    aria-label={`Edit page ${page.pageNumber}`}
+                    title="Edit page"
                 >
-                    <LayoutGrid size={14} /> Edit Page
+                    <Pencil size={12} strokeWidth={2.2} />
                 </button>
             </div>
-        </motion.div>
+        </div>
     );
 };
 
@@ -105,25 +203,57 @@ const PdfSplit = () => {
     const [selectedPages, setSelectedPages] = useState(new Set());
     const [rangeInput, setRangeInput] = useState('');
     const [outputName, setOutputName] = useState('');
+    const [exportMode, setExportMode] = useState('pdf');
     const [loading, setLoading] = useState(false);
+    const [loadProgress, setLoadProgress] = useState(0);
+    const [pendingPageCount, setPendingPageCount] = useState(0);
+    const [loadingMeta, setLoadingMeta] = useState({ phase: 'idle', title: '', fileName: '' });
     const [processing, setProcessing] = useState(false);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(null);
+    const [activePageId, setActivePageId] = useState(null);
+    const [isDraggingOver, setIsDraggingOver] = useState(false);
+    const [splitResult, setSplitResult] = useState(null);
+    const [handoffBusyId, setHandoffBusyId] = useState(null);
+    const [editorHiResUrl, setEditorHiResUrl] = useState(null);
+
     const fileInputRef = useRef(null);
+    const loadSessionRef = useRef(0);
+    const objectUrlsRef = useRef([]);
+    const resultUrlRef = useRef(null);
+    const pdfDocRef = useRef(null);
 
-    // Modal states for loading/processing progress
-    const [loadingStage, setLoadingStage] = useState('metadata');
-    const [renderedCount, setRenderedCount] = useState(0);
-    const [compileStage, setCompileStage] = useState('analyze');
-    const [compiledCount, setCompiledCount] = useState(0);
-    const [totalSheets, setTotalSheets] = useState(0);
+    const sensors = useSensors(
+        useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+        useSensor(TouchSensor, { activationConstraint: { delay: 140, tolerance: 8 } }),
+        useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    );
 
-    // Drag & Drop / Swap states
-    const [draggingIdx, setDraggingIdx] = useState(null);
-    const [dragOverIdx, setDragOverIdx] = useState(null);
-    const [dragEnabledIdx, setDragEnabledIdx] = useState(null);
-    const pressTimerRef = useRef(null);
-    const startCoordsRef = useRef({ x: 0, y: 0 });
+    const revokeTrackedUrls = () => {
+        if (typeof URL?.revokeObjectURL === 'function') {
+            for (const u of objectUrlsRef.current) {
+                URL.revokeObjectURL(u);
+            }
+        }
+        objectUrlsRef.current = [];
+    };
+
+    const revokeResultUrl = () => {
+        if (resultUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(resultUrlRef.current);
+            resultUrlRef.current = null;
+        }
+    };
+
+    useEffect(() => {
+        return () => {
+            loadSessionRef.current += 1;
+            revokeTrackedUrls();
+            revokeResultUrl();
+            pdfDocRef.current?.destroy?.();
+            pdfDocRef.current = null;
+        };
+    }, []);
 
     // Editor State
     const [previewPage, setPreviewPage] = useState(null);
@@ -311,94 +441,102 @@ const PdfSplit = () => {
         if (activeHandle) setActiveHandle(null);
     };
 
-    // Swap Left / Swap Right handlers
-    const swapLeft = (idx) => {
-        if (idx <= 0) return;
-        setPages(prev => {
-            const next = [...prev];
-            const temp = next[idx];
-            next[idx] = next[idx - 1];
-            next[idx - 1] = temp;
-            return next;
-        });
-    };
-
-    const swapRight = (idx) => {
-        if (idx >= pages.length - 1) return;
-        setPages(prev => {
-            const next = [...prev];
-            const temp = next[idx];
-            next[idx] = next[idx + 1];
-            next[idx + 1] = temp;
-            return next;
-        });
-    };
-
-    // Press and hold logic for Drag and Drop activation
-    const handleMouseDown = (e, idx) => {
-        if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
-        const clientX = e.clientX || (e.touches && e.touches[0] && e.touches[0].clientX) || 0;
-        const clientY = e.clientY || (e.touches && e.touches[0] && e.touches[0].clientY) || 0;
-        startCoordsRef.current = { x: clientX, y: clientY };
-        pressTimerRef.current = setTimeout(() => { setDragEnabledIdx(idx); }, 300);
-    };
-
-    const handleMouseMoveRaw = (e) => {
-        if (dragEnabledIdx === null && pressTimerRef.current) {
-            const clientX = e.clientX || (e.touches && e.touches[0] && e.touches[0].clientX) || 0;
-            const clientY = e.clientY || (e.touches && e.touches[0] && e.touches[0].clientY) || 0;
-            const dx = clientX - startCoordsRef.current.x;
-            const dy = clientY - startCoordsRef.current.y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
-            if (distance > 10) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
+    useEffect(() => {
+        if (!previewPage || !pdfDocRef.current) {
+            setEditorHiResUrl(null);
+            return undefined;
         }
-    };
+        let cancelled = false;
+        let activeUrl = null;
 
-    const handleMouseMove = useMemo(() => throttle(handleMouseMoveRaw, 20), [dragEnabledIdx]);
+        const renderHiRes = async () => {
+            try {
+                const page = await pdfDocRef.current.getPage(previewPage.pageNumber);
+                const vp1 = page.getViewport({ scale: 1 });
+                const hiScale = Math.min(2.2, Math.max(1.2, 1100 / Math.max(1, vp1.width)));
+                const viewport = page.getViewport({ scale: hiScale });
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(viewport.width));
+                canvas.height = Math.max(1, Math.round(viewport.height));
+                const ctx = canvas.getContext('2d', { alpha: false });
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                await page.render({ canvasContext: ctx, viewport }).promise;
+                page.cleanup?.();
+                const { url, isObjectUrl } = await canvasToThumbnailUrl(canvas);
+                if (isObjectUrl) activeUrl = url;
+                if (!cancelled) {
+                    setEditorHiResUrl(url);
+                } else if (activeUrl && typeof URL?.revokeObjectURL === 'function') {
+                    URL.revokeObjectURL(activeUrl);
+                }
+            } catch {
+                // Keep quick thumbnail fallback cleanly
+            }
+        };
 
-    const handleMouseUp = () => {
-        if (pressTimerRef.current) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
-        setDragEnabledIdx(null);
-    };
+        renderHiRes();
+        return () => {
+            cancelled = true;
+            setEditorHiResUrl(null);
+            if (activeUrl && typeof URL?.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(activeUrl);
+            }
+        };
+    }, [previewPage]);
 
-    const handleMouseLeave = () => {
-        if (pressTimerRef.current) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
-        setDragEnabledIdx(null);
-    };
-
-    // HTML5 Drag and Drop handlers
-    const handleDragStart = (e, index) => {
-        if (dragEnabledIdx !== index) { e.preventDefault(); return; }
-        setDraggingIdx(index);
-        e.dataTransfer.effectAllowed = 'move';
-    };
-
-    const handleDragOver = (e, index) => {
-        e.preventDefault();
-        if (draggingIdx === null || draggingIdx === index) return;
-        setDragOverIdx(index);
-    };
-
-    const handleDrop = (e, targetIndex) => {
-        e.preventDefault();
-        if (draggingIdx === null || draggingIdx === targetIndex) return;
-        setPages(prev => {
+    // Smooth swap & @dnd-kit reorder
+    const swapPages = (index1, index2) => {
+        if (index1 < 0 || index1 >= pages.length || index2 < 0 || index2 >= pages.length) return;
+        setPages((prev) => {
             const next = [...prev];
-            const dragItem = next[draggingIdx];
-            next.splice(draggingIdx, 1);
-            next.splice(targetIndex, 0, dragItem);
+            const temp = next[index1];
+            next[index1] = next[index2];
+            next[index2] = temp;
             return next;
         });
-        setDraggingIdx(null); setDragOverIdx(null); setDragEnabledIdx(null);
     };
 
-    const handleDragEnd = () => {
-        setDraggingIdx(null); setDragOverIdx(null); setDragEnabledIdx(null);
+    const handlePageDragStart = (e) => setActivePageId(e.active.id);
+    const handlePageDragEnd = (e) => {
+        const { active, over } = e;
+        if (over && active.id !== over.id) {
+            setPages((prev) => {
+                const oldIndex = prev.findIndex((p) => p.id === active.id);
+                const newIndex = prev.findIndex((p) => p.id === over.id);
+                return arrayMove(prev, oldIndex, newIndex);
+            });
+        }
+        setActivePageId(null);
+    };
+
+    const handleDragOver = (e) => {
+        e.preventDefault();
+        if (!isDraggingOver) setIsDraggingOver(true);
+    };
+
+    const handleDragLeave = (e) => {
+        e.preventDefault();
+        setIsDraggingOver(false);
+    };
+
+    const handleDropFile = async (e) => {
+        e.preventDefault();
+        setIsDraggingOver(false);
+        const dropped = Array.from(e.dataTransfer?.files || []);
+        const valid = dropped.find(isPdfFile);
+        if (!valid) {
+            if (dropped.length > 0) setError("Please drop a valid PDF file.");
+            return;
+        }
+        await loadPdf(valid);
     };
 
     const handleFileChange = async (e) => {
-        const selectedFile = e.target.files[0];
-        if (!selectedFile || selectedFile.type !== 'application/pdf') {
+        const selectedFile = e.target?.files?.[0];
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        if (!selectedFile) return;
+        if (!isPdfFile(selectedFile)) {
             setError("Please select a valid PDF file.");
             return;
         }
@@ -406,9 +544,17 @@ const PdfSplit = () => {
     };
 
     const loadPdf = async (selectedFile) => {
+        const currentSession = ++loadSessionRef.current;
+        revokeTrackedUrls();
+        revokeResultUrl();
+        pdfDocRef.current?.destroy?.();
+        pdfDocRef.current = null;
+
+        setSplitResult(null);
         setLoading(true);
-        setLoadingStage('metadata');
-        setRenderedCount(0);
+        setLoadProgress(6);
+        setPendingPageCount(4);
+        setLoadingMeta({ phase: 'parsing', title: 'Preparing PDF previews...', fileName: selectedFile.name });
         setError(null);
         setSuccess(null);
         setFile(selectedFile);
@@ -416,142 +562,141 @@ const PdfSplit = () => {
         setTotalPages(0);
         setSelectedPages(new Set());
         setRangeInput('');
-        setOutputName(selectedFile.name.replace('.pdf', '') + '_split');
+        setOutputName(`${selectedFile.name.replace(/\.pdf$/i, '')}_split`);
+
+        const sharedCanvas = document.createElement('canvas');
+        const sharedCtx = sharedCanvas.getContext('2d', { alpha: false });
 
         try {
             const arrayBuffer = await selectedFile.arrayBuffer();
-            const data = new Uint8Array(arrayBuffer);
-            const loadingTask = pdfjsLib.getDocument({ data });
-            const pdf = await loadingTask.promise;
+            const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
 
-            setTotalPages(pdf.numPages);
-            setLoadingStage('previews');
-
-            const sessionPrefix = Math.random().toString(36).substring(2, 9);
-
-            for (let i = 1; i <= pdf.numPages; i++) {
-                try {
-                    const page = await pdf.getPage(i);
-                    const viewport = page.getViewport({ scale: 2.5 });
-                    const canvas = document.createElement('canvas');
-                    const context = canvas.getContext('2d');
-                    canvas.height = viewport.height;
-                    canvas.width = viewport.width;
-
-                    context.fillStyle = '#ffffff';
-                    context.fillRect(0, 0, canvas.width, canvas.height);
-
-                    await page.render({ canvasContext: context, viewport }).promise;
-                    
-                    const pageObj = {
-                        id: `page-${sessionPrefix}-${i}`,
-                        pageNumber: i,
-                        thumbnail: canvas.toDataURL('image/webp', 0.9),
-                        width: viewport.width,
-                        height: viewport.height,
-                        rotation: 0,
-                        flipH: false,
-                        flipV: false,
-                        crop: { x: 0, y: 0, w: 100, h: 100 }
-                    };
-
-                    setPages(prev => [...prev, pageObj]);
-                    setRenderedCount(i);
-                } catch (pageErr) {
-                    console.error(`Error rendering page ${i}:`, pageErr);
-                }
+            if (loadSessionRef.current !== currentSession) {
+                pdf.destroy?.();
+                return;
             }
-            setLoadingStage('workspace');
-            await new Promise(resolve => setTimeout(resolve, 400));
+
+            pdfDocRef.current = pdf;
+            setTotalPages(pdf.numPages);
+            setPendingPageCount(pdf.numPages);
+            const allSet = new Set(Array.from({ length: pdf.numPages }, (_, idx) => idx + 1));
+            setSelectedPages(allSet);
+            setRangeInput(formatPageRangeString(allSet));
+
+            const sessionPrefix = Math.random().toString(36).substring(2, 8);
+            const CHUNK_SIZE = 3;
+            let renderedCount = 0;
+
+            for (let start = 1; start <= pdf.numPages; start += CHUNK_SIZE) {
+                if (loadSessionRef.current !== currentSession) break;
+
+                const end = Math.min(pdf.numPages, start + CHUNK_SIZE - 1);
+                setLoadingMeta({
+                    phase: 'rendering',
+                    title: `Rendering pages ${start}–${end} of ${pdf.numPages}`,
+                    fileName: selectedFile.name
+                });
+
+                const chunkPages = [];
+                for (let pageNum = start; pageNum <= end; pageNum++) {
+                    if (loadSessionRef.current !== currentSession) break;
+                    try {
+                        const page = await pdf.getPage(pageNum);
+                        const baseVp = page.getViewport({ scale: 1 });
+                        const thumbScale = computeThumbnailScale(baseVp.width, 280);
+                        const viewport = page.getViewport({ scale: thumbScale });
+
+                        sharedCanvas.width = Math.max(1, Math.round(viewport.width));
+                        sharedCanvas.height = Math.max(1, Math.round(viewport.height));
+                        sharedCtx.fillStyle = '#ffffff';
+                        sharedCtx.fillRect(0, 0, sharedCanvas.width, sharedCanvas.height);
+
+                        await page.render({ canvasContext: sharedCtx, viewport }).promise;
+                        page.cleanup?.();
+
+                        const { url, isObjectUrl } = await canvasToThumbnailUrl(sharedCanvas);
+                        if (isObjectUrl) objectUrlsRef.current.push(url);
+
+                        chunkPages.push({
+                            id: `page-${sessionPrefix}-${pageNum}`,
+                            pageNumber: pageNum,
+                            thumbnail: url,
+                            width: sharedCanvas.width,
+                            height: sharedCanvas.height,
+                            rotation: 0,
+                            flipH: false,
+                            flipV: false,
+                            crop: { x: 0, y: 0, w: 100, h: 100 }
+                        });
+                    } catch (pageErr) {
+                        console.error(`Error rendering page ${pageNum}:`, pageErr);
+                    }
+                    renderedCount++;
+                }
+
+                if (loadSessionRef.current === currentSession && chunkPages.length > 0) {
+                    setPages((prev) => [...prev, ...chunkPages]);
+                    setPendingPageCount((prev) => Math.max(0, prev - chunkPages.length));
+                    setLoadProgress(Math.round((renderedCount / pdf.numPages) * 100));
+                }
+
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
         } catch (err) {
             console.error("PDF.js Load Error:", err);
-            setError(`Failed to load PDF: ${err.message || "Unknown error"}`);
+            if (loadSessionRef.current === currentSession) {
+                setError(`Failed to load PDF: ${err.message || "Unknown error"}`);
+            }
         } finally {
-            setLoading(false);
+            if (loadSessionRef.current === currentSession) {
+                setLoading(false);
+                setPendingPageCount(0);
+                setLoadProgress(0);
+                setLoadingMeta({ phase: 'idle', title: '', fileName: '' });
+            }
         }
     };
 
-    const parseRange = (text, maxPages) => {
-        const activePages = new Set();
-        const segments = text.replace(/\s+/g, '').split(',');
-        
-        for (const segment of segments) {
-            if (!segment) continue;
-            if (segment.includes('-')) {
-                const [startStr, endStr] = segment.split('-');
-                const start = parseInt(startStr, 10);
-                const end = parseInt(endStr, 10);
-                if (!isNaN(start) && !isNaN(end)) {
-                    const s = Math.max(1, Math.min(start, end));
-                    const e = Math.min(maxPages, Math.max(start, end));
-                    for (let i = s; i <= e; i++) {
-                        activePages.add(i);
-                    }
-                }
-            } else {
-                const val = parseInt(segment, 10);
-                if (!isNaN(val) && val >= 1 && val <= maxPages) {
-                    activePages.add(val);
-                }
+    // Consume tool handoff file when chained from Merge/Viewer/etc.
+    useEffect(() => {
+        const handoff = consumeHandoffFiles();
+        if (handoff?.files?.length) {
+            const firstPdf = handoff.files.find(isPdfFile);
+            if (firstPdf) {
+                loadPdf(firstPdf);
             }
         }
-        return activePages;
-    };
-
-    const generateRangeString = (pagesSet) => {
-        const sortedPages = Array.from(pagesSet).sort((a, b) => a - b);
-        if (sortedPages.length === 0) return '';
-        
-        const ranges = [];
-        let start = sortedPages[0];
-        let end = sortedPages[0];
-        
-        for (let i = 1; i <= sortedPages.length; i++) {
-            if (i < sortedPages.length && sortedPages[i] === end + 1) {
-                end = sortedPages[i];
-            } else {
-                if (start === end) {
-                    ranges.push(`${start}`);
-                } else {
-                    ranges.push(`${start}-${end}`);
-                }
-                if (i < sortedPages.length) {
-                    start = sortedPages[i];
-                    end = sortedPages[i];
-                }
-            }
-        }
-        return ranges.join(', ');
-    };
+        // Run once on mount to check incoming chained file
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const togglePageSelection = (pageNum) => {
-        setSelectedPages(prev => {
+        setSelectedPages((prev) => {
             const next = new Set(prev);
             if (next.has(pageNum)) {
                 next.delete(pageNum);
             } else {
                 next.add(pageNum);
             }
-            setRangeInput(generateRangeString(next));
+            setRangeInput(formatPageRangeString(next));
             return next;
         });
     };
 
     const debouncedParseRange = useDebouncedCallback((val, total) => {
-        const parsed = parseRange(val, total);
-        setSelectedPages(parsed);
+        setSelectedPages(parsePageRange(val, total));
     }, 180);
 
     const handleRangeInputChange = (e) => {
         const val = e.target.value;
         setRangeInput(val);
-        debouncedParseRange(val, pages.length);
+        debouncedParseRange(val, totalPages || pages.length);
     };
 
     const selectAll = () => {
-        const next = new Set(Array.from({ length: pages.length }, (_, i) => i + 1));
+        const next = new Set(pages.map((p) => p.pageNumber));
         setSelectedPages(next);
-        setRangeInput(generateRangeString(next));
+        setRangeInput(formatPageRangeString(next));
     };
 
     const deselectAll = () => {
@@ -561,76 +706,66 @@ const PdfSplit = () => {
 
     const invertSelection = () => {
         const next = new Set();
-        for (let i = 1; i <= pages.length; i++) {
-            if (!selectedPages.has(i)) {
-                next.add(i);
+        for (const p of pages) {
+            if (!selectedPages.has(p.pageNumber)) {
+                next.add(p.pageNumber);
             }
         }
         setSelectedPages(next);
-        setRangeInput(generateRangeString(next));
+        setRangeInput(formatPageRangeString(next));
     };
 
-    const downloadPdfBlob = (pdfBytes, filename) => {
-        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+    const triggerBlobDownload = (blob, fileName, pageCount, mode, previewThumb = null) => {
+        revokeResultUrl();
         const url = URL.createObjectURL(blob);
+        resultUrlRef.current = url;
+
         const link = document.createElement('a');
         link.href = url;
-        link.download = filename;
+        link.download = fileName;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        URL.revokeObjectURL(url);
+
+        setSplitResult({
+            fileName,
+            blob,
+            downloadUrl: url,
+            sizeBytes: blob.size,
+            pageCount,
+            mode,
+            previewThumb
+        });
     };
 
     const handleExtractSelected = async () => {
         if (!file || selectedPages.size === 0) return;
-        
+
         setProcessing(true);
         setError(null);
         setSuccess(null);
 
         try {
             const arrayBuffer = await file.arrayBuffer();
-            const pdfDoc = await PDFDocument.load(arrayBuffer);
+            const srcDoc = await loadEditablePdfDoc(arrayBuffer, file.name);
             const newPdf = await PDFDocument.create();
-            const sortedSelectedIndices = Array.from(selectedPages).sort((a, b) => a - b);
-            const indicesToCopy = sortedSelectedIndices.map(pNum => pNum - 1);
-            const copiedPages = await newPdf.copyPages(pdfDoc, indicesToCopy);
-            
-            copiedPages.forEach((p, index) => {
-                const pNum = sortedSelectedIndices[index];
-                const pageState = pages.find(page => page.pageNumber === pNum);
-                if (pageState) {
-                    if (pageState.rotation) {
-                        p.setRotation(degrees(pageState.rotation));
-                    }
-                    if (pageState.crop) {
-                        const { width, height } = p.getSize();
-                        const cropX = (pageState.crop.x / 100) * width;
-                        const cropY = (pageState.crop.y / 100) * height;
-                        const cropW = (pageState.crop.w / 100) * width;
-                        const cropH = (pageState.crop.h / 100) * height;
-                        
-                        p.setCropBox(
-                            cropX,
-                            height - cropY - cropH,
-                            cropW,
-                            cropH
-                        );
-                    }
-                }
-                newPdf.addPage(p);
-            });
-            
+
+            // Preserve visual page strip order for selected pages with full flip/rotation/crop transforms
+            const orderedSelected = pages.filter((p) => selectedPages.has(p.pageNumber));
+            for (const pageState of orderedSelected) {
+                await applyPageTransformsToExportDoc(newPdf, srcDoc, pageState.pageNumber - 1, pageState);
+            }
+
             const pdfBytes = await newPdf.save();
-            const outName = `${outputName.trim() || 'split_document'}.pdf`;
-            downloadPdfBlob(pdfBytes, outName);
-            
-            setSuccess(`Successfully extracted ${selectedPages.size} pages!`);
+            const outName = buildSplitOutputFilename(outputName, 'pdf', 'split_document');
+            const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+            triggerBlobDownload(blob, outName, orderedSelected.length, 'pdf', orderedSelected[0]?.thumbnail || null);
+
+            setSuccess(`Extracted ${orderedSelected.length} ${orderedSelected.length === 1 ? 'page' : 'pages'} cleanly!`);
             setTimeout(() => setSuccess(null), 3000);
         } catch (err) {
             console.error("Extraction Error:", err);
-            setError("Failed to extract pages. The PDF might be corrupted or protected.");
+            setError("Failed to extract pages. Ensure the PDF is not password protected.");
         } finally {
             setProcessing(false);
         }
@@ -639,12 +774,12 @@ const PdfSplit = () => {
     const handleSplitAllToZip = async (onlySelected = false) => {
         if (!file || pages.length === 0) return;
 
-        const pagesToSplit = onlySelected 
-            ? Array.from(selectedPages).sort((a, b) => a - b)
-            : Array.from({ length: pages.length }, (_, i) => i + 1);
+        const orderedTargetPages = onlySelected
+            ? pages.filter((p) => selectedPages.has(p.pageNumber))
+            : pages;
 
-        if (pagesToSplit.length === 0) {
-            setError("Please select at least one page to split.");
+        if (orderedTargetPages.length === 0) {
+            setError("Select at least one page to split into ZIP.");
             return;
         }
 
@@ -654,62 +789,77 @@ const PdfSplit = () => {
 
         try {
             const arrayBuffer = await file.arrayBuffer();
+            const srcDoc = await loadEditablePdfDoc(arrayBuffer, file.name);
             const zip = new JSZip();
-            
-            const fileBaseName = outputName.trim() || 'split_page';
-            
-            for (const pageNum of pagesToSplit) {
-                const pdfDoc = await PDFDocument.load(arrayBuffer);
+            const fileBase = sanitizeOutputFilename(
+                (outputName || '').trim().replace(/\.(pdf|zip)$/i, ''),
+                'split_page'
+            );
+
+            for (const pageState of orderedTargetPages) {
                 const singlePdf = await PDFDocument.create();
-                const [copiedPage] = await singlePdf.copyPages(pdfDoc, [pageNum - 1]);
+                await applyPageTransformsToExportDoc(singlePdf, srcDoc, pageState.pageNumber - 1, pageState);
 
-                const pageState = pages.find(page => page.pageNumber === pageNum);
-                if (pageState) {
-                    if (pageState.rotation) {
-                        copiedPage.setRotation(degrees(pageState.rotation));
-                    }
-                    if (pageState.crop) {
-                        const { width, height } = copiedPage.getSize();
-                        const cropX = (pageState.crop.x / 100) * width;
-                        const cropY = (pageState.crop.y / 100) * height;
-                        const cropW = (pageState.crop.w / 100) * width;
-                        const cropH = (pageState.crop.h / 100) * height;
-                        
-                        copiedPage.setCropBox(
-                            cropX,
-                            height - cropY - cropH,
-                            cropW,
-                            cropH
-                        );
-                    }
-                }
-                singlePdf.addPage(copiedPage);
-                
                 const pdfBytes = await singlePdf.save();
-                zip.file(`${fileBaseName}_page_${String(pageNum).padStart(3, '0')}.pdf`, pdfBytes);
+                zip.file(`${fileBase}_page_${String(pageState.pageNumber).padStart(3, '0')}.pdf`, pdfBytes);
             }
-            
-            const zipContent = await zip.generateAsync({ type: 'blob' });
-            const url = URL.createObjectURL(zipContent);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = `${fileBaseName}_pages.zip`;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(url);
 
-            setSuccess(`Successfully split and zipped ${pagesToSplit.length} pages!`);
+            const zipBlob = await zip.generateAsync({ type: 'blob' });
+            const outZipName = buildSplitOutputFilename(outputName, 'zip', 'split_document');
+            triggerBlobDownload(zipBlob, outZipName, orderedTargetPages.length, 'zip', orderedTargetPages[0]?.thumbnail || null);
+
+            setSuccess(`Bundled ${orderedTargetPages.length} pages into ZIP!`);
             setTimeout(() => setSuccess(null), 3000);
         } catch (err) {
             console.error("ZIP Splitting Error:", err);
-            setError("Failed to split and bundle PDF pages. The file might be corrupted or protected.");
+            setError("Failed to bundle split PDFs. Ensure the PDF is not password protected.");
         } finally {
             setProcessing(false);
         }
     };
 
+    const handleDownloadAgain = () => {
+        if (!splitResult?.downloadUrl) return;
+        const link = document.createElement('a');
+        link.href = splitResult.downloadUrl;
+        link.download = splitResult.fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    };
+
+    const handleSendToTool = async (tool) => {
+        if (handoffBusyId) return;
+        setHandoffBusyId(tool.id);
+        try {
+            if (splitResult?.mode === 'pdf' && splitResult.blob) {
+                const outFile = new File([splitResult.blob], splitResult.fileName, {
+                    type: 'application/pdf',
+                    lastModified: Date.now()
+                });
+                setHandoffFiles([outFile], 'pdf-split');
+                navigate(`${tool.route}?handoff=1`);
+            } else {
+                navigate(tool.route);
+            }
+        } catch {
+            setError('Failed to open tool with extracted PDF.');
+        } finally {
+            setHandoffBusyId(null);
+        }
+    };
+
     const reset = () => {
+        loadSessionRef.current += 1;
+        revokeTrackedUrls();
+        revokeResultUrl();
+        pdfDocRef.current?.destroy?.();
+        pdfDocRef.current = null;
+        setSplitResult(null);
+        setLoading(false);
+        setPendingPageCount(0);
+        setLoadProgress(0);
+        setLoadingMeta({ phase: 'idle', title: '', fileName: '' });
         setFile(null);
         setPages([]);
         setTotalPages(0);
@@ -720,287 +870,523 @@ const PdfSplit = () => {
         setSuccess(null);
     };
 
-    const modalProps = useMemo(() => {
-        if (loading) {
-            const progressVal = totalPages > 0 ? Math.round(5 + (renderedCount / totalPages) * 90) : 5;
-            const finalProgressVal = loadingStage === 'workspace' ? 100 : Math.min(progressVal, 99);
-            let subtitle = 'Reading PDF metadata...';
-            let statusText = 'Analyzing pages...';
-            if (loadingStage === 'previews') {
-                subtitle = `Rendering page ${renderedCount} of ${totalPages}...`;
-                statusText = 'Extracting previews...';
-            } else if (loadingStage === 'workspace') {
-                subtitle = 'Rendering layout workspace...';
-                statusText = 'Finalizing...';
-            }
-            return {
-                title: 'Processing Document',
-                subtitle,
-                progress: finalProgressVal,
-                statusText,
-                steps: [
-                    { id: 1, label: 'Reading PDF metadata', status: loadingStage === 'metadata' ? 'active' : 'completed' },
-                    { id: 2, label: 'Extracting sequential page previews', status: loadingStage === 'metadata' ? 'pending' : (loadingStage === 'previews' ? 'active' : 'completed') },
-                    { id: 3, label: 'Rendering layout workspace', status: loadingStage === 'workspace' ? 'active' : 'pending' }
-                ]
-            };
-        } else if (processing) {
-            const progressVal = totalPages > 0 ? Math.round(10 + (compiledCount / totalPages) * 80) : 10;
-            const finalProgressVal = compileStage === 'save' ? 100 : Math.min(progressVal, 99);
-            let subtitle = 'Analyzing layout parameters...';
-            let statusText = 'Preparing layout...';
-            if (compileStage === 'compile') {
-                subtitle = `Extracting sheet ${compiledCount} of ${totalPages}...`;
-                statusText = 'Processing...';
-            } else if (compileStage === 'save') {
-                subtitle = 'Generating download file...';
-                statusText = 'Finalizing PDF...';
-            }
-            return {
-                title: 'Processing Document',
-                subtitle,
-                progress: finalProgressVal,
-                statusText,
-                steps: [
-                    { id: 1, label: 'Reading selected pages layout', status: compileStage === 'analyze' ? 'active' : 'completed' },
-                    { id: 2, label: 'Extracting & compiling pages', status: compileStage === 'analyze' ? 'pending' : (compileStage === 'compile' ? 'active' : 'completed') },
-                    { id: 3, label: 'Generating download file', status: compileStage === 'save' ? 'active' : 'pending' }
-                ]
-            };
-        }
-        return null;
-    }, [loading, loadingStage, renderedCount, totalPages, processing, compileStage, compiledCount, totalSheets]);
+    const chainTools = getChainTargets('pdf-split', 1);
+    const TOOL_CARD_META = {
+        'pdf-viewer': { icon: Eye, desc: 'Read & annotate' },
+        'pdf-compressor': { icon: Minimize2, desc: 'Reduce file size' },
+        'pdf-watermark': { icon: Droplets, desc: 'Add text or stamp' },
+        'pdf-protect': { icon: Lock, desc: 'Set password lock' },
+        'pdf-unlock': { icon: Unlock, desc: 'Remove security' }
+    };
 
     return (
-        <main className="container pop-in pdf-split-container" style={{ paddingBottom: '4rem' }}>
-            <SEO title="Split PDF Pages Online for Free – PDF Splitter" description="Split PDF pages online for free. Extract pages from PDF files or split a PDF into multiple documents quickly and securely in your browser. Free tools by Noteground." />
-            <div className="compact-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'transparent', border: 'none', boxShadow: 'none', padding: '0.25rem 0', marginBottom: '1.25rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <button onClick={() => navigate('/workspace')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', background: '#f1f5f9', border: 'none', borderRadius: '50%', cursor: 'pointer', transition: 'all 0.2s' }} className="btn-back-compact" title="Back">
-                        <ChevronLeft size={16} />
+        <main className="container pop-in pdf-split-container">
+            <SEO
+                title="Split PDF - Extract Pages from PDF Online Free"
+                description="Extract pages or split your PDF into separate files online. Custom ranges, instant download, and 100% free on Noteground."
+                canonicalPath="/workspace/pdf-split"
+                structuredData={buildToolStructuredData({
+                    name: 'Split PDF - Extract Pages from PDF Online Free',
+                    description: 'Extract pages or split your PDF into separate files online. Custom ranges, instant download, and 100% free on Noteground.',
+                    path: '/workspace/pdf-split'
+                })}
+            />
+
+            <header className="ps-header">
+                <div className="ps-header-left">
+                    <button
+                        type="button"
+                        onClick={() => (splitResult ? setSplitResult(null) : navigate('/workspace'))}
+                        className="ps-bare-back-btn"
+                        aria-label={splitResult ? 'Back to Editor' : 'Back to Workspace'}
+                        title="Back"
+                    >
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ background: '#ffe4e6', color: '#f43f5e', borderRadius: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: '28px', height: '28px' }}>
-                            <Scissors size={16} />
-                        </div>
-                        <h2 className="studio-title">Split PDF Studio</h2>
+                    <div className="ps-header-brand">
+                        <Scissors size={17} strokeWidth={2} className="ps-brand-icon" />
+                        <h1 className="ps-title">Split PDF</h1>
                     </div>
                 </div>
+
                 {file && (
-                    <button onClick={reset} style={{ color: '#64748b', background: '#f1f5f9', border: 'none', borderRadius: '50%', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }} className="btn-clear-compact" title="Clear All">
-                        <X size={16} />
+                    <button
+                        type="button"
+                        onClick={reset}
+                        className="ps-bare-clear-btn"
+                        title="Clear All"
+                    >
+                        <X size={14} strokeWidth={2.1} />
+                        <span>{splitResult ? 'New Split' : 'Clear'}</span>
                     </button>
                 )}
-            </div>
+            </header>
 
-            <div className={`merge-layout-grid ${file ? 'has-files' : ''}`}>
-                <div className="merge-main">
-                    {!file ? (
-                        <div className="pdf-upload-container">
-                            <div 
-                                onClick={() => fileInputRef.current.click()}
-                                className="dropzone"
-                            >
-                                <input type="file" ref={fileInputRef} onChange={handleFileChange} accept="application/pdf" style={{ display: 'none' }} />
-                                <div className="upload-icon-box">
-                                    <Upload size={28} />
-                                </div>
-                                <h3>Drag & Drop PDF here</h3>
-                                <p className="dropzone-sub">or click to browse your local files</p>
-                                <span className="file-limit-badge">PDF Format Only • Max 50MB</span>
-                            </div>
+            <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileChange}
+                accept="application/pdf"
+                style={{ display: 'none' }}
+            />
 
-                            <div className="upload-features-grid">
-                                <div className="feature-item">
-                                    <div className="feature-icon"><Scissors size={18} /></div>
-                                    <div>
-                                        <h4>Custom Ranges</h4>
-                                        <p>Split specific pages or convert selections into separate files instantly.</p>
-                                    </div>
+            {splitResult ? (
+                <section className="ps-complete-wrap" aria-label="Split PDF Complete">
+                    <div className="ps-complete-card">
+                        <div className="ps-complete-top">
+                            <span className="ps-complete-badge">
+                                <Check size={13} strokeWidth={2.5} />
+                                <span>Download Complete</span>
+                            </span>
+                            <h2 className="ps-complete-heading">
+                                {splitResult.mode === 'zip' ? 'Your ZIP archive is ready' : 'Your extracted PDF is ready'}
+                            </h2>
+                        </div>
+
+                        <div className="ps-final-file-well">
+                            <div className="ps-final-file-row">
+                                <div className="ps-final-thumb">
+                                    {splitResult.previewThumb && splitResult.mode === 'pdf' ? (
+                                        <img src={splitResult.previewThumb} alt={`${splitResult.fileName} cover`} />
+                                    ) : (
+                                        <Split size={20} color="#f97316" />
+                                    )}
                                 </div>
-                                <div className="feature-item">
-                                    <div className="feature-icon"><LayoutGrid size={18} /></div>
-                                    <div>
-                                        <h4>Interactive Editor</h4>
-                                        <p>Preview pages, crop margins, rotate orientation, or flip sheets on the fly.</p>
-                                    </div>
-                                </div>
-                                <div className="feature-item">
-                                    <div className="feature-icon"><Shield size={18} /></div>
-                                    <div>
-                                        <h4>Secure Processing</h4>
-                                        <p>All page processing happens locally in your browser. Complete privacy.</p>
-                                    </div>
+                                <div className="ps-final-meta-col">
+                                    <p className="ps-final-filename">{splitResult.fileName}</p>
+                                    <p className="ps-final-specs">
+                                        {splitResult.mode === 'zip' ? 'ZIP bundle' : 'Extracted PDF'} · {splitResult.pageCount} {splitResult.pageCount === 1 ? 'page' : 'pages'} · {formatBytesCompact(splitResult.sizeBytes)}
+                                    </p>
                                 </div>
                             </div>
                         </div>
-                    ) : (
-                        <div className="split-workspace-container">
-                            <div className="uploaded-file-banner" style={{ display: 'flex', alignItems: 'center', background: 'white', padding: '0.75rem 1.25rem', border: '1px solid #e2e8f0', borderLeft: '4px solid #f43f5e', marginBottom: '1rem', gap: '0.75rem' }}>
-                                <FileText size={20} color="#f43f5e" />
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                    <h3 style={{ margin: 0, fontSize: '0.85rem', fontWeight: '800', color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                        {file.name}
-                                    </h3>
-                                    <p style={{ margin: 0, fontSize: '0.7rem', color: '#64748b', fontWeight: '600' }}>
-                                        {(file.size / (1024 * 1024)).toFixed(2)} MB • {totalPages} Pages
-                                    </p>
+
+                        <div className="ps-complete-actions">
+                            <button
+                                type="button"
+                                onClick={handleDownloadAgain}
+                                className="ps-extract-btn ps-download-again-btn"
+                            >
+                                <Download size={15} />
+                                <span>Download Again</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSplitResult(null)}
+                                className="ps-secondary-pill-btn"
+                            >
+                                <ChevronLeft size={14} />
+                                <span>Edit Selection</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="ps-other-tools-section">
+                        <div className="ps-other-tools-header">
+                            <h3>Other Tools</h3>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/workspace')}
+                                className="ps-all-tools-link"
+                            >
+                                <span>All Tools</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        </div>
+
+                        <div className="ps-other-tools-grid">
+                            {chainTools.map((tool) => {
+                                const meta = TOOL_CARD_META[tool.id] || { icon: FileText, desc: 'Continue editing' };
+                                const ToolIcon = meta.icon;
+                                const isBusy = handoffBusyId === tool.id;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => handleSendToTool(tool)}
+                                        disabled={Boolean(handoffBusyId)}
+                                        className="ps-other-tool-card"
+                                    >
+                                        <span className="ps-other-tool-icon">
+                                            {isBusy ? <RotateCw size={16} className="spin" /> : <ToolIcon size={16} strokeWidth={2} />}
+                                        </span>
+                                        <span className="ps-other-tool-text">
+                                            <strong>{tool.label}</strong>
+                                            <span>{meta.desc}</span>
+                                        </span>
+                                        <ArrowRight size={13} className="ps-other-tool-arrow" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            ) : !file ? (
+                <section className="ps-empty-wrap">
+                    <div
+                        onClick={() => fileInputRef.current?.click()}
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDropFile}
+                        className={`ps-dropzone ${isDraggingOver ? 'is-dragging' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                fileInputRef.current?.click();
+                            }
+                        }}
+                    >
+                        <div className="ps-hero-emblem" aria-hidden="true">
+                            <div className="ps-paper-card ps-paper-back">
+                                <span className="ps-mini-num">1</span>
+                                <span className="ps-mini-line" />
+                                <span className="ps-mini-line short" />
+                            </div>
+                            <div className="ps-paper-card ps-paper-front">
+                                <span className="ps-mini-num">2</span>
+                                <span className="ps-mini-line" />
+                                <span className="ps-mini-line short" />
+                            </div>
+                            <div className="ps-dropzone-icon">
+                                <Scissors size={20} strokeWidth={2} />
+                            </div>
+                        </div>
+
+                        <h2 className="ps-dropzone-title">
+                            Drop PDF here or <span>browse</span>
+                        </h2>
+                        <p className="ps-dropzone-sub">
+                            Extract custom ranges, split pages into ZIP, or edit locally
+                        </p>
+                    </div>
+
+                    <div className="ps-capabilities">
+                        <div className="ps-cap-item">
+                            <Check size={14} strokeWidth={2.2} className="ps-cap-bare-icon is-green" />
+                            <div className="ps-cap-text">
+                                <h3>Local Privacy</h3>
+                            </div>
+                        </div>
+                        <div className="ps-cap-item">
+                            <Scissors size={14} className="ps-cap-bare-icon is-orange" />
+                            <div className="ps-cap-text">
+                                <h3>Custom Ranges</h3>
+                            </div>
+                        </div>
+                        <div className="ps-cap-item">
+                            <Crop size={14} className="ps-cap-bare-icon is-amber" />
+                            <div className="ps-cap-text">
+                                <h3>Crop &amp; Rotate</h3>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            ) : (
+                <div className={`split-layout-grid has-files ${isDraggingOver ? 'is-dragging-drop' : ''}`}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDropFile}
+                >
+                    <div className="split-main">
+                        <section className="ps-file-section">
+                            <div className="ps-section-bar">
+                                <div className="ps-section-title-group">
+                                    <h2 className="ps-section-title">File</h2>
+                                    <span className="ps-count-badge">{totalPages || pages.length} pages</span>
                                 </div>
+                                <button
+                                    type="button"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="ps-add-pill-btn"
+                                >
+                                    <Plus size={14} strokeWidth={2.2} />
+                                    <span>Change PDF</span>
+                                </button>
                             </div>
 
-                            <div className="split-grid-toolbar">
-                                <div className="toolbar-details">
-                                    <h3>Page Selection</h3>
-                                    <p style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                        <span>Selected {selectedPages.size} of {pages.length} pages</span>
-                                        {pages.length < totalPages && (
-                                            <span style={{ color: '#f43f5e', fontWeight: '800', fontSize: '0.68rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                <RotateCw className="spin" size={10} /> Rendering pages ({pages.length}/{totalPages})...
-                                            </span>
-                                        )}
-                                    </p>
-                                </div>
-                                <div className="toolbar-actions">
-                                    <button onClick={selectAll} className="btn-toolbar-sec">Select All</button>
-                                    <button onClick={deselectAll} className="btn-toolbar-sec">Deselect All</button>
-                                    <button onClick={invertSelection} className="btn-toolbar-sec">Invert</button>
-                                </div>
-                            </div>
-
-                            <div className="split-workspace">
-                                {pages.length === 0 && loading ? (
-                                    <div className="loader-container">
-                                        <RotateCw className="spin" size={32} />
-                                        <p>Rendering high-fidelity thumbnails...</p>
+                            <div className="ps-files-well">
+                                <div className="ps-file-card">
+                                    <div className="ps-file-icon"><FileText size={16} /></div>
+                                    <div className="ps-file-details">
+                                        <p className="ps-file-name" title={file.name}>{file.name}</p>
+                                        <p className="ps-file-meta">
+                                            {formatBytesCompact(file.size)} · {totalPages || pages.length} {totalPages === 1 ? 'page' : 'pages'}
+                                        </p>
                                     </div>
-                                ) : (
-                                    <div className="split-grid">
-                                        {pages.map((page, index) => (
-                                            <PageSelectionCard 
-                                                key={page.id} 
-                                                page={page} 
-                                                index={index}
-                                                totalPages={pages.length}
-                                                isSelected={selectedPages.has(page.pageNumber)}
-                                                onToggle={togglePageSelection}
-                                                onPreview={openEditor}
-                                                onSwap={(fromIdx, toIdx) => {
-                                                    if (toIdx < fromIdx) swapLeft(fromIdx);
-                                                    else swapRight(fromIdx);
-                                                }}
-                                                onDragStart={handleDragStart}
-                                                onDragOver={handleDragOver}
-                                                onDrop={handleDrop}
-                                                onDragEnd={handleDragEnd}
-                                                onPointerDown={handleMouseDown}
-                                                onPointerMove={handleMouseMove}
-                                                onPointerUp={handleMouseUp}
-                                                onPointerLeave={handleMouseLeave}
-                                                dragEnabled={dragEnabledIdx === index}
-                                                draggingIdx={draggingIdx}
-                                                dragOverIdx={dragOverIdx}
-                                            />
+                                    <button
+                                        type="button"
+                                        onClick={reset}
+                                        className="ps-file-remove-btn"
+                                        title="Remove file"
+                                        aria-label="Remove PDF file"
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section className="ps-preview-section">
+                            {loading && (
+                                <div className="ps-inline-progress" role="status" aria-live="polite">
+                                    <div className="ps-inline-progress-top">
+                                        <div className="ps-loader-head">
+                                            <span className="ps-loader-emblem" aria-hidden="true">
+                                                <FileText size={14} strokeWidth={2.2} />
+                                                <span className="ps-loader-scan" />
+                                            </span>
+                                            <div className="ps-loader-copy">
+                                                <span className="ps-loader-title">
+                                                    {loadingMeta.title || 'Rendering previews...'}
+                                                </span>
+                                                {loadingMeta.fileName && (
+                                                    <span className="ps-loader-file">{loadingMeta.fileName}</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <span className="ps-inline-progress-pct">{loadProgress}%</span>
+                                    </div>
+                                    <div className="ps-inline-track">
+                                        <div className="ps-inline-fill" style={{ width: `${Math.max(8, loadProgress)}%` }} />
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="ps-section-bar">
+                                <div className="ps-section-title-group">
+                                    <h2 className="ps-section-title">Pages</h2>
+                                    <span className="ps-count-badge">{selectedPages.size}/{pages.length}</span>
+                                </div>
+                                <div className="ps-toggle-group">
+                                    <button type="button" className={`ps-toggle-btn ${pages.length > 0 && selectedPages.size === pages.length ? 'active' : ''}`} onClick={selectAll}>All</button>
+                                    <button type="button" className={`ps-toggle-btn ${pages.length > 0 && selectedPages.size === 0 ? 'active' : ''}`} onClick={deselectAll}>None</button>
+                                    <button type="button" className="ps-toggle-btn" onClick={invertSelection}>Invert</button>
+                                </div>
+                            </div>
+
+                            <div className={`ps-preview-well ${activePageId ? 'is-sorting' : ''}`}>
+                                {pages.length === 0 && loading ? (
+                                    <div className="ps-pages-track" aria-label="Loading PDF page previews">
+                                        {Array.from({ length: Math.min(6, Math.max(3, pendingPageCount || 3)) }).map((_, idx) => (
+                                            <div key={`init-skel-${idx}`} className="ps-page-card ps-page-skeleton">
+                                                <div className="ps-thumb-box ps-skel-body">
+                                                    <span className="ps-skel-box ps-skel-overlay-box" />
+                                                    <div className="ps-skel-lines">
+                                                        <span />
+                                                        <span />
+                                                        <span className="short" />
+                                                    </div>
+                                                </div>
+                                                <div className="ps-card-footer">
+                                                    <span className="ps-skel-label" />
+                                                </div>
+                                            </div>
                                         ))}
                                     </div>
+                                ) : (
+                                    <DndContext
+                                        sensors={sensors}
+                                        collisionDetection={closestCenter}
+                                        onDragStart={handlePageDragStart}
+                                        onDragEnd={handlePageDragEnd}
+                                        modifiers={[restrictToHorizontalAxis]}
+                                    >
+                                        <SortableContext items={pages.map(p => p.id)} strategy={horizontalListSortingStrategy}>
+                                            <div className={`ps-pages-track ${activePageId ? 'dragging-active' : ''}`}>
+                                                {pages.map((page, index) => (
+                                                    <SortableSplitPageItem
+                                                        key={page.id}
+                                                        page={page}
+                                                        index={index}
+                                                        totalPages={pages.length}
+                                                        isSelected={selectedPages.has(page.pageNumber)}
+                                                        onToggle={togglePageSelection}
+                                                        onPreview={openEditor}
+                                                        onSwap={swapPages}
+                                                    />
+                                                ))}
+
+                                                {loading && Array.from({ length: Math.min(3, Math.max(1, pendingPageCount)) }).map((_, idx) => (
+                                                    <div key={`tail-skel-${idx}`} className="ps-page-card ps-page-skeleton">
+                                                        <div className="ps-thumb-box ps-skel-body">
+                                                            <span className="ps-skel-box ps-skel-overlay-box" />
+                                                            <div className="ps-skel-lines">
+                                                                <span />
+                                                                <span />
+                                                                <span className="short" />
+                                                            </div>
+                                                        </div>
+                                                        <div className="ps-card-footer">
+                                                            <span className="ps-skel-label" />
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </SortableContext>
+                                        <DragOverlay adjustScale={false} dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}>
+                                            {activePageId ? (() => {
+                                                const dragged = pages.find(p => p.id === activePageId);
+                                                if (!dragged) return null;
+                                                return (
+                                                    <div style={{ pointerEvents: 'none' }}>
+                                                        <div className="ps-page-card dragging" style={{ width: '132px', opacity: 0.92 }}>
+                                                            <div className="ps-thumb-box">
+                                                                <img
+                                                                    src={dragged.thumbnail}
+                                                                    alt=""
+                                                                    style={{ transform: `rotate(${dragged.rotation || 0}deg)` }}
+                                                                />
+                                                            </div>
+                                                            <div className="ps-card-footer">
+                                                                <span className="ps-page-num">P{dragged.pageNumber}</span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })() : null}
+                                        </DragOverlay>
+                                    </DndContext>
                                 )}
                             </div>
-                        </div>
-                    )}
-                </div>
+                        </section>
+                    </div>
 
-                {file && pages.length > 0 && (
-                    <aside className="merge-sidebar">
-                        <div className="status-card">
-                            <h4>Split Settings</h4>
-                            
-                            <div className="control-group">
-                                <label className="control-label-header">Page Ranges</label>
-                                <input 
-                                    type="text" 
-                                    className="soft-input-studio"
+                    <aside className="split-sidebar">
+                        <div className="ps-summary-card">
+                            <div className="ps-summary-head">
+                                <h3 className="ps-summary-title">Export</h3>
+                                <span className="ps-summary-count">{selectedPages.size} of {pages.length} pages</span>
+                            </div>
+
+                            <div className="ps-mode-tabs" role="tablist" aria-label="Split export format">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={exportMode === 'pdf'}
+                                    className={`ps-mode-tab ${exportMode === 'pdf' ? 'active' : ''}`}
+                                    onClick={() => setExportMode('pdf')}
+                                >
+                                    <FileText size={13} />
+                                    <span>Single PDF</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={exportMode === 'zip'}
+                                    className={`ps-mode-tab ${exportMode === 'zip' ? 'active' : ''}`}
+                                    onClick={() => setExportMode('zip')}
+                                >
+                                    <Split size={13} />
+                                    <span>Separate ZIP</span>
+                                </button>
+                            </div>
+
+                            <p className="ps-mode-hint">
+                                {exportMode === 'pdf'
+                                    ? 'Combines selected pages into 1 PDF file.'
+                                    : 'Saves each selected page as its own PDF inside a ZIP.'}
+                            </p>
+
+                            <div className="ps-field-group">
+                                <div className="ps-field-label-row">
+                                    <label className="ps-field-label" htmlFor="ps-range-input">Pages to split</label>
+                                    {pages.length > 0 && selectedPages.size < pages.length && (
+                                        <button type="button" onClick={selectAll} className="ps-field-quick-link">
+                                            Select all ({pages.length})
+                                        </button>
+                                    )}
+                                </div>
+                                <input
+                                    id="ps-range-input"
+                                    type="text"
                                     value={rangeInput}
                                     onChange={handleRangeInputChange}
                                     placeholder="e.g. 1-3, 5, 8-10"
-                                    style={{ borderRadius: 0 }}
+                                    className="ps-text-input"
                                 />
-                                <span className="help-text-sidebar">
-                                    Separate page numbers or ranges with commas.
-                                </span>
+                                {hasReversedPageRange(rangeInput) && (
+                                    <p className="ps-range-warning" style={{ color: '#b45309', fontSize: '0.78rem', marginTop: '0.35rem' }}>
+                                        Invalid reversed range: start page must be less than or equal to end page (e.g. 1-5).
+                                    </p>
+                                )}
                             </div>
 
-                            <div className="control-group" style={{ marginTop: '1.25rem' }}>
-                                <label className="control-label-header">Output Filename</label>
-                                <div style={{ display: 'flex', alignItems: 'center' }}>
-                                    <input 
-                                        type="text" 
-                                        className="soft-input-studio"
+                            <div className="ps-field-group">
+                                <label className="ps-field-label" htmlFor="ps-output-name">File name</label>
+                                <div className="ps-filename-row">
+                                    <input
+                                        id="ps-output-name"
+                                        type="text"
                                         value={outputName}
                                         onChange={(e) => setOutputName(e.target.value)}
-                                        placeholder="Enter name..."
-                                        style={{ borderRadius: 0, padding: '0.55rem 0.75rem', fontWeight: 'bold' }}
+                                        placeholder="split_document"
+                                        className="ps-filename-input"
                                     />
-                                    <span style={{ marginLeft: '0.5rem', fontSize: '0.75rem', fontWeight: 'bold', color: '#64748b' }}>.pdf/.zip</span>
+                                    <span className="ps-ext-badge">{exportMode === 'zip' ? '.zip' : '.pdf'}</span>
                                 </div>
                             </div>
 
-                            <div className="split-actions-container">
-                                <button 
-                                    className="btn-split-primary"
-                                    onClick={handleExtractSelected}
-                                    disabled={processing || selectedPages.size === 0}
-                                    style={{ background: '#f43f5e', border: 'none', color: 'white', borderRadius: 0 }}
+                            <div className="ps-export-actions">
+                                <button
+                                    type="button"
+                                    className={`ps-extract-btn ${processing ? 'is-processing' : ''}`}
+                                    onClick={() => (exportMode === 'pdf' ? handleExtractSelected() : handleSplitAllToZip(true))}
+                                    disabled={processing || loading || selectedPages.size === 0}
                                 >
                                     {processing ? (
-                                        <RotateCw className="spin" size={16} />
+                                        <>
+                                            <RotateCw className="spin" size={15} />
+                                            <span>{exportMode === 'zip' ? 'Creating ZIP...' : 'Creating PDF...'}</span>
+                                        </>
                                     ) : (
-                                        <><Download size={16} /> Extract Range as PDF</>
+                                        <>
+                                            <Download size={15} />
+                                            <span>
+                                                {exportMode === 'zip'
+                                                    ? `Download ZIP (${selectedPages.size})`
+                                                    : `Download PDF (${selectedPages.size})`}
+                                            </span>
+                                        </>
                                     )}
                                 </button>
 
-                                <button 
-                                    className="btn-split-secondary"
-                                    onClick={() => handleSplitAllToZip(true)}
-                                    disabled={processing || selectedPages.size === 0}
-                                    style={{ borderRadius: 0 }}
-                                >
-                                    {processing ? (
-                                        <RotateCw className="spin" size={16} />
-                                    ) : (
-                                        <><Split size={16} /> Split Selection into ZIP</>
-                                    )}
-                                </button>
+                                {exportMode === 'zip' && pages.length > 0 && selectedPages.size < pages.length && (
+                                    <button
+                                        type="button"
+                                        className="ps-zip-all-btn"
+                                        onClick={() => handleSplitAllToZip(false)}
+                                        disabled={processing || loading}
+                                    >
+                                        Split all {pages.length} pages into ZIP
+                                    </button>
+                                )}
 
-                                <button 
-                                    className="btn-split-tertiary"
-                                    onClick={() => handleSplitAllToZip(false)}
-                                    disabled={processing}
-                                    style={{ borderRadius: 0 }}
-                                >
-                                    {processing ? (
-                                        <RotateCw className="spin" size={16} />
-                                    ) : (
-                                        <><LayoutGrid size={16} /> Split All Pages into ZIP</>
-                                    )}
-                                </button>
+                                {selectedPages.size === 0 && (
+                                    <p className="ps-select-hint">Select at least 1 page to export</p>
+                                )}
                             </div>
                         </div>
                     </aside>
-                )}
-            </div>
+                </div>
+            )}
 
-            {error && (
+            {error && createPortal(
                 <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="error-toast">
                     <AlertCircle color="#ef4444" size={20} />
                     <span>{error}</span>
                     <button onClick={() => setError(null)} className="toast-close-btn"><X size={18} /></button>
-                </motion.div>
+                </motion.div>,
+                document.body
             )}
 
-            {success && (
+            {success && createPortal(
                 <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="success-toast">
                     <Check color="white" size={20} />
                     <span>{success}</span>
-                </motion.div>
+                </motion.div>,
+                document.body
             )}
 
             {createPortal(
@@ -1024,19 +1410,26 @@ const PdfSplit = () => {
                                     {/* Left Side: Preview Area */}
                                     <div className="editor-preview-area">
                                         <div className="preview-header">
-                                            <button onClick={() => setPreviewPage(null)} className="btn-back-main">
-                                                <ChevronLeft size={20} /> <span className="hide-on-mobile">Back</span><span className="show-on-mobile">Cancel</span>
+                                            <button type="button" onClick={() => setPreviewPage(null)} className="btn-back-main">
+                                                <ChevronLeft size={18} />
+                                                <span>Back</span>
                                             </button>
-                                            <span className="page-title">Editing Page {previewPage.pageNumber}</span>
+                                            <div className="pe-title-group">
+                                                <span className="page-title">Page {previewPage.pageNumber}</span>
+                                                <span className="pe-page-sub">of {pages.length}</span>
+                                            </div>
                                             <div className="header-actions">
-                                                <button 
-                                                    onClick={applyToAllPages} 
+                                                <button
+                                                    type="button"
+                                                    onClick={applyToAllPages}
                                                     className="btn-apply-all-header"
                                                     title="Apply Current Settings to All Pages"
                                                 >
                                                     Apply to All
                                                 </button>
-                                                <button onClick={saveEdit} className="btn-save-top">Apply <span className="hide-on-mobile">Changes</span></button>
+                                                <button type="button" onClick={saveEdit} className="btn-save-top">
+                                                    Apply
+                                                </button>
                                             </div>
                                         </div>
 
@@ -1056,7 +1449,6 @@ const PdfSplit = () => {
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
                                                     overflow: 'hidden',
-                                                    // Calculate dynamic aspect ratio based on rotation
                                                     aspectRatio: (editConfig.rotation % 180 === 0)
                                                         ? `${previewPage.width} / ${previewPage.height}`
                                                         : `${previewPage.height} / ${previewPage.width}`,
@@ -1077,7 +1469,7 @@ const PdfSplit = () => {
                                                     position: 'relative'
                                                 }}>
                                                     <img
-                                                        src={previewPage.thumbnail}
+                                                        src={editorHiResUrl || previewPage.thumbnail}
                                                         alt="Editor"
                                                         draggable="false"
                                                         style={{
@@ -1101,19 +1493,16 @@ const PdfSplit = () => {
                                                                 height: `${editConfig.crop.h}%`
                                                             }}
                                                         >
-
                                                             <div className="crop-grid-line-h h1" />
                                                             <div className="crop-grid-line-h h2" />
                                                             <div className="crop-grid-line-v v1" />
                                                             <div className="crop-grid-line-v v2" />
 
                                                             <div className="crop-handles">
-                                                                {/* Corner Handles */}
                                                                 <div className="handle tl" onPointerDown={(e) => handleCropPointerDown(e, 'tl')} />
                                                                 <div className="handle tr" onPointerDown={(e) => handleCropPointerDown(e, 'tr')} />
                                                                 <div className="handle bl" onPointerDown={(e) => handleCropPointerDown(e, 'bl')} />
                                                                 <div className="handle br" onPointerDown={(e) => handleCropPointerDown(e, 'br')} />
-                                                                {/* Edge Handles */}
                                                                 <div className="handle t" onPointerDown={(e) => handleCropPointerDown(e, 't')} />
                                                                 <div className="handle b" onPointerDown={(e) => handleCropPointerDown(e, 'b')} />
                                                                 <div className="handle l" onPointerDown={(e) => handleCropPointerDown(e, 'l')} />
@@ -1124,69 +1513,78 @@ const PdfSplit = () => {
                                                 )}
                                             </div>
                                         </div>
-
-                                        {/* Mobile Zoom/Rotation Toolbar (visible only on mobile) */}
-                                        <div className="mobile-toolbar">
-                                            <button onClick={() => setEditConfig(c => ({ ...c, zoom: Math.max(c.zoom - 0.2, 0.5) }))} title="Zoom Out"><ZoomOut size={18} /></button>
-                                            <button onClick={() => setEditConfig(c => ({ ...c, zoom: Math.min(c.zoom + 0.2, 3) }))} title="Zoom In"><ZoomIn size={18} /></button>
-                                            <button onClick={() => setEditConfig(c => ({ ...c, rotation: c.rotation + 90 }))} title="Rotate"><RotateCw size={18} /></button>
-                                            <button onClick={() => setEditConfig(c => ({ ...c, flipH: !c.flipH }))} title="Flip Horizontal"><FlipHorizontal size={18} /></button>
-                                            <button onClick={() => setEditConfig(c => ({ ...c, flipV: !c.flipV }))} title="Flip Vertical"><FlipVertical size={18} /></button>
-                                            <button onClick={() => setIsCropping(!isCropping)} className={isCropping ? 'active' : ''} title="Crop"><Crop size={18} /></button>
-                                        </div>
                                     </div>
 
-                                    {/* Right Side: Sidebar Controls */}
+                                    {/* Right Side: Light Clean Sidebar Controls */}
                                     <aside className="editor-sidebar">
                                         <div className="sidebar-header">
-                                            <h3>Page Settings</h3>
-                                            <p>Page {previewPage.pageNumber} of {pages.length}</p>
+                                            <h3>Edit Page</h3>
+                                            <p>Rotate, flip, or crop Page {previewPage.pageNumber}</p>
                                         </div>
 
                                         <div className="sidebar-content">
                                             <div className="control-group">
-                                                <label>Transformation</label>
+                                                <label>Transform</label>
                                                 <div className="tool-grid">
-                                                    <button onClick={() => setEditConfig(c => ({ ...c, rotation: c.rotation + 90 }))} className="sidebar-tool" title="Rotate Clockwise">
-                                                        <RotateCw size={18} />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditConfig(c => ({ ...c, rotation: c.rotation + 90 }))}
+                                                        className={`sidebar-tool ${editConfig.rotation % 360 !== 0 ? 'is-active' : ''}`}
+                                                        title="Rotate 90°"
+                                                    >
+                                                        <RotateCw size={16} />
                                                         <span>Rotate</span>
                                                     </button>
-                                                    <button onClick={() => setEditConfig(c => ({ ...c, flipH: !c.flipH }))} className="sidebar-tool" title="Flip Horizontal">
-                                                        <FlipHorizontal size={18} />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditConfig(c => ({ ...c, flipH: !c.flipH }))}
+                                                        className={`sidebar-tool ${editConfig.flipH ? 'is-active' : ''}`}
+                                                        title="Flip Horizontal"
+                                                    >
+                                                        <FlipHorizontal size={16} />
                                                         <span>Flip H</span>
                                                     </button>
-                                                    <button onClick={() => setEditConfig(c => ({ ...c, flipV: !c.flipV }))} className="sidebar-tool" title="Flip Vertical">
-                                                        <FlipVertical size={18} />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditConfig(c => ({ ...c, flipV: !c.flipV }))}
+                                                        className={`sidebar-tool ${editConfig.flipV ? 'is-active' : ''}`}
+                                                        title="Flip Vertical"
+                                                    >
+                                                        <FlipVertical size={16} />
                                                         <span>Flip V</span>
                                                     </button>
                                                 </div>
                                             </div>
 
                                             <div className="control-group">
-                                                <label>View & Zoom</label>
-                                                <div className="zoom-row">
-                                                    <div className="zoom-controls">
-                                                        <button onClick={() => setEditConfig(c => ({ ...c, zoom: Math.max(c.zoom - 0.2, 0.5) }))} className="zoom-btn" title="Zoom Out"><ZoomOut size={14} /></button>
-                                                        <div className="zoom-value">{Math.round(editConfig.zoom * 100)}%</div>
-                                                        <button onClick={() => setEditConfig(c => ({ ...c, zoom: Math.min(c.zoom + 0.2, 3) }))} className="zoom-btn" title="Zoom In"><ZoomIn size={14} /></button>
-                                                    </div>
-                                                    <button onClick={() => setEditConfig(c => ({ ...c, zoom: 1 }))} className="btn-reset-view">Reset View</button>
+                                                <div className="pe-label-row">
+                                                    <label>Zoom</label>
+                                                    {editConfig.zoom !== 1 && (
+                                                        <button type="button" onClick={() => setEditConfig(c => ({ ...c, zoom: 1 }))} className="btn-reset-view">Reset</button>
+                                                    )}
+                                                </div>
+                                                <div className="zoom-controls">
+                                                    <button type="button" onClick={() => setEditConfig(c => ({ ...c, zoom: Math.max(c.zoom - 0.2, 0.5) }))} className="zoom-btn" title="Zoom Out"><ZoomOut size={14} /></button>
+                                                    <div className="zoom-value">{Math.round(editConfig.zoom * 100)}%</div>
+                                                    <button type="button" onClick={() => setEditConfig(c => ({ ...c, zoom: Math.min(c.zoom + 0.2, 3) }))} className="zoom-btn" title="Zoom In"><ZoomIn size={14} /></button>
                                                 </div>
                                             </div>
 
                                             <div className="control-group">
-                                                <label>Advanced Edits</label>
+                                                <label>Crop</label>
                                                 <div className="crop-row">
                                                     <button
+                                                        type="button"
                                                         onClick={() => setIsCropping(!isCropping)}
                                                         className={`btn-sidebar-action ${isCropping ? 'active' : ''}`}
                                                     >
-                                                        <Crop size={18} />
-                                                        <span>{isCropping ? 'Disable Crop' : 'Crop Page'}</span>
+                                                        <Crop size={15} />
+                                                        <span>{isCropping ? 'Done Cropping' : 'Crop Area'}</span>
                                                     </button>
                                                     {isCropping && (
-                                                        <button 
-                                                            onClick={() => setEditConfig(c => ({ ...c, crop: { x: 0, y: 0, w: 100, h: 100 } }))} 
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEditConfig(c => ({ ...c, crop: { x: 0, y: 0, w: 100, h: 100 } }))}
                                                             className="btn-reset-crop"
                                                         >
                                                             Reset Crop
@@ -1194,21 +1592,21 @@ const PdfSplit = () => {
                                                     )}
                                                 </div>
                                             </div>
-
-                                            <div className="control-group" style={{ marginTop: 'auto', paddingTop: '1rem', borderTop: '1px dashed #e2e8f0' }}>
-                                                <button 
-                                                    onClick={applyToAllPages}
-                                                    className="btn-apply-all"
-                                                    title="Apply current rotation, flips, and crop settings to all pages"
-                                                >
-                                                    <Copy size={16} /> Apply Settings to All Pages
-                                                </button>
-                                            </div>
                                         </div>
 
                                         <div className="sidebar-footer">
-                                            <button onClick={() => setPreviewPage(null)} className="btn-sidebar-cancel">Cancel</button>
-                                            <button onClick={saveEdit} className="btn-sidebar-save">Apply Changes</button>
+                                            <button
+                                                type="button"
+                                                onClick={applyToAllPages}
+                                                className="btn-sidebar-cancel"
+                                                title="Apply current rotation, flips, and crop to all pages"
+                                            >
+                                                <Copy size={14} />
+                                                <span>All Pages</span>
+                                            </button>
+                                            <button type="button" onClick={saveEdit} className="btn-sidebar-save">
+                                                Apply Changes
+                                            </button>
                                         </div>
                                     </aside>
                                 </div>
@@ -1219,350 +1617,7 @@ const PdfSplit = () => {
                 document.body
             )}
 
-            {createPortal(
-                <AnimatePresence>
-                    {modalProps && (
-                        <motion.div 
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="upload-progress-overlay"
-                        >
-                            <motion.div 
-                                initial={{ scale: 0.9, y: 20 }}
-                                animate={{ scale: 1, y: 0 }}
-                                exit={{ scale: 0.9, y: 20 }}
-                                className="upload-progress-card"
-                            >
-                                <div className="progress-glow-effect"></div>
-                                <div className="premium-loader-spinner">
-                                    <div className="spinner-outer-ring"></div>
-                                    <div className="spinner-inner-ring"></div>
-                                    <div className="spinner-pulse-center">
-                                        {loading ? (
-                                            <Upload size={20} className="pulse-icon animate-pulse" />
-                                        ) : (
-                                            <Scissors size={20} className="pulse-icon" />
-                                        )}
-                                    </div>
-                                </div>
-                                <h3>{modalProps.title}</h3>
-                                <p className="progress-status-msg">{modalProps.subtitle}</p>
-                                
-                                <div className="premium-progress-wrapper">
-                                    <div className="progress-bar-container">
-                                        <div 
-                                            className="progress-bar-fill" 
-                                            style={{ width: `${modalProps.progress}%` }}
-                                        >
-                                            <div className="progress-bar-glow-tip"></div>
-                                        </div>
-                                    </div>
-                                    <div className="progress-metrics-row">
-                                        <span className="progress-percentage-label">{modalProps.progress}%</span>
-                                        <span className="estimated-time-label">
-                                            {modalProps.progress > 0 ? `Est. remaining: ${Math.ceil((100 - modalProps.progress) * 0.15)}s` : 'Analyzing pages...'}
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div className="progress-steps-list">
-                                    {modalProps.steps.map((step) => (
-                                        <div key={step.id} className={`step-item ${step.status}`}>
-                                            <span className="step-bullet">
-                                                {step.status === 'completed' ? '✓' : step.status === 'active' ? '↻' : '●'}
-                                            </span>
-                                            <span className="step-text">{step.label}</span>
-                                        </div>
-                                    ))}
-                                </div>
-                            </motion.div>
-                        </motion.div>
-                    )}
-                </AnimatePresence>,
-                document.body
-            )}
-
             <style>{`
-                /* Premium 0-100% Uploading Screen Styles */
-                .upload-progress-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.75);
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
-                    z-index: 200000;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 1.5rem;
-                }
-
-                .upload-progress-card {
-                    background: rgba(255, 255, 255, 0.98);
-                    border: 1px solid rgba(244, 63, 94, 0.15);
-                    padding: 2.5rem 2rem;
-                    width: 100%;
-                    max-width: 400px;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    text-align: center;
-                    box-shadow: 0 25px 50px -12px rgba(244, 63, 94, 0.12), 0 0 40px rgba(255, 255, 255, 0.6) inset;
-                    border-radius: 0;
-                    position: relative;
-                    overflow: hidden;
-                    box-sizing: border-box;
-                }
-
-                .progress-glow-effect {
-                    position: absolute;
-                    top: -50px;
-                    left: -50px;
-                    width: 150px;
-                    height: 150px;
-                    background: radial-gradient(circle, rgba(244, 63, 94, 0.1) 0%, transparent 70%);
-                    pointer-events: none;
-                    z-index: 0;
-                }
-
-                .premium-loader-spinner {
-                    position: relative;
-                    width: 72px;
-                    height: 72px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 1.5rem;
-                    z-index: 1;
-                }
-
-                .spinner-outer-ring {
-                    position: absolute;
-                    inset: 0;
-                    border: 3px solid rgba(244, 63, 94, 0.1);
-                    border-top: 3px solid #f43f5e;
-                    border-radius: 50%;
-                    animation: spin 1.2s cubic-bezier(0.5, 0.1, 0.4, 0.9) infinite;
-                }
-
-                .spinner-inner-ring {
-                    position: absolute;
-                    inset: 6px;
-                    border: 2px dashed rgba(244, 63, 94, 0.2);
-                    border-bottom: 2px solid #fb7185;
-                    border-radius: 50%;
-                    animation: spin-reverse 2s linear infinite;
-                }
-
-                .spinner-pulse-center {
-                    width: 44px;
-                    height: 44px;
-                    background: #ffe4e6;
-                    color: #f43f5e;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    box-shadow: 0 0 15px rgba(244, 63, 94, 0.25);
-                    animation: pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-                }
-
-                @keyframes spin {
-                    0% { transform: rotate(0deg); }
-                    100% { transform: rotate(360deg); }
-                }
-
-                @keyframes spin-reverse {
-                    0% { transform: rotate(360deg); }
-                    100% { transform: rotate(0deg); }
-                }
-
-                @keyframes pulse-ring {
-                    0%, 100% { transform: scale(1); box-shadow: 0 0 15px rgba(244, 63, 94, 0.25); }
-                    50% { transform: scale(1.05); box-shadow: 0 0 25px rgba(244, 63, 94, 0.4); }
-                }
-
-                .upload-progress-card h3 {
-                    margin: 0 0 0.5rem 0;
-                    font-size: 1.25rem;
-                    font-weight: 800;
-                    color: #0f172a;
-                    letter-spacing: -0.02em;
-                    z-index: 1;
-                }
-
-                .progress-status-msg {
-                    font-size: 0.8rem;
-                    color: #64748b;
-                    font-weight: 500;
-                    margin: 0 0 1.75rem 0;
-                    height: 1.2rem;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                    width: 100%;
-                    z-index: 1;
-                }
-
-                .premium-progress-wrapper {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.5rem;
-                    margin-bottom: 1.75rem;
-                    z-index: 1;
-                }
-
-                .progress-bar-container {
-                    width: 100%;
-                    height: 8px;
-                    background: #f1f5f9;
-                    border-radius: 0;
-                    overflow: hidden;
-                    position: relative;
-                }
-
-                .progress-bar-fill {
-                    height: 100%;
-                    background: linear-gradient(90deg, #f43f5e 0%, #fb7185 100%);
-                    transition: width 0.1s linear;
-                    border-radius: 0;
-                    position: relative;
-                }
-
-                .progress-bar-glow-tip {
-                    position: absolute;
-                    right: 0;
-                    top: 0;
-                    height: 100%;
-                    width: 12px;
-                    background: white;
-                    filter: blur(2px);
-                    opacity: 0.5;
-                    animation: glow-pulse 1.5s infinite;
-                }
-
-                @keyframes glow-pulse {
-                    0%, 100% { opacity: 0.3; }
-                    50% { opacity: 0.7; }
-                }
-
-                .progress-metrics-row {
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    font-size: 0.75rem;
-                    font-weight: 600;
-                }
-
-                .progress-percentage-label {
-                    color: #f43f5e;
-                    font-size: 1.1rem;
-                    font-weight: 900;
-                    font-family: monospace;
-                }
-
-                .estimated-time-label {
-                    color: #94a3b8;
-                }
-
-                .progress-steps-list {
-                    width: 100%;
-                    border-top: 1px solid #f1f5f9;
-                    padding-top: 1.25rem;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.75rem;
-                    text-align: left;
-                    z-index: 1;
-                }
-
-                .step-item {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    font-size: 0.78rem;
-                    color: #94a3b8;
-                    font-weight: 600;
-                    transition: all 0.3s ease;
-                }
-
-                .step-item.active {
-                    color: #f43f5e;
-                }
-
-                .step-item.completed {
-                    color: #10b981;
-                }
-
-                .step-bullet {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    width: 16px;
-                    height: 16px;
-                    font-size: 0.7rem;
-                    border-radius: 50%;
-                }
-
-                .step-item.completed .step-bullet {
-                    background: #d1fae5;
-                    color: #10b981;
-                    font-weight: bold;
-                }
-
-                .step-item.active .step-bullet {
-                    background: #ffe4e6;
-                    color: #f43f5e;
-                    animation: rotate-bullet 2s linear infinite;
-                }
-
-                .step-item.pending .step-bullet {
-                    background: #f1f5f9;
-                    color: #94a3b8;
-                }
-
-                @keyframes rotate-bullet {
-                    0% { transform: rotate(0deg); }
-                    100% { transform: rotate(360deg); }
-                }
-                
-                .pdf-split-container {
-                    padding-top: 1rem;
-                }
-                .compact-header-row {
-                    padding: 0.65rem 1.25rem;
-                    margin-bottom: 1.25rem;
-                }
-                .btn-back-compact, .btn-clear-compact {
-                    width: 32px;
-                    height: 32px;
-                    padding: 0 !important;
-                    margin: 0 !important;
-                    border: none;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .studio-title {
-                    font-size: 1.05rem;
-                    font-weight: 900;
-                    color: #1e293b;
-                    margin: 0;
-                    line-height: 1;
-                    display: inline-flex;
-                    align-items: center;
-                }
-                .control-label-header {
-                    font-size: 0.72rem;
-                    text-transform: uppercase;
-                    color: #64748b;
-                    font-weight: 800;
-                    margin-bottom: 0.5rem;
-                    display: block;
-                }
-
                 /* Editor Overlay & Modal */
                 body.body-editor-active .nav-header,
                 body.body-editor-active .bottom-nav,
@@ -1570,26 +1625,26 @@ const PdfSplit = () => {
                     display: none !important;
                 }
 
-                .editor-overlay { 
-                    position: fixed; 
-                    inset: 0; 
-                    background: rgba(2, 6, 23, 0.85); 
-                    backdrop-filter: blur(12px);
-                    display: flex; 
-                    align-items: center; 
-                    justify-content: center; 
-                    z-index: 10000; 
-                    padding: 0; 
+                .editor-overlay {
+                    position: fixed;
+                    inset: 0;
+                    background: rgba(15, 23, 42, 0.42);
+                    backdrop-filter: blur(10px);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    z-index: 10000;
+                    padding: 0;
                     overflow: hidden;
                 }
-                
-                .editor-modal { 
-                    width: 100%; 
+
+                .editor-modal {
+                    width: 100%;
                     height: 100%;
-                    background: #0f172a;
+                    background: #f8fafc;
                     display: flex;
                     flex-direction: column;
-                    animation: modalScaleUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+                    animation: modalScaleUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
                 }
 
                 @keyframes modalScaleUp {
@@ -1604,12 +1659,11 @@ const PdfSplit = () => {
                     width: 100%;
                 }
 
-                /* Left Side: Preview */
                 .editor-preview-area {
                     flex: 1;
                     display: flex;
                     flex-direction: column;
-                    background: #090d16;
+                    background: linear-gradient(135deg, #f8fafc 0%, rgb(255, 247, 240) 100%);
                     position: relative;
                     overflow: hidden;
                     min-height: 0;
@@ -1617,87 +1671,99 @@ const PdfSplit = () => {
 
                 .preview-header {
                     display: flex;
-                    padding: 0.8rem 1.5rem;
-                    background: #0f172a;
-                    border-bottom: 1px solid #1e293b;
+                    padding: 0.65rem 1.2rem;
+                    background: rgba(255, 255, 255, 0.94);
+                    backdrop-filter: blur(12px);
+                    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
                     align-items: center;
                     justify-content: space-between;
-                    box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+                    gap: 0.75rem;
                     z-index: 100;
                 }
 
                 .btn-back-main {
-                    display: flex;
+                    display: inline-flex;
                     align-items: center;
-                    gap: 6px;
+                    gap: 0.25rem;
                     background: transparent;
-                    border: 1px solid #334155;
-                    border-radius: 0;
-                    padding: 0.4rem 0.8rem;
-                    color: #94a3b8;
-                    font-weight: 700;
+                    border: none;
+                    border-radius: 999px;
+                    padding: 0.35rem 0.5rem 0.35rem 0.2rem;
+                    color: #334155;
+                    font-weight: 550;
                     cursor: pointer;
-                    font-size: 0.75rem;
-                    transition: all 0.2s;
+                    font-size: 0.82rem;
+                    transition: color 0.16s ease, transform 0.16s ease;
                 }
                 .btn-back-main:hover {
-                    color: white;
-                    border-color: #cbd5e1;
-                    background: rgba(255,255,255,0.05);
+                    color: #f97316;
+                    transform: translateX(-1px);
                 }
 
+                .pe-title-group {
+                    display: inline-flex;
+                    align-items: baseline;
+                    gap: 0.35rem;
+                }
                 .page-title {
-                    font-weight: 800;
-                    color: white;
-                    font-size: 0.85rem;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
+                    font-weight: 600;
+                    color: #0f172a;
+                    font-size: 0.9rem;
+                }
+                .pe-page-sub {
+                    font-size: 0.76rem;
+                    font-weight: 450;
+                    color: #64748b;
                 }
 
                 .header-actions {
                     display: flex;
-                    gap: 0.5rem;
+                    gap: 0.45rem;
+                    align-items: center;
                 }
 
-                .btn-save-top, .btn-apply-all-header {
-                    background: #f43f5e;
-                    color: white;
-                    border: none;
-                    padding: 0.4rem 0.8rem;
-                    border-radius: 0;
-                    font-weight: 700;
+                .btn-apply-all-header {
+                    background: rgba(255, 247, 237, 0.95);
+                    color: #f97316;
+                    border: 1px solid rgba(249, 115, 22, 0.24);
+                    padding: 0.38rem 0.8rem;
+                    border-radius: 999px;
+                    font-weight: 550;
                     cursor: pointer;
                     font-size: 0.75rem;
-                    transition: all 0.2s;
-                }
-                .btn-save-top:hover {
-                    background: #e11d48;
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.3);
-                }
-                .btn-apply-all-header {
-                    background: transparent;
-                    color: #cbd5e1;
-                    border: 1px solid #334155;
+                    transition: transform 0.15s ease, box-shadow 0.15s ease;
                 }
                 .btn-apply-all-header:hover {
-                    color: white;
-                    border-color: #cbd5e1;
-                    background: rgba(255,255,255,0.05);
+                    transform: translateY(-1px);
+                    box-shadow: 0 4px 10px -4px rgba(249, 115, 22, 0.2);
+                }
+                .btn-save-top {
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
+                    border: none;
+                    padding: 0.4rem 0.95rem;
+                    border-radius: 999px;
+                    font-weight: 550;
+                    cursor: pointer;
+                    font-size: 0.76rem;
+                    box-shadow: 0 6px 14px -6px rgba(249, 115, 22, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    transition: transform 0.15s ease, box-shadow 0.15s ease;
+                }
+                .btn-save-top:hover {
+                    transform: translateY(-1px);
+                    box-shadow: 0 8px 18px -6px rgba(249, 115, 22, 0.5);
                 }
 
                 .preview-canvas-container {
                     flex: 1;
-                    padding: 2rem;
+                    padding: 1.75rem;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     overflow: hidden;
-                    background-color: #090d16;
-                    background-image: 
-                        radial-gradient(#1e293b 1px, transparent 1px),
-                        radial-gradient(#1e293b 1px, transparent 1px);
+                    background: linear-gradient(135deg, #f8fafc 0%, rgb(255, 247, 240) 100%);
+                    background-image: radial-gradient(rgba(148, 163, 184, 0.24) 1px, transparent 1px);
                     background-size: 20px 20px;
-                    background-position: 0 0, 10px 10px;
                     min-height: 0;
                 }
 
@@ -1705,1007 +1771,1555 @@ const PdfSplit = () => {
                     max-width: 100%;
                     max-height: 100%;
                     background: transparent;
-                    box-shadow: none;
-                    border: none;
+                    box-shadow: 0 22px 46px -14px rgba(15, 23, 42, 0.22);
+                    border: 1px solid rgba(15, 23, 42, 0.08);
                 }
 
                 .crop-viewport img {
-                    background: transparent;
-                    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-                    border: 1px solid rgba(255, 255, 255, 0.1);
+                    background: #ffffff;
                     border-radius: 0;
                 }
 
-                /* Right Side: Sidebar */
+                /* Right Side: Clean Light Sidebar */
                 .editor-sidebar {
-                    width: 320px;
-                    background: #090d16;
-                    border-left: 1px solid #1e293b;
+                    width: 296px;
+                    background: #ffffff;
+                    border-left: 1px solid rgba(15, 23, 42, 0.08);
                     display: flex;
                     flex-direction: column;
                     z-index: 10;
-                    box-shadow: -5px 0 20px rgba(0,0,0,0.15);
+                    box-shadow: -8px 0 24px -16px rgba(15, 23, 42, 0.12);
                 }
 
                 .sidebar-header {
-                    padding: 1rem 1.25rem;
-                    border-bottom: 1px solid #1e293b;
+                    padding: 1rem 1.2rem;
+                    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
                 }
-
                 .sidebar-header h3 {
                     margin: 0;
-                    font-size: 0.9rem;
-                    font-weight: 900;
-                    color: white;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
+                    font-size: 0.92rem;
+                    font-weight: 600;
+                    color: #0f172a;
                 }
-
                 .sidebar-header p {
-                    margin: 0.25rem 0 0 0;
+                    margin: 0.2rem 0 0;
                     font-size: 0.72rem;
                     color: #64748b;
-                    font-weight: 700;
+                    font-weight: 450;
                 }
 
                 .sidebar-content {
                     flex: 1;
-                    padding: 1.25rem;
+                    padding: 1.15rem 1.2rem;
                     overflow-y: auto;
                     display: flex;
                     flex-direction: column;
-                    gap: 1.5rem;
+                    gap: 1.25rem;
                 }
 
                 .control-group {
                     display: flex;
                     flex-direction: column;
-                    gap: 0.6rem;
+                    gap: 0.5rem;
                 }
-
                 .control-group label {
-                    font-size: 0.65rem;
-                    font-weight: 800;
-                    text-transform: uppercase;
-                    letter-spacing: 0.08em;
-                    color: #64748b;
+                    font-size: 0.7rem;
+                    font-weight: 550;
+                    color: #475569;
+                }
+                .pe-label-row {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
                 }
 
                 .tool-grid {
                     display: grid;
                     grid-template-columns: repeat(3, 1fr);
-                    gap: 0.5rem;
+                    gap: 0.48rem;
                 }
 
                 .sidebar-tool {
                     display: flex;
                     flex-direction: column;
                     align-items: center;
-                    gap: 0.4rem;
-                    padding: 0.75rem 0.35rem;
-                    background: #0f172a;
-                    border: 1px solid #1e293b;
-                    border-radius: 0;
-                    color: #cbd5e1;
+                    gap: 0.35rem;
+                    padding: 0.7rem 0.35rem;
+                    background: #f8fafc;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-radius: 13px;
+                    color: #334155;
                     cursor: pointer;
-                    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+                    transition: all 0.18s ease;
                 }
-
-                .sidebar-tool:hover {
-                    background: #1e293b;
-                    border-color: #f43f5e;
-                    color: #f43f5e;
+                .sidebar-tool:hover,
+                .sidebar-tool.is-active {
+                    background: rgba(255, 247, 237, 0.98);
+                    border-color: rgba(249, 115, 22, 0.35);
+                    color: #f97316;
                 }
-
                 .sidebar-tool span {
-                    font-size: 0.62rem;
-                    font-weight: 800;
-                    color: #94a3b8;
-                    text-transform: uppercase;
-                    letter-spacing: 0.03em;
+                    font-size: 0.68rem;
+                    font-weight: 550;
+                    color: inherit;
                 }
-                
-                .zoom-row { display: flex; flex-direction: column; gap: 0.5rem; }
-                .crop-row { display: flex; flex-direction: column; gap: 0.5rem; }
+
+                .crop-row { display: flex; flex-direction: column; gap: 0.45rem; }
 
                 .zoom-controls {
                     display: flex;
                     align-items: center;
-                    background: #0f172a;
-                    border: 1px solid #1e293b;
-                    border-radius: 0;
-                    padding: 0.3rem;
+                    background: #f8fafc;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-radius: 13px;
+                    padding: 0.25rem;
                 }
-
                 .zoom-btn {
                     width: 32px;
                     height: 32px;
                     border: none;
-                    background: #1e293b;
-                    border-radius: 0;
-                    color: #cbd5e1;
+                    background: #ffffff;
+                    border-radius: 10px;
+                    color: #334155;
                     cursor: pointer;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    transition: all 0.2s;
+                    box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.1);
+                    transition: all 0.16s ease;
                 }
                 .zoom-btn:hover {
-                    background: #f43f5e;
-                    color: white;
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
                 }
-
                 .zoom-value {
                     flex: 1;
                     text-align: center;
                     font-size: 0.8rem;
-                    font-weight: 900;
-                    color: white;
-                    font-family: monospace;
+                    font-weight: 600;
+                    font-variant-numeric: tabular-nums;
+                    color: #0f172a;
                 }
-
                 .btn-reset-view {
                     background: transparent;
                     border: none;
-                    font-size: 0.65rem;
-                    color: #f43f5e;
-                    font-weight: 800;
+                    font-size: 0.68rem;
+                    color: #f97316;
+                    font-weight: 550;
                     cursor: pointer;
-                    text-align: left;
                     padding: 0;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    width: max-content;
-                    transition: color 0.2s;
-                }
-                .btn-reset-view:hover {
-                    color: #e11d48;
                 }
 
                 .btn-sidebar-action {
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    gap: 0.5rem;
-                    padding: 0.65rem;
-                    background: #0f172a;
-                    border: 1px solid #1e293b;
-                    border-radius: 0;
-                    font-weight: 800;
-                    color: #cbd5e1;
+                    gap: 0.45rem;
+                    padding: 0.62rem 0.75rem;
+                    background: #f8fafc;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-radius: 13px;
+                    font-weight: 550;
+                    color: #334155;
                     cursor: pointer;
-                    font-size: 0.75rem;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    transition: all 0.2s;
+                    font-size: 0.76rem;
+                    transition: all 0.18s ease;
                 }
                 .btn-sidebar-action:hover {
-                    border-color: #f43f5e;
-                    color: #f43f5e;
-                    background: rgba(244, 63, 94, 0.02);
+                    border-color: rgba(249, 115, 22, 0.35);
+                    color: #f97316;
+                    background: rgba(255, 247, 237, 0.95);
                 }
-
                 .btn-sidebar-action.active {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
-                    color: white;
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    border-color: transparent;
+                    color: #ffffff;
+                    box-shadow: 0 6px 14px -6px rgba(249, 115, 22, 0.42);
                 }
-
-                .crop-sidebar-info {
-                    padding: 0.75rem;
-                    background: #0f172a;
-                    border: 1px solid #1e293b;
-                    border-radius: 0;
-                    font-size: 0.7rem;
-                    color: #94a3b8;
-                    line-height: 1.45;
-                }
-
                 .btn-reset-crop {
-                    margin-top: 0.5rem;
-                    background: transparent;
-                    border: 1px solid #334155;
-                    padding: 5px 10px;
-                    border-radius: 0;
-                    font-size: 0.68rem;
-                    color: #cbd5e1;
-                    font-weight: 700;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.1);
+                    padding: 0.48rem 0.75rem;
+                    border-radius: 11px;
+                    font-size: 0.72rem;
+                    color: #475569;
+                    font-weight: 550;
                     cursor: pointer;
                     width: 100%;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    transition: all 0.2s;
+                    transition: all 0.16s ease;
                 }
                 .btn-reset-crop:hover {
-                    border-color: #cbd5e1;
-                    color: white;
-                    background: rgba(255,255,255,0.02);
-                }
-
-                .btn-apply-all {
-                    background: transparent;
-                    border: 1px solid #334155;
-                    padding: 0.65rem;
-                    border-radius: 0;
-                    font-size: 0.72rem;
-                    color: #cbd5e1;
-                    font-weight: 800;
-                    cursor: pointer;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.5rem;
-                    transition: all 0.2s;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    width: 100%;
-                }
-                .btn-apply-all:hover {
-                    background: rgba(244, 63, 94, 0.05);
-                    border-color: #f43f5e;
-                    color: #f43f5e;
+                    border-color: rgba(249, 115, 22, 0.32);
+                    color: #f97316;
                 }
 
                 .sidebar-footer {
-                    padding: 1rem 1.25rem;
-                    border-top: 1px solid #1e293b;
+                    padding: 0.9rem 1.2rem;
+                    border-top: 1px solid rgba(15, 23, 42, 0.06);
                     display: flex;
-                    flex-direction: row;
-                    gap: 0.75rem;
-                    background: #090d16;
+                    gap: 0.55rem;
+                    background: #ffffff;
                 }
-
-                .btn-sidebar-save {
-                    flex: 1.3;
-                    background: #f43f5e;
-                    color: white;
-                    border: none;
-                    padding: 0.75rem;
-                    border-radius: 0;
-                    font-weight: 800;
-                    cursor: pointer;
-                    font-size: 0.78rem;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    transition: all 0.2s;
-                }
-                .btn-sidebar-save:hover {
-                    background: #e11d48;
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.3);
-                }
-
                 .btn-sidebar-cancel {
                     flex: 1;
-                    background: transparent;
-                    color: #ef4444;
-                    border: 1px solid #ef4444;
-                    padding: 0.75rem;
-                    border-radius: 0;
-                    font-weight: 800;
+                    background: rgba(255, 247, 237, 0.95);
+                    color: #f97316;
+                    border: 1px solid rgba(249, 115, 22, 0.24);
+                    padding: 0.65rem 0.75rem;
+                    border-radius: 999px;
+                    font-weight: 550;
                     cursor: pointer;
-                    font-size: 0.78rem;
-                    text-align: center;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    transition: all 0.2s;
+                    font-size: 0.76rem;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.32rem;
+                    transition: transform 0.15s ease;
                 }
-                .btn-sidebar-cancel:hover {
-                    background: rgba(239, 68, 68, 0.05);
+                .btn-sidebar-cancel:hover { transform: translateY(-1px); }
+                .btn-sidebar-save {
+                    flex: 1.25;
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
+                    border: none;
+                    padding: 0.65rem 0.85rem;
+                    border-radius: 999px;
+                    font-weight: 550;
+                    cursor: pointer;
+                    font-size: 0.76rem;
+                    box-shadow: 0 6px 14px -6px rgba(249, 115, 22, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    transition: transform 0.15s ease;
                 }
+                .btn-sidebar-save:hover { transform: translateY(-1px); }
 
-                /* Cropping Styles */
-                .crop-mask-overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.55); pointer-events: none; z-index: 10; }
-                .crop-selector { position: absolute; border: 1.5px solid #f43f5e; box-shadow: 0 0 0 1px rgba(255,255,255,0.4), inset 0 0 10px rgba(0,0,0,0.3); background: transparent; pointer-events: auto; }
-                
-                /* Grid Lines */
-                .crop-grid-line-h { position: absolute; left: 0; right: 0; height: 1px; border-top: 1px dashed rgba(255,255,255,0.35); pointer-events: none; }
+                /* Cropping Overlay (Workspace Orange) */
+                .crop-mask-overlay { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.48); pointer-events: none; z-index: 10; }
+                .crop-selector { position: absolute; border: 1.5px solid #f97316; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6), inset 0 0 10px rgba(0, 0, 0, 0.18); background: transparent; pointer-events: auto; }
+                .crop-grid-line-h { position: absolute; left: 0; right: 0; height: 1px; border-top: 1px dashed rgba(255, 255, 255, 0.55); pointer-events: none; }
                 .crop-grid-line-h.h1 { top: 33.33%; }
                 .crop-grid-line-h.h2 { top: 66.66%; }
-                .crop-grid-line-v { position: absolute; top: 0; bottom: 0; width: 1px; border-left: 1px dashed rgba(255,255,255,0.35); pointer-events: none; }
+                .crop-grid-line-v { position: absolute; top: 0; bottom: 0; width: 1px; border-left: 1px dashed rgba(255, 255, 255, 0.55); pointer-events: none; }
                 .crop-grid-line-v.v1 { left: 33.33%; }
                 .crop-grid-line-v.v2 { left: 66.66%; }
 
-                /* Handles */
                 .handle { position: absolute; z-index: 20; touch-action: none; transition: transform 0.1s; }
-                
-                /* Corner brackets style */
-                .handle.tl { top: -3px; left: -3px; width: 18px; height: 18px; border-top: 3px solid #f43f5e; border-left: 3px solid #f43f5e; cursor: nwse-resize; }
-                .handle.tr { top: -3px; right: -3px; width: 18px; height: 18px; border-top: 3px solid #f43f5e; border-right: 3px solid #f43f5e; cursor: nesw-resize; }
-                .handle.bl { bottom: -3px; left: -3px; width: 18px; height: 18px; border-bottom: 3px solid #f43f5e; border-left: 3px solid #f43f5e; cursor: nesw-resize; }
-                .handle.br { bottom: -3px; right: -3px; width: 18px; height: 18px; border-bottom: 3px solid #f43f5e; border-right: 3px solid #f43f5e; cursor: nwse-resize; }
-                
-                /* Edge pill bars style */
-                .handle.t { top: -4px; left: 50%; transform: translateX(-50%); width: 24px; height: 8px; background: #f43f5e; border: 1.5px solid white; border-radius: 4px; cursor: ns-resize; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
-                .handle.b { bottom: -4px; left: 50%; transform: translateX(-50%); width: 24px; height: 8px; background: #f43f5e; border: 1.5px solid white; border-radius: 4px; cursor: ns-resize; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
-                .handle.l { left: -4px; top: 50%; transform: translateY(-50%); width: 8px; height: 24px; background: #f43f5e; border: 1.5px solid white; border-radius: 4px; cursor: ew-resize; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
-                .handle.r { right: -4px; top: 50%; transform: translateY(-50%); width: 8px; height: 24px; background: #f43f5e; border: 1.5px solid white; border-radius: 4px; cursor: ew-resize; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
-                
-                /* Active state transformations */
-                .handle.tl:active, .handle.tr:active, .handle.bl:active, .handle.br:active { transform: scale(1.25); }
-                .handle.t:active, .handle.b:active { transform: translateX(-50%) scale(1.25); }
-                .handle.l:active, .handle.r:active { transform: translateY(-50%) scale(1.25); }
+                .handle.tl { top: -3px; left: -3px; width: 18px; height: 18px; border-top: 3px solid #f97316; border-left: 3px solid #f97316; cursor: nwse-resize; }
+                .handle.tr { top: -3px; right: -3px; width: 18px; height: 18px; border-top: 3px solid #f97316; border-right: 3px solid #f97316; cursor: nesw-resize; }
+                .handle.bl { bottom: -3px; left: -3px; width: 18px; height: 18px; border-bottom: 3px solid #f97316; border-left: 3px solid #f97316; cursor: nesw-resize; }
+                .handle.br { bottom: -3px; right: -3px; width: 18px; height: 18px; border-bottom: 3px solid #f97316; border-right: 3px solid #f97316; cursor: nwse-resize; }
+                .handle.t { top: -4px; left: 50%; transform: translateX(-50%); width: 24px; height: 8px; background: #f97316; border: 1.5px solid white; border-radius: 4px; cursor: ns-resize; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+                .handle.b { bottom: -4px; left: 50%; transform: translateX(-50%); width: 24px; height: 8px; background: #f97316; border: 1.5px solid white; border-radius: 4px; cursor: ns-resize; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+                .handle.l { left: -4px; top: 50%; transform: translateY(-50%); width: 8px; height: 24px; background: #f97316; border: 1.5px solid white; border-radius: 4px; cursor: ew-resize; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+                .handle.r { right: -4px; top: 50%; transform: translateY(-50%); width: 8px; height: 24px; background: #f97316; border: 1.5px solid white; border-radius: 4px; cursor: ew-resize; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+                .handle.tl:active, .handle.tr:active, .handle.bl:active, .handle.br:active { transform: scale(1.22); }
+                .handle.t:active, .handle.b:active { transform: translateX(-50%) scale(1.22); }
+                .handle.l:active, .handle.r:active { transform: translateY(-50%) scale(1.22); }
 
-                /* Mobile Optimization & Bottom Sheet Flow */
                 @media (max-width: 1024px) {
-                    .editor-sidebar { width: 280px; }
+                    .editor-sidebar { width: 272px; }
                 }
 
                 @media (max-width: 900px) {
-                    .editor-overlay { align-items: flex-start; }
-                    .editor-modal { 
-                        height: 100dvh; 
+                    .editor-layout-container {
+                        flex-direction: column;
                         height: 100%;
-                        border-radius: 0;
-                        animation: none;
-                    }
-                    .editor-layout-container { 
-                        flex-direction: column; 
-                        height: calc(100% - 53px); /* Subtract header height */
                     }
                     .editor-preview-area {
                         flex: 1;
                         min-height: 0;
                     }
-                    .editor-sidebar { 
-                        display: flex !important;
-                        flex-direction: column !important;
-                        width: 100% !important;
-                        height: auto !important;
+                    .preview-header {
+                        padding: 0.6rem 0.9rem;
+                    }
+                    .header-actions {
+                        display: none;
+                    }
+                    .preview-canvas-container {
+                        padding: 0.75rem;
+                    }
+                    .editor-sidebar {
+                        width: 100%;
+                        height: auto;
                         border-left: none;
-                        border-top: 1px solid #1e293b;
-                        box-shadow: 0 -5px 25px rgba(0,0,0,0.3);
-                        padding: 0.75rem !important;
-                        background: #0f172a !important;
+                        border-top: 1px solid rgba(15, 23, 42, 0.08);
+                        border-radius: 20px 20px 0 0;
+                        box-shadow: 0 -8px 28px -12px rgba(15, 23, 42, 0.14);
+                        padding: 0.85rem 0.95rem calc(env(safe-area-inset-bottom, 0px) + 0.85rem);
                     }
                     .sidebar-header {
-                        display: none !important;
+                        display: none;
                     }
                     .sidebar-content {
-                        display: grid !important;
-                        grid-template-columns: repeat(2, 1fr) !important;
-                        gap: 0.75rem 1rem !important;
-                        padding: 0 !important;
-                        overflow: visible !important;
+                        display: grid;
+                        grid-template-columns: repeat(2, minmax(0, 1fr));
+                        gap: 0.75rem;
+                        padding: 0;
+                        overflow: visible;
                     }
-                    .sidebar-content .control-group {
-                        margin-bottom: 0 !important;
-                        display: flex;
-                        flex-direction: column;
-                        justify-content: flex-start;
-                        gap: 0.35rem;
-                    }
-                    .sidebar-content .control-group label {
-                        margin-bottom: 0.15rem !important;
-                        font-size: 0.7rem !important;
-                        text-transform: uppercase;
-                        letter-spacing: 0.05em;
-                        color: #64748b;
-                    }
-                    /* View & Zoom (Column 1 and 2, Row 1) */
                     .sidebar-content .control-group:nth-child(2) {
-                        grid-column: span 2 !important;
-                    }
-                    .zoom-row {
-                        display: flex !important;
-                        flex-direction: row !important;
-                        align-items: center !important;
-                        gap: 0.5rem !important;
-                    }
-                    .zoom-controls {
-                        flex: 1.2 !important;
-                        height: 34px !important;
-                        margin-bottom: 0 !important;
-                    }
-                    .btn-reset-view {
-                        flex: 0.8 !important;
-                        margin-top: 0 !important;
-                        height: 34px !important;
-                        font-size: 0.7rem !important;
-                        padding: 0.35rem !important;
-                    }
-                    /* Transformation (Column 1, Row 2) */
-                    .sidebar-content .control-group:nth-child(1) {
-                        grid-column: span 1 !important;
-                    }
-                    /* Advanced Edits (Column 2, Row 2) */
-                    .sidebar-content .control-group:nth-child(3) {
-                        grid-column: span 1 !important;
-                    }
-                    .crop-row {
-                        display: flex !important;
-                        flex-direction: row !important;
-                        align-items: center !important;
-                        gap: 0.5rem !important;
-                    }
-                    .btn-sidebar-action, .btn-reset-crop {
-                        flex: 1 !important;
-                        height: 34px !important;
-                        font-size: 0.7rem !important;
-                        padding: 0 0.5rem !important;
-                    }
-                    /* Apply to All (Column 1 and 2, Row 3) */
-                    .sidebar-content .control-group:last-child {
-                        grid-column: span 2 !important;
-                        margin-top: 0.25rem !important;
-                        padding-top: 0.5rem !important;
-                        border-top: 1px dashed #334155 !important;
-                    }
-                    .btn-apply-all {
-                        padding: 0.45rem !important;
-                        font-size: 0.75rem !important;
+                        grid-column: span 2;
                     }
                     .tool-grid {
-                        display: flex !important;
-                        gap: 0.35rem !important;
+                        display: flex;
+                        gap: 0.35rem;
                     }
                     .sidebar-tool {
                         flex: 1;
-                        padding: 0.4rem !important;
-                        height: 34px !important;
-                        font-size: 0.65rem !important;
-                        flex-direction: row !important;
+                        padding: 0.45rem 0.35rem;
+                        flex-direction: row;
                         justify-content: center;
-                        align-items: center;
-                        gap: 4px;
+                        gap: 0;
                     }
-                    .sidebar-tool span {
-                        display: none !important;
-                    }
-                    .zoom-value {
-                        font-size: 0.75rem !important;
-                    }
+                    .sidebar-tool span { display: none; }
                     .sidebar-footer {
-                        margin-top: 0.5rem !important;
-                        padding-top: 0.5rem !important;
-                        border-top: 1px solid #1e293b !important;
-                        display: flex;
-                        gap: 0.5rem;
+                        margin-top: 0.75rem;
+                        padding: 0.65rem 0 0;
                     }
-                    .btn-sidebar-cancel, .btn-sidebar-save {
-                        flex: 1;
-                        padding: 0.5rem !important;
-                        height: 38px !important;
-                        font-size: 0.75rem !important;
-                    }
-
-                    .preview-header { 
-                        padding: 0.6rem 1rem;
-                        background: #0f172a;
-                    }
-                    .show-on-mobile { display: inline; }
-                    .hide-on-mobile { display: none; }
-                    .page-title { font-size: 0.8rem; }
-                    .header-actions { display: none !important; }
-                    .mobile-toolbar { 
-                        display: none !important;
-                    }
-                    .preview-canvas-container { padding: 0.5rem; }
                 }
 
-                .soft-input-studio {
+                /* Split PDF Studio - Workspace Orange Depth UI Palette */
+                .pdf-split-container {
+                    min-height: 100vh;
+                    min-height: 100svh;
+                    display: flex;
+                    flex-direction: column;
+                    padding-top: 0.75rem;
+                    padding-bottom: 3.5rem;
+                    --ps-depth-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 4px 12px -6px rgba(249, 115, 22, 0.12), inset 0 1px 0 #ffffff;
+                    --ps-depth-inset-lg: inset 0 4px 10px rgba(249, 115, 22, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+                    --ps-depth-inset-sm: inset 0 2px 5px rgba(249, 115, 22, 0.08);
+                }
+
+                /* Clean Containerless Sticky Header */
+                .ps-header {
+                    position: sticky;
+                    top: 0;
+                    z-index: 40;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    padding: 0.45rem 0 0.75rem;
+                    margin-bottom: 0.85rem;
+                    background: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 72%, rgba(248, 250, 252, 0) 100%);
+                    backdrop-filter: blur(14px);
+                    -webkit-backdrop-filter: blur(14px);
+                }
+                .ps-header-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.5rem;
+                    min-width: 0;
+                }
+                .ps-bare-back-btn {
+                    width: 30px;
+                    height: 30px;
+                    padding: 0;
+                    border: none;
+                    border-radius: 999px;
+                    background: transparent;
+                    color: #334155;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                    transition: transform 0.16s ease, color 0.16s ease;
+                }
+                .ps-bare-back-btn:hover {
+                    color: #f97316;
+                    transform: translateX(-1px);
+                }
+                .ps-header-brand {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    min-width: 0;
+                }
+                .ps-brand-icon {
+                    color: #f97316;
+                    flex-shrink: 0;
+                }
+                .ps-title {
+                    font-size: 1.05rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    margin: 0;
+                    line-height: 1.2;
+                    letter-spacing: -0.015em;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .ps-bare-clear-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.28rem;
+                    padding: 0.25rem 0.2rem;
+                    border: none;
+                    background: transparent;
+                    color: #f97316;
+                    font-size: 0.78rem;
+                    font-weight: 500;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                    transition: opacity 0.16s ease, transform 0.16s ease;
+                }
+                .ps-bare-clear-btn:hover {
+                    opacity: 0.8;
+                    transform: translateY(-1px);
+                }
+
+                /* Empty State Dropzone */
+                .ps-empty-wrap {
                     width: 100%;
-                    padding: 0.45rem 0.6rem;
-                    font-size: 0.8rem;
-                    font-weight: 700;
-                    border: 1px solid #cbd5e1;
-                    border-radius: 0;
-                    outline: none;
-                    color: #1e293b;
-                    background: #f8fafc;
+                    max-width: 660px;
+                    margin: auto;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1rem;
                 }
-
-                .split-workspace {
-                    background: radial-gradient(circle at 50% 50%, #0f172a 0%, #020617 100%);
-                    background-image: 
-                        linear-gradient(rgba(244, 63, 94, 0.04) 1.5px, transparent 1.5px),
-                        linear-gradient(90deg, rgba(244, 63, 94, 0.04) 1.5px, transparent 1.5px);
-                    background-size: 24px 24px;
-                    padding: 1.5rem;
-                    height: 500px;
-                    overflow-y: auto;
-                    border: 1px solid rgba(255, 255, 255, 0.05);
-                    border-radius: 0;
-                    box-sizing: border-box;
-                    box-shadow: inset 0 8px 32px rgba(0, 0, 0, 0.4);
-                }
-
-                /* Custom Scrollbar Styles for Dark Containers */
-                .split-workspace::-webkit-scrollbar {
-                    width: 8px;
-                }
-                .split-workspace::-webkit-scrollbar-track {
-                    background: #090d16;
-                    border-radius: 0;
-                }
-                .split-workspace::-webkit-scrollbar-thumb {
-                    background: #334155;
-                    border-radius: 0;
-                    border: 2px solid #090d16;
-                }
-                .split-workspace::-webkit-scrollbar-thumb:hover {
-                    background: #f43f5e;
-                }
-
-                .loader-container {
+                .ps-dropzone {
+                    position: relative;
+                    height: 164px;
+                    border: 1.5px dashed rgba(249, 115, 22, 0.3);
+                    border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(255, 245, 236) 0%, rgb(254, 234, 217) 52%, rgb(255, 241, 229) 100%);
                     display: flex;
                     flex-direction: column;
                     align-items: center;
                     justify-content: center;
-                    color: white;
-                    height: 100%;
-                    min-height: 250px;
-                    gap: 1rem;
+                    text-align: center;
+                    padding: 1.15rem 1.25rem;
+                    cursor: pointer;
+                    box-shadow: var(--ps-depth-inset-lg), 0 12px 26px -16px rgba(249, 115, 22, 0.28);
+                    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+                    overflow: hidden;
+                }
+                .ps-dropzone::before {
+                    content: '';
+                    position: absolute;
+                    inset: 8px;
+                    border-radius: 16px;
+                    border: 1px dashed rgba(249, 115, 22, 0.14);
+                    pointer-events: none;
+                }
+                .ps-dropzone:hover,
+                .ps-dropzone.is-dragging {
+                    transform: translateY(-2px);
+                    border-color: #f97316;
+                    box-shadow: var(--ps-depth-inset-lg), 0 18px 34px -14px rgba(249, 115, 22, 0.32);
+                }
+                .ps-hero-emblem {
+                    position: relative;
+                    width: 82px;
+                    height: 50px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    margin-bottom: 0.65rem;
+                }
+                .ps-paper-card {
+                    position: absolute;
+                    width: 30px;
+                    height: 38px;
+                    border-radius: 6px;
+                    background: #ffffff;
+                    border: 1px solid rgba(249, 115, 22, 0.18);
+                    box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+                    padding: 4px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 3px;
+                    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .ps-paper-back { transform: translate(-18px, 3px) rotate(-13deg); opacity: 0.9; }
+                .ps-paper-front { transform: translate(18px, 3px) rotate(13deg); opacity: 0.94; }
+                .ps-mini-num { font-size: 0.52rem; font-weight: 550; color: #f97316; line-height: 1; }
+                .ps-mini-line { display: block; height: 3px; width: 100%; border-radius: 2px; background: #e2e8f0; }
+                .ps-mini-line.short { width: 65%; }
+                .ps-dropzone:hover .ps-paper-back,
+                .ps-dropzone.is-dragging .ps-paper-back { transform: translate(-22px, 0) rotate(-17deg); }
+                .ps-dropzone:hover .ps-paper-front,
+                .ps-dropzone.is-dragging .ps-paper-front { transform: translate(22px, 0) rotate(17deg); }
+                .ps-dropzone-icon {
+                    position: relative;
+                    z-index: 2;
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 13px;
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(249, 115, 22, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+                }
+                .ps-dropzone:hover .ps-dropzone-icon,
+                .ps-dropzone.is-dragging .ps-dropzone-icon { transform: translateY(-3px) scale(1.05); }
+                .ps-dropzone-title {
+                    font-size: 1rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    margin: 0 0 0.2rem 0;
+                    line-height: 1.3;
+                    position: relative;
+                    z-index: 2;
+                }
+                .ps-dropzone-title span { color: #f97316; }
+                .ps-dropzone-sub {
+                    font-size: 0.78rem;
+                    font-weight: 450;
+                    color: #475569;
+                    margin: 0;
+                    line-height: 1.4;
+                    position: relative;
+                    z-index: 2;
                 }
 
-                .split-grid-toolbar {
+                .ps-capabilities {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.5rem;
+                    width: 100%;
+                }
+                .ps-cap-item {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.38rem;
+                    padding: 0.42rem 0.55rem;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 249, 244) 100%);
+                    border: 1px solid rgba(249, 115, 22, 0.14);
+                    border-radius: 999px;
+                    box-shadow: 0 4px 10px -6px rgba(249, 115, 22, 0.14), inset 0 1px 0 #ffffff;
+                    min-width: 0;
+                }
+                .ps-cap-bare-icon { flex-shrink: 0; }
+                .ps-cap-bare-icon.is-green { color: #10b981; }
+                .ps-cap-bare-icon.is-orange { color: #f97316; }
+                .ps-cap-bare-icon.is-amber { color: #f59e0b; }
+                .ps-cap-text { min-width: 0; }
+                .ps-cap-text h3 {
+                    font-size: 0.72rem;
+                    font-weight: 500;
+                    color: #334155;
+                    margin: 0;
+                    line-height: 1.2;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+
+                /* Section Bars & Action Pills */
+                .ps-section-bar {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    background: white;
-                    border: 1px solid rgba(0,0,0,0.06);
-                    padding: 0.8rem 1.25rem;
-                    margin-bottom: 1rem;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.02);
+                    gap: 0.65rem;
+                    margin-bottom: 0.6rem;
                 }
-                .toolbar-details h3 { font-size: 0.85rem; font-weight: 900; margin: 0 0 0.15rem 0; color: #1e293b; }
-                .toolbar-details p { font-size: 0.72rem; color: #64748b; margin: 0; }
-                .toolbar-actions { display: flex; gap: 0.5rem; }
-                .btn-toolbar-sec {
-                    background: #f8fafc;
-                    border: 1px solid #cbd5e1;
-                    padding: 0.4rem 0.75rem;
+                .ps-section-title-group {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    min-width: 0;
+                }
+                .ps-section-title {
+                    margin: 0;
+                    font-size: 0.86rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                }
+                .ps-count-badge {
+                    font-size: 0.68rem;
+                    font-weight: 550;
+                    color: #f97316;
+                    background: rgba(249, 115, 22, 0.1);
+                    padding: 0.15rem 0.52rem;
+                    border-radius: 999px;
+                }
+                .ps-add-pill-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.3rem;
+                    padding: 0.35rem 0.78rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(249, 115, 22, 0.22);
+                    background: linear-gradient(135deg, rgba(249, 115, 22, 0.1) 0%, rgba(249, 115, 22, 0.18) 100%);
+                    color: #f97316;
+                    font-size: 0.72rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 6px rgba(249, 115, 22, 0.08);
+                    transition: transform 0.15s ease, box-shadow 0.15s ease;
+                }
+                .ps-add-pill-btn:hover {
+                    transform: translateY(-1px);
+                    box-shadow: 0 4px 10px rgba(249, 115, 22, 0.16);
+                }
+                .ps-toggle-group {
+                    display: flex;
+                    gap: 0.32rem;
+                    flex-shrink: 0;
+                }
+                .ps-toggle-btn {
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.1);
+                    padding: 0.28rem 0.65rem;
                     font-size: 0.7rem;
-                    font-weight: 700;
+                    font-weight: 500;
                     color: #475569;
                     cursor: pointer;
-                    transition: all 0.2s;
-                    border-radius: 0;
+                    border-radius: 999px;
+                    transition: all 0.16s ease;
                 }
-                .btn-toolbar-sec:hover {
-                    background: #ffe4e6;
-                    border-color: #f43f5e;
-                    color: #f43f5e;
+                .ps-toggle-btn:hover {
+                    border-color: rgba(249, 115, 22, 0.32);
+                    color: #f97316;
+                }
+                .ps-toggle-btn.active {
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
+                    border-color: transparent;
+                    font-weight: 550;
                 }
 
-                .split-grid {
-                    display: grid;
-                    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+                .ps-file-section { margin-top: 0.15rem; }
+                .ps-preview-section { margin-top: 1.2rem; }
+
+                /* Source File Card Well (Sharp Border Radius: 0 card inside soft depth well) */
+                .ps-files-well {
+                    background: linear-gradient(135deg, rgb(255, 245, 236) 0%, rgb(254, 234, 217) 52%, rgb(255, 241, 229) 100%);
+                    border: 1.5px solid rgba(249, 115, 22, 0.16);
+                    border-radius: 18px;
+                    padding: 0.62rem;
+                    box-shadow: var(--ps-depth-inset-lg);
+                }
+                .ps-file-card {
+                    display: flex;
+                    align-items: center;
                     gap: 0.65rem;
+                    padding: 0.56rem 0.72rem;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-left: 3px solid #f97316;
+                    border-radius: 0;
+                    box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                }
+                .ps-file-icon {
+                    color: #f97316;
+                    display: flex;
+                    align-items: center;
+                    flex-shrink: 0;
+                }
+                .ps-file-details {
+                    flex: 1;
+                    min-width: 0;
+                }
+                .ps-file-name {
+                    font-size: 0.78rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    margin: 0;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .ps-file-meta {
+                    font-size: 0.66rem;
+                    font-weight: 450;
+                    color: #64748b;
+                    margin: 0.08rem 0 0;
+                }
+                .ps-file-remove-btn {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 999px;
+                    border: none;
+                    background: transparent;
+                    color: #94a3b8;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                    transition: color 0.15s ease, background 0.15s ease;
+                }
+                .ps-file-remove-btn:hover {
+                    color: #f97316;
+                    background: rgba(249, 115, 22, 0.1);
                 }
 
-                .pdf-page-card {
-                    background: white;
-                    cursor: pointer;
-                    border: 1.5px solid #cbd5e1;
+                /* Scanning Document Loading Animation */
+                .ps-inline-progress {
+                    background: linear-gradient(135deg, #ffffff 0%, rgb(255, 247, 240) 55%, rgb(254, 239, 226) 100%);
+                    border: 1px solid rgba(249, 115, 22, 0.18);
+                    border-radius: 16px;
+                    padding: 0.72rem 0.92rem;
+                    margin-bottom: 0.85rem;
+                    box-shadow: 0 10px 22px -12px rgba(249, 115, 22, 0.2), inset 0 1px 0 #ffffff;
+                    animation: psPageEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .ps-inline-progress-top {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    margin-bottom: 0.55rem;
+                }
+                .ps-loader-head {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.62rem;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .ps-loader-emblem {
+                    position: relative;
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 9px;
+                    background: rgba(249, 115, 22, 0.1);
+                    border: 1px solid rgba(249, 115, 22, 0.18);
+                    color: #f97316;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                    overflow: hidden;
+                    animation: psPulseRing 1.9s ease-in-out infinite;
+                }
+                .ps-loader-scan {
+                    position: absolute;
+                    left: 2px;
+                    right: 2px;
+                    height: 2px;
+                    border-radius: 999px;
+                    background: linear-gradient(90deg, transparent 0%, #f97316 50%, transparent 100%);
+                    box-shadow: 0 0 6px rgba(249, 115, 22, 0.6);
+                    animation: psScanBeam 1.25s ease-in-out infinite;
+                }
+                .ps-loader-copy {
+                    display: flex;
+                    flex-direction: column;
+                    min-width: 0;
+                    gap: 0.06rem;
+                }
+                .ps-loader-title {
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                    line-height: 1.25;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .ps-loader-file {
+                    font-size: 0.67rem;
+                    font-weight: 450;
+                    color: #64748b;
+                    line-height: 1.2;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .ps-inline-progress-pct {
+                    font-size: 0.72rem;
+                    font-weight: 600;
+                    font-variant-numeric: tabular-nums;
+                    color: #f97316;
+                    background: rgba(255, 255, 255, 0.9);
+                    border: 1px solid rgba(249, 115, 22, 0.16);
+                    padding: 0.18rem 0.52rem;
+                    border-radius: 999px;
+                    box-shadow: inset 0 1px 0 #ffffff;
+                    flex-shrink: 0;
+                }
+                .ps-inline-track {
+                    width: 100%;
+                    height: 7px;
+                    border-radius: 999px;
+                    background: rgba(249, 115, 22, 0.12);
+                    box-shadow: inset 0 1px 2px rgba(249, 115, 22, 0.12);
+                    overflow: hidden;
+                    position: relative;
+                }
+                .ps-inline-fill {
+                    height: 100%;
+                    border-radius: 999px;
+                    background: linear-gradient(90deg, #fdba74 0%, #fb923c 45%, #f97316 100%);
+                    transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+                    position: relative;
+                    overflow: hidden;
+                }
+                .ps-inline-fill::after {
+                    content: '';
+                    position: absolute;
+                    inset: 0;
+                    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%);
+                    transform: translateX(-100%);
+                    animation: psProgressFlow 1.2s ease-in-out infinite;
+                }
+
+                @keyframes psScanBeam {
+                    0%, 100% { top: 4px; opacity: 0.35; }
+                    50% { top: calc(100% - 6px); opacity: 1; }
+                }
+                @keyframes psPulseRing {
+                    0%, 100% { box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.22); }
+                    50% { box-shadow: 0 0 0 5px rgba(249, 115, 22, 0); }
+                }
+                @keyframes psProgressFlow {
+                    0% { transform: translateX(-100%); }
+                    100% { transform: translateX(180%); }
+                }
+                @keyframes psPageEnter {
+                    0% { opacity: 0; transform: translateY(10px) scale(0.96); }
+                    100% { opacity: 1; transform: translateY(0) scale(1); }
+                }
+                @keyframes psShimmerSlide {
+                    0% { background-position: -200% 0; }
+                    100% { background-position: 200% 0; }
+                }
+
+                /* Horizontal Single-Row Swipeable Pages Well */
+                .ps-preview-well {
+                    background: linear-gradient(135deg, rgb(255, 245, 236) 0%, rgb(254, 234, 217) 52%, rgb(255, 241, 229) 100%);
+                    border: 1.5px solid rgba(249, 115, 22, 0.16);
+                    border-radius: 18px;
+                    padding: 0.78rem;
+                    box-shadow: var(--ps-depth-inset-lg);
+                    overflow-x: auto;
+                    overflow-y: hidden;
+                    -webkit-overflow-scrolling: touch;
+                    scroll-snap-type: x proximity;
+                    scrollbar-width: thin;
+                    scrollbar-color: rgba(249, 115, 22, 0.25) transparent;
+                }
+                .ps-preview-well.is-sorting { scroll-snap-type: none; }
+                .ps-preview-well::-webkit-scrollbar { height: 6px; }
+                .ps-preview-well::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.55); border-radius: 999px; }
+                .ps-preview-well::-webkit-scrollbar-thumb { background: rgba(249, 115, 22, 0.25); border-radius: 999px; }
+                .ps-preview-well::-webkit-scrollbar-thumb:hover { background: #f97316; }
+
+                .ps-pages-track {
+                    display: flex;
+                    flex-direction: row;
+                    flex-wrap: nowrap;
+                    gap: 0.75rem;
+                    width: max-content;
+                    min-width: 100%;
+                    align-items: stretch;
+                    touch-action: pan-x;
+                }
+
+                .ps-page-card {
+                    flex: 0 0 132px;
+                    width: 132px;
+                    scroll-snap-align: start;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.09);
                     border-radius: 0;
                     display: flex;
                     flex-direction: column;
                     position: relative;
-                    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s;
-                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0,0,0,0.03);
+                    transition: box-shadow 0.2s ease, border-color 0.2s ease;
+                    box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
                     overflow: hidden;
-                }
-                .pdf-page-card:hover {
-                    transform: translateY(-6px);
-                    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.25);
-                    border-color: #f43f5e;
-                }
-                .pdf-page-card.selected {
-                    box-shadow: 0 12px 30px rgba(244, 63, 94, 0.22);
-                    border: 2px solid #f43f5e;
-                }
-                .pdf-page-card.dragging {
-                    opacity: 0.7;
-                    transform: scale(1.02);
-                    z-index: 50;
-                    box-shadow: 0 25px 50px rgba(0,0,0,0.35);
-                }
-                .pdf-page-card.drag-over {
-                    border: 2px dashed #f43f5e;
-                    background: rgba(244, 63, 94, 0.05);
-                }
-                .pdf-page-card.draggable {
                     cursor: grab;
+                    animation: psPageEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .pdf-page-card.draggable:active {
+                .ps-page-card.is-selected {
+                    border-color: rgba(249, 115, 22, 0.45);
+                    box-shadow: 0 8px 18px -8px rgba(249, 115, 22, 0.22), inset 0 1px 0 #ffffff;
+                }
+                .ps-page-card.dragging {
+                    box-shadow: 0 16px 32px -8px rgba(249, 115, 22, 0.26);
+                    border-color: #fb923c;
+                    opacity: 0.96;
                     cursor: grabbing;
                 }
 
-                .floating-arrow {
+                .ps-page-skeleton {
+                    cursor: default;
+                    pointer-events: none;
+                }
+                .ps-skel-overlay-box {
+                    position: absolute;
+                    top: 6px;
+                    right: 6px;
+                }
+                .ps-skel-box {
+                    width: 15px;
+                    height: 15px;
+                    border-radius: 5px;
+                    background: #e2e8f0;
+                }
+                .ps-skel-body {
+                    background: linear-gradient(90deg, #f8fafc 25%, #fff7ed 50%, #f8fafc 75%);
+                    background-size: 200% 100%;
+                    animation: psShimmerSlide 1.35s infinite linear;
+                }
+                .ps-skel-lines {
+                    width: 68%;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                }
+                .ps-skel-lines span {
+                    display: block;
+                    height: 5px;
+                    border-radius: 999px;
+                    background: rgba(148, 163, 184, 0.25);
+                }
+                .ps-skel-lines span.short { width: 58%; }
+                .ps-skel-label {
+                    width: 42px;
+                    height: 9px;
+                    border-radius: 999px;
+                    background: #e2e8f0;
+                }
+
+                .ps-shift-btn {
                     position: absolute;
                     top: 50%;
                     transform: translateY(-50%);
-                    background: rgba(255, 255, 255, 0.96);
-                    border: 1px solid #e2e8f0;
+                    width: 24px;
+                    height: 24px;
+                    background: rgba(255, 255, 255, 0.94);
                     color: #475569;
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 50%;
+                    border: 1px solid rgba(15, 23, 42, 0.1);
+                    border-radius: 999px;
                     display: flex;
                     align-items: center;
                     justify-content: center;
+                    box-shadow: 0 3px 8px rgba(15, 23, 42, 0.12);
                     cursor: pointer;
-                    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.12);
                     z-index: 20;
-                    opacity: 1;
-                    pointer-events: auto;
-                    padding: 0;
+                    transition: all 0.18s ease;
                 }
-                .floating-arrow.left {
-                    left: 8px;
+                .ps-shift-btn.left { left: 4px; }
+                .ps-shift-btn.right { right: 4px; }
+                .ps-shift-btn:hover:not(:disabled) {
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
+                    border-color: transparent;
+                    transform: translateY(-50%) scale(1.06);
                 }
-                .floating-arrow.right {
-                    right: 8px;
-                }
-                .floating-arrow:hover:not(:disabled) {
-                    background: #f43f5e;
-                    color: white;
-                    border-color: #f43f5e;
-                    transform: translateY(-50%) scale(1.1);
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.25);
-                }
-                .floating-arrow:disabled {
-                    opacity: 0 !important;
-                    pointer-events: none;
-                }
-                @media (max-width: 768px) {
-                    .floating-arrow {
-                        width: 26px;
-                        height: 26px;
-                    }
-                    .floating-arrow.left {
-                        left: 4px;
-                    }
-                    .floating-arrow.right {
-                        right: 4px;
-                    }
-                }
+                .ps-shift-btn:disabled { display: none; }
 
-                .card-header {
+                .ps-page-check {
                     position: absolute;
-                    top: 0;
-                    left: 0;
-                    right: 0;
-                    padding: 0.5rem;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    z-index: 10;
-                }
-                .page-badge {
-                    background: rgba(15, 23, 42, 0.85);
-                    backdrop-filter: blur(8px);
-                    border: 1px solid rgba(255,255,255,0.1);
-                    color: white;
-                    font-family: monospace;
-                    font-size: 0.65rem;
-                    font-weight: 700;
-                    padding: 2px 6px;
-                    border-radius: 0;
-                }
-                
-                .page-checkbox {
-                    position: absolute;
-                    top: 8px;
-                    right: 8px;
-                    width: 18px;
-                    height: 18px;
-                    border-radius: 0;
+                    top: 6px;
+                    right: 6px;
+                    z-index: 20;
+                    width: 19px;
+                    height: 19px;
+                    border-radius: 6px;
                     border: 1.5px solid #cbd5e1;
-                    background: rgba(255, 255, 255, 0.9);
-                    backdrop-filter: blur(4px);
+                    background: rgba(255, 255, 255, 0.96);
+                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    color: white;
-                    transition: all 0.2s;
-                    z-index: 25;
+                    color: #ffffff;
                     cursor: pointer;
+                    padding: 0;
+                    transition: all 0.16s ease;
                 }
-                .page-checkbox.checked {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
+                .ps-page-check.checked {
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    border-color: transparent;
+                    box-shadow: 0 3px 8px rgba(249, 115, 22, 0.38);
                 }
 
-                .thumbnail-container {
+                .ps-thumb-box {
                     flex: 1;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     background: #f8fafc;
-                    padding: 0.4rem;
-                    aspect-ratio: 1 / 1.25;
+                    padding: 0.2rem;
+                    aspect-ratio: 1 / 1.16;
                     position: relative;
                     overflow: hidden;
                     cursor: pointer;
-                    border-bottom: 1px solid rgba(0, 0, 0, 0.03);
                 }
-                .page-thumbnail-img {
-                    max-width: 98%;
-                    max-height: 98%;
-                    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
-                    border: 1px solid rgba(0, 0, 0, 0.05);
+                .ps-thumb-box img {
+                    max-width: 100%;
+                    max-height: 100%;
+                    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
                     display: block;
-                    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+                    transition: transform 0.2s ease, opacity 0.2s ease;
                 }
-                .pdf-page-card:hover .page-thumbnail-img {
-                    transform: scale(1.03);
+                .ps-glass-blur {
+                    position: absolute;
+                    inset: 0;
+                    z-index: 8;
+                    pointer-events: none;
+                    background: rgba(255, 255, 255, 0.48);
+                    backdrop-filter: blur(4px) saturate(115%);
+                    -webkit-backdrop-filter: blur(4px) saturate(115%);
+                    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+                    transition: opacity 0.18s ease;
+                }
+                .ps-edited-dot {
+                    position: absolute;
+                    right: 6px;
+                    bottom: 6px;
+                    z-index: 12;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 999px;
+                    background: #f97316;
+                    box-shadow: 0 0 0 2px #ffffff;
                 }
 
-                .card-footer {
-                    background: white;
-                    padding: 0.25rem 0.4rem;
+                .ps-card-footer {
+                    padding: 0.3rem 0.42rem;
+                    background: #ffffff;
+                    border-top: 1px solid rgba(15, 23, 42, 0.06);
                     display: flex;
-                    flex-direction: row;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.25rem;
+                }
+                .ps-page-num {
+                    color: #475569;
+                    font-weight: 600;
+                    font-size: 0.66rem;
+                    white-space: nowrap;
+                }
+                .ps-edit-icon-btn {
+                    width: 24px;
+                    height: 24px;
+                    padding: 0;
+                    border-radius: 7px;
+                    border: 1px solid rgba(249, 115, 22, 0.18);
+                    background: rgba(255, 247, 237, 0.94);
+                    color: #f97316;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    transition: all 0.16s ease;
+                }
+                .ps-edit-icon-btn:hover {
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    color: #ffffff;
+                    border-color: transparent;
+                }
+
+                /* Export Sidebar Panel */
+                .split-layout-grid {
+                    display: grid;
+                    grid-template-columns: 1fr;
+                    gap: 1.2rem;
+                    align-items: start;
+                    max-width: 100%;
+                    overflow: hidden;
+                }
+                .split-main {
+                    max-width: 100%;
+                    overflow: hidden;
+                    min-width: 0;
+                }
+                .split-sidebar {
+                    min-width: 0;
+                    width: 100%;
+                }
+                @media (min-width: 960px) {
+                    .split-layout-grid.has-files {
+                        grid-template-columns: minmax(0, 1fr) 300px;
+                    }
+                }
+
+                .ps-summary-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 250, 245) 100%);
+                    border: 1px solid rgba(249, 115, 22, 0.16);
+                    border-radius: 20px;
+                    padding: 1.1rem;
+                    box-shadow: var(--ps-depth-card);
+                    position: sticky;
+                    top: 3.4rem;
+                    width: 100%;
+                    box-sizing: border-box;
+                }
+                .ps-summary-head {
+                    display: flex;
+                    align-items: baseline;
+                    justify-content: space-between;
+                    gap: 0.5rem;
+                    margin-bottom: 0.72rem;
+                }
+                .ps-summary-title {
+                    font-size: 0.92rem;
+                    font-weight: 550;
+                    margin: 0;
+                    color: #0f172a;
+                }
+                .ps-summary-count {
+                    font-size: 0.7rem;
+                    font-weight: 500;
+                    color: #64748b;
+                }
+                .ps-mode-tabs {
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 0.35rem;
+                    padding: 0.3rem;
+                    border-radius: 14px;
+                    background: linear-gradient(135deg, rgb(255, 245, 236) 0%, rgb(254, 234, 217) 100%);
+                    box-shadow: var(--ps-depth-inset-sm);
+                    margin-bottom: 0.55rem;
+                }
+                .ps-mode-tab {
+                    border: none;
+                    border-radius: 10px;
+                    padding: 0.48rem 0.5rem;
+                    background: transparent;
+                    color: #475569;
+                    font-size: 0.72rem;
+                    font-weight: 550;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.32rem;
+                    cursor: pointer;
+                    transition: all 0.18s ease;
+                    white-space: nowrap;
+                }
+                .ps-mode-tab.active {
+                    background: #ffffff;
+                    color: #f97316;
+                    box-shadow: 0 4px 10px -4px rgba(249, 115, 22, 0.25), inset 0 1px 0 #ffffff;
+                }
+                .ps-mode-hint {
+                    margin: 0 0 0.85rem;
+                    font-size: 0.7rem;
+                    font-weight: 450;
+                    color: #64748b;
+                    line-height: 1.38;
+                }
+                .ps-field-label-row {
+                    display: flex;
                     align-items: center;
                     justify-content: space-between;
                     gap: 0.4rem;
-                    border-top: 1px solid rgba(0, 0, 0, 0.04);
-                    border-radius: 0;
-                    z-index: 11;
+                    margin-bottom: 0.35rem;
                 }
-                .page-label {
+                .ps-field-label-row .ps-field-label {
+                    margin-bottom: 0;
+                }
+                .ps-field-quick-link {
+                    border: none;
+                    background: transparent;
+                    padding: 0;
+                    color: #f97316;
+                    font-size: 0.68rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                }
+                .ps-select-hint {
+                    margin: 0.2rem 0 0;
+                    font-size: 0.69rem;
+                    font-weight: 500;
+                    color: #f97316;
+                    text-align: center;
+                }
+
+                .ps-field-group { margin-bottom: 0.85rem; }
+                .ps-field-label {
+                    display: block;
+                    font-size: 0.7rem;
+                    font-weight: 500;
                     color: #475569;
-                    font-weight: 700;
-                    font-size: 0.65rem;
+                    margin-bottom: 0.35rem;
+                }
+                .ps-text-input {
+                    width: 100%;
+                    padding: 0.5rem 0.68rem;
+                    font-size: 0.78rem;
+                    font-weight: 500;
+                    border: 1px solid rgba(15, 23, 42, 0.12);
+                    border-radius: 11px;
+                    outline: none;
+                    color: #0f172a;
+                    background: #ffffff;
+                    box-sizing: border-box;
+                    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+                }
+                .ps-text-input:focus {
+                    border-color: #f97316;
+                    box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.12);
+                }
+                .ps-filename-row {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.4rem;
+                }
+                .ps-filename-input {
+                    flex: 1;
+                    min-width: 0;
+                    padding: 0.5rem 0.68rem;
+                    font-size: 0.78rem;
+                    font-weight: 500;
+                    border: 1px solid rgba(15, 23, 42, 0.12);
+                    border-radius: 11px;
+                    outline: none;
+                    color: #0f172a;
+                    background: #ffffff;
+                    box-sizing: border-box;
+                    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+                }
+                .ps-filename-input:focus {
+                    border-color: #f97316;
+                    box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.12);
+                }
+                .ps-ext-badge {
+                    font-size: 0.68rem;
+                    font-weight: 550;
+                    color: #f97316;
+                    background: rgba(249, 115, 22, 0.1);
+                    padding: 0.4rem 0.52rem;
+                    border-radius: 10px;
+                    flex-shrink: 0;
+                }
+
+                .ps-export-actions {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.48rem;
+                    margin-top: 0.9rem;
+                }
+                .ps-extract-btn {
+                    width: 100%;
+                    border: none;
+                    padding: 0.74rem 1rem;
+                    font-weight: 550;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 7px;
+                    cursor: pointer;
+                    transition: all 0.2s ease;
+                    font-size: 0.82rem;
+                    border-radius: 999px;
+                    color: #ffffff;
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%);
+                    box-shadow: 0 8px 18px -6px rgba(249, 115, 22, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                }
+                .ps-extract-btn:hover:not(:disabled) {
+                    transform: translateY(-1px);
+                    box-shadow: 0 10px 22px -6px rgba(249, 115, 22, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                }
+                .ps-extract-btn:disabled {
+                    opacity: 0.45;
+                    cursor: not-allowed;
+                    background: #cbd5e1 !important;
+                    box-shadow: none !important;
+                    color: #64748b !important;
+                }
+                .ps-extract-btn.is-processing {
+                    opacity: 0.96 !important;
+                    background: linear-gradient(135deg, #fb923c 0%, #f97316 100%) !important;
+                    color: #ffffff !important;
+                    position: relative;
+                    overflow: hidden;
+                    cursor: wait;
+                }
+                .ps-extract-btn.is-processing::after {
+                    content: '';
+                    position: absolute;
+                    inset: 0;
+                    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.36) 50%, transparent 100%);
+                    transform: translateX(-100%);
+                    animation: psProgressFlow 1.1s ease-in-out infinite;
+                }
+
+                .ps-zip-btn, .ps-zip-all-btn {
+                    width: 100%;
+                    padding: 0.62rem 0.9rem;
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    border-radius: 999px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 6px;
+                    cursor: pointer;
+                    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+                }
+                .ps-zip-btn {
+                    border: 1px solid rgba(249, 115, 22, 0.24);
+                    background: rgba(255, 247, 237, 0.96);
+                    color: #f97316;
+                }
+                .ps-zip-btn:hover:not(:disabled) {
+                    transform: translateY(-1px);
+                    box-shadow: 0 4px 10px -4px rgba(249, 115, 22, 0.2);
+                }
+                .ps-zip-all-btn {
+                    border: 1px solid rgba(15, 23, 42, 0.1);
+                    background: #ffffff;
+                    color: #475569;
+                }
+                .ps-zip-all-btn:hover:not(:disabled) {
+                    border-color: rgba(249, 115, 22, 0.28);
+                    color: #0f172a;
+                }
+                .ps-zip-btn:disabled, .ps-zip-all-btn:disabled {
+                    opacity: 0.45;
+                    cursor: not-allowed;
+                }
+
+                /* Post-Download Completion Showcase & Other Tools */
+                .ps-complete-wrap {
+                    width: 100%;
+                    max-width: 720px;
+                    margin: 0.75rem auto 0;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.5rem;
+                    animation: psPageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                .ps-complete-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 249, 244) 100%);
+                    border: 1px solid rgba(249, 115, 22, 0.16);
+                    border-radius: 22px;
+                    padding: 1.35rem;
+                    box-shadow: var(--ps-depth-card);
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1rem;
+                }
+                .ps-complete-top {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: flex-start;
+                    gap: 0.45rem;
+                }
+                .ps-complete-badge {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    padding: 0.28rem 0.72rem;
+                    border-radius: 999px;
+                    background: #ecfdf5;
+                    border: 1px solid rgba(16, 185, 129, 0.22);
+                    color: #059669;
+                    font-size: 0.72rem;
+                    font-weight: 550;
+                }
+                .ps-complete-heading {
                     margin: 0;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
+                    font-size: 1.12rem;
+                    font-weight: 600;
+                    color: #0f172a;
+                    letter-spacing: -0.015em;
+                }
+                .ps-final-file-well {
+                    background: linear-gradient(135deg, rgb(255, 245, 236) 0%, rgb(254, 234, 217) 52%, rgb(255, 241, 229) 100%);
+                    border: 1px solid rgba(249, 115, 22, 0.16);
+                    border-radius: 16px;
+                    padding: 0.85rem;
+                    box-shadow: var(--ps-depth-inset-lg);
+                }
+                .ps-final-file-row {
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-radius: 0;
+                    padding: 0.7rem 0.85rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.85rem;
+                    box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12);
+                }
+                .ps-final-thumb {
+                    width: 44px;
+                    height: 58px;
+                    border: 1px solid rgba(15, 23, 42, 0.1);
+                    border-radius: 0;
+                    background: #f8fafc;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    overflow: hidden;
+                    flex-shrink: 0;
+                }
+                .ps-final-thumb img {
+                    width: 100%;
+                    height: 100%;
+                    object-fit: cover;
+                    display: block;
+                }
+                .ps-final-meta-col { min-width: 0; flex: 1; }
+                .ps-final-filename {
+                    margin: 0 0 0.22rem;
+                    font-size: 0.92rem;
+                    font-weight: 600;
+                    color: #0f172a;
+                    word-break: break-word;
+                }
+                .ps-final-specs {
+                    margin: 0;
+                    font-size: 0.74rem;
+                    font-weight: 450;
+                    color: #64748b;
+                }
+                .ps-complete-actions {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.6rem;
+                    flex-wrap: wrap;
+                }
+                .ps-download-again-btn {
+                    flex: 1;
+                    min-width: 170px;
+                }
+                .ps-secondary-pill-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.32rem;
+                    padding: 0.72rem 1.05rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(15, 23, 42, 0.12);
+                    background: #ffffff;
+                    color: #334155;
+                    font-size: 0.8rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    transition: all 0.18s ease;
+                }
+                .ps-secondary-pill-btn:hover {
+                    border-color: rgba(249, 115, 22, 0.35);
+                    color: #f97316;
+                }
+
+                .ps-other-tools-section {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.72rem;
+                }
+                .ps-other-tools-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.5rem;
+                }
+                .ps-other-tools-header h3 {
+                    margin: 0;
+                    font-size: 0.9rem;
+                    font-weight: 550;
+                    color: #0f172a;
+                }
+                .ps-all-tools-link {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.28rem;
+                    border: none;
+                    background: transparent;
+                    color: #f97316;
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    padding: 0.2rem 0.1rem;
+                }
+                .ps-other-tools-grid {
+                    display: grid;
+                    grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+                    gap: 0.65rem;
+                }
+                .ps-other-tool-card {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    padding: 0.72rem 0.85rem;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    border-radius: 16px;
+                    box-shadow: 0 6px 16px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                    cursor: pointer;
+                    text-align: left;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+                }
+                .ps-other-tool-card:hover:not(:disabled) {
+                    transform: translateY(-2px);
+                    border-color: rgba(249, 115, 22, 0.3);
+                    box-shadow: 0 10px 22px -10px rgba(249, 115, 22, 0.2);
+                }
+                .ps-other-tool-card:disabled { opacity: 0.6; cursor: wait; }
+                .ps-other-tool-icon {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: rgba(249, 115, 22, 0.1);
+                    color: #f97316;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                }
+                .ps-other-tool-text {
+                    display: flex;
+                    flex-direction: column;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .ps-other-tool-text strong {
+                    font-size: 0.78rem;
+                    font-weight: 550;
+                    color: #0f172a;
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
-                    flex-shrink: 0;
                 }
-                .btn-edit-split-page {
-                    border: 1px solid rgba(244, 63, 94, 0.08);
-                    border-radius: 0;
-                    padding: 0.2rem 0.4rem;
-                    font-size: 0.62rem;
-                    font-weight: 700;
-                    background: rgba(244, 63, 94, 0.04);
-                    color: #f43f5e;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 4px;
-                    height: 26px;
-                    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-                    cursor: pointer;
+                .ps-other-tool-text span {
+                    font-size: 0.67rem;
+                    font-weight: 450;
+                    color: #64748b;
                     white-space: nowrap;
-                    flex-shrink: 0;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
                 }
-                .btn-edit-split-page:hover {
-                    background: #f43f5e;
-                    border-color: #f43f5e;
-                    color: white;
-                    box-shadow: 0 4px 10px rgba(244, 63, 94, 0.15);
-                }
+                .ps-other-tool-arrow { color: #94a3b8; flex-shrink: 0; }
 
-                .pdf-upload-container {
-                    max-width: 800px;
-                    margin: 2rem auto;
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 2rem;
-                }
-
-                .dropzone {
-                    height: 280px;
-                    border: 2px dashed #cbd5e1;
-                    border-radius: 0;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    background: white;
-                    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-                    position: relative;
-                    padding: 2rem;
-                    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-                }
-
-                .dropzone:hover {
-                    border-color: #f43f5e;
-                    background: rgba(244, 63, 94, 0.01);
-                    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.04);
-                }
-
-                .upload-icon-box {
-                    width: 56px;
-                    height: 56px;
-                    background: #f8fafc;
-                    border: 1px solid #cbd5e1;
-                    color: #f43f5e;
-                    border-radius: 0;
+                /* Toasts & Spin */
+                .error-toast {
+                    position: fixed;
+                    bottom: 2rem;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    background: #ffffff;
+                    padding: 0.85rem 1.35rem;
+                    border-radius: 14px;
+                    box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14);
                     display: flex;
                     align-items: center;
-                    justify-content: center;
-                    margin-bottom: 1.25rem;
-                    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-                }
-
-                .dropzone:hover .upload-icon-box {
-                    background: #f43f5e;
-                    color: white;
-                    border-color: #f43f5e;
-                    transform: translateY(-4px);
-                    box-shadow: 0 10px 20px rgba(244, 63, 94, 0.2);
-                }
-
-                .dropzone h3 {
-                    font-size: 1.1rem;
-                    font-weight: 800;
-                    margin: 0 0 0.4rem 0;
-                    color: #0f172a;
-                }
-
-                .dropzone-sub {
-                    font-size: 0.8rem;
-                    color: #64748b;
-                    margin: 0 0 1.25rem 0;
-                    font-weight: 500;
-                }
-
-                .file-limit-badge {
-                    font-size: 0.65rem;
-                    font-weight: 800;
-                    color: #f43f5e;
-                    background: rgba(244, 63, 94, 0.05);
-                    padding: 0.3rem 0.75rem;
-                    letter-spacing: 0.05em;
-                    text-transform: uppercase;
-                }
-
-                .upload-features-grid {
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 1.5rem;
-                    border-top: 1px solid #cbd5e1;
-                    padding-top: 2rem;
-                }
-
-                .feature-item {
-                    display: flex;
-                    gap: 1rem;
-                }
-
-                .feature-icon {
-                    width: 36px;
-                    height: 36px;
-                    background: #f8fafc;
-                    border: 1px solid #cbd5e1;
-                    color: #475569;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    flex-shrink: 0;
-                }
-
-                .feature-item h4 {
-                    font-size: 0.85rem;
-                    font-weight: 800;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                }
-
-                .feature-item p {
-                    font-size: 0.72rem;
-                    color: #64748b;
-                    margin: 0;
-                    line-height: 1.4;
-                }
-
-                /* Sidebar Settings */
-                .status-card {
-                    background: white;
-                    border-radius: 0;
-                    padding: 1.25rem 1.5rem;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-                    border: 1px solid #e2e8f0;
-                    border-left: 4px solid #f43f5e;
-                    position: sticky;
-                    top: 1rem;
-                }
-                .status-card h4 { font-size: 0.95rem; font-weight: 900; margin: 0 0 1.25rem 0; color: #1e293b; }
-                .help-text-sidebar { font-size: 0.65rem; color: #64748b; margin-top: 0.35rem; display: block; line-height: 1.4; }
-
-                .split-actions-container {
-                    margin-top: 1.5rem;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.65rem;
-                }
-
-                .btn-split-primary, .btn-split-secondary, .btn-split-tertiary {
-                    width: 100%;
-                    border: none;
-                    padding: 0.7rem;
-                    font-weight: 800;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 8px;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                    font-size: 0.8rem;
-                    border-radius: 0;
-                }
-
-                .btn-split-primary {
-                    background: #1c1c1eff;
-                    color: white;
-                }
-                .btn-split-primary:hover:not(:disabled) {
-                    background: #f43f5e;
-                    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.25);
-                }
-
-                .btn-split-secondary {
-                    background: #ffe4e6;
-                    border: 1px solid #ffe4e6;
-                    color: #e11d48;
-                }
-                .btn-split-secondary:hover:not(:disabled) {
-                    background: #ffe4e6;
-                    border-color: #f43f5e;
-                }
-
-                .btn-split-tertiary {
-                    background: #f8fafc;
-                    border: 1px solid #e2e8f0;
-                    color: #475569;
-                }
-                .btn-split-tertiary:hover:not(:disabled) {
-                    background: #f1f5f9;
-                    border-color: #cbd5e1;
-                    color: #1e293b;
-                }
-
-                .btn-split-primary:disabled, .btn-split-secondary:disabled, .btn-split-tertiary:disabled {
-                    opacity: 0.4;
-                    cursor: not-allowed;
-                    background: #cbd5e1 !important;
-                    border-color: #cbd5e1 !important;
-                    color: #64748b !important;
-                    box-shadow: none !important;
-                }
-
-                /* Toasts */
-                .error-toast { 
-                    position: fixed; 
-                    bottom: 2rem; 
-                    left: 50%; 
-                    transform: translateX(-50%); 
-                    background: white; 
-                    padding: 1rem 2rem; 
-                    border-radius: 0; 
-                    box-shadow: 0 20px 40px rgba(0,0,0,0.1); 
-                    display: flex; 
-                    align-items: center; 
-                    gap: 12px; 
-                    z-index: 10000; 
-                    border: 1px solid #fee2e2; 
-                    border-left: 4px solid #ef4444; 
+                    gap: 10px;
+                    z-index: 10000;
+                    border: 1px solid #fee2e2;
+                    font-size: 0.82rem;
                 }
                 .success-toast {
                     position: fixed;
                     bottom: 2rem;
                     left: 50%;
                     transform: translateX(-50%);
-                    color: white;
-                    padding: 0.8rem 1.75rem;
-                    border-radius: 0;
+                    color: #ffffff;
+                    padding: 0.78rem 1.35rem;
+                    border-radius: 999px;
                     display: flex;
                     align-items: center;
                     gap: 10px;
                     z-index: 10000;
-                    font-size: 0.85rem;
-                    font-weight: 700;
-                    box-shadow: 0 20px 40px rgba(0,0,0,0.15);
-                    border-left: 4px solid #10b981;
+                    font-size: 0.82rem;
+                    font-weight: 550;
+                    box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2);
                     background: #0f172a;
                 }
                 .toast-close-btn {
@@ -2717,101 +3331,26 @@ const PdfSplit = () => {
                 .spin { animation: spin 1s linear infinite; }
                 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-                .merge-layout-grid {
-                    display: grid;
-                    grid-template-columns: 1fr;
-                    gap: 1.5rem;
-                    align-items: start;
-                }
-                
-                @media (min-width: 769px) {
-                    .merge-layout-grid.has-files {
-                        grid-template-columns: 1fr 310px;
-                    }
-                }
-
                 @media (max-width: 768px) {
                     .pdf-split-container {
                         padding-top: 0 !important;
+                        padding-bottom: 5.5rem !important;
                     }
-                    .compact-header-row {
-                        padding: 0.55rem 0.75rem !important;
-                        margin-bottom: 0.75rem !important;
-                        margin-left: -1rem;
-                        margin-right: -1rem;
-                        width: auto;
-                        border-left: none !important;
-                        border-right: none !important;
-                        border-top: none !important;
-                        border-inline-start: none !important;
+                    .ps-header {
+                        margin: 0 -0.75rem 0.85rem;
+                        padding: calc(env(safe-area-inset-top, 0px) + 0.65rem) 0.75rem 0.65rem;
                     }
-                    .btn-back-compact, .btn-clear-compact {
-                        width: 28px !important;
-                        height: 28px !important;
-                    }
-                    .btn-back-compact svg, .btn-clear-compact svg {
-                        width: 14px;
-                        height: 14px;
-                    }
-                    .studio-title {
-                        font-size: 0.88rem;
-                    }
-                    .merge-layout-grid {
-                        gap: 1.25rem;
-                    }
-                    .merge-sidebar {
-                        width: 100%;
-                    }
-                    .status-card {
-                        position: static;
-                        margin-top: 1rem;
-                    }
-                    .split-grid-toolbar {
-                        flex-direction: column;
-                        gap: 0.75rem;
-                        align-items: flex-start;
-                        padding: 0.8rem 1rem;
-                    }
-                    .toolbar-actions {
-                        width: 100%;
-                        justify-content: space-between;
-                    }
-                    .btn-toolbar-sec {
-                        flex: 1;
-                        text-align: center;
-                    }
-                    .split-workspace {
-                        padding: 0.5rem !important;
-                    }
-                    .split-grid {
-                        grid-template-columns: repeat(3, 1fr) !important;
-                        gap: 0.35rem !important;
-                    }
-                    .thumbnail-container {
-                        padding: 0.25rem !important;
-                    }
-                    .btn-edit-split-page {
-                        padding: 0.15rem 0.3rem !important;
-                        font-size: 0.58rem !important;
-                        height: 24px !important;
-                    }
-                    .page-label {
-                        font-size: 0.58rem !important;
-                    }
-                    .upload-features-grid {
-                        grid-template-columns: 1fr !important;
-                        gap: 1rem !important;
-                    }
-                    .dropzone {
-                        height: 220px !important;
-                        padding: 1rem !important;
-                    }
-                    .dropzone h3 {
-                        font-size: 0.95rem !important;
-                    }
-                    .dropzone-sub {
-                        font-size: 0.75rem !important;
-                    }
+                    .ps-title { font-size: 0.94rem; }
+                    .ps-dropzone { height: 148px; }
+                    .ps-cap-item { padding: 0.38rem 0.42rem; gap: 0.3rem; }
+                    .ps-cap-text h3 { font-size: 0.66rem; }
+                    .ps-files-well { padding: 0.55rem; border-radius: 16px; }
+                    .ps-preview-section { margin-top: 0.95rem; }
+                    .ps-preview-well { padding: 0.65rem; border-radius: 16px; }
+                    .ps-page-card { flex: 0 0 120px; width: 120px; border-radius: 0; }
+                    .ps-summary-card { position: static; margin-top: 0.25rem; padding: 1rem; }
+                    .ps-complete-card { padding: 1rem; border-radius: 18px; }
+                    .ps-other-tools-grid { grid-template-columns: 1fr; }
                 }
             `}</style>
         </main>

@@ -2,18 +2,58 @@ import SEO from '../components/SEO';
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { ChevronLeft, ChevronRight, ShieldCheck, Zap, LogOut, Trash2, User, Mail, Shield, AlertTriangle, FileText, Edit3, HelpCircle, Smartphone, Download, PlusSquare } from 'lucide-react';
+import {
+    ChevronLeft,
+    ChevronRight,
+    Coins,
+    Download,
+    Edit3,
+    FileText,
+    HelpCircle,
+    LogOut,
+    Mail,
+    PlusSquare,
+    Shield,
+    ShieldCheck,
+    Smartphone,
+    Trash2,
+    User,
+    Volume2,
+    VolumeX,
+    Zap
+} from 'lucide-react';
 import { ConfirmModal, AlertModal } from '../components/Feedback';
 import DeleteAccountModal from '../components/DeleteAccountModal';
+import { createFastTouchNavProps } from '../utils/mobileNav';
+import { resolveAvatarSrc } from '../utils/profileAvatars';
+import {
+    isNotificationSoundEnabled,
+    playCalmNotificationSound,
+    setNotificationSoundEnabled
+} from '../utils/notificationSound';
 
 const Settings = () => {
     const { currentUser, userProfile, logout, loginWithGoogle, deleteUserAccount } = useAuth();
     const navigate = useNavigate();
-    
+
     const [showLogoutModal, setShowLogoutModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
-    const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'success' });
+    const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'info' });
+    const [soundEnabled, setSoundEnabled] = useState(() => isNotificationSoundEnabled());
+
+    const handleToggleNotificationSound = () => {
+        const next = !soundEnabled;
+        setSoundEnabled(next);
+        setNotificationSoundEnabled(next);
+        if (next) {
+            playCalmNotificationSound('notification', { force: true });
+        }
+    };
+
+    const displayName = userProfile?.displayName || currentUser?.displayName || 'Student';
+    const avatarSrc = resolveAvatarSrc(userProfile?.photoURL || currentUser?.photoURL);
+    const userCredits = userProfile?.credits ?? 5;
+    const isGoogleUser = Boolean(currentUser?.providerData?.some((p) => p.providerId === 'google.com'));
 
     const handleConfirmLogout = async () => {
         setShowLogoutModal(false);
@@ -26,291 +66,567 @@ const Settings = () => {
             await loginWithGoogle(true);
             window.location.reload();
         } catch (err) {
-            console.error("Account switch failed:", err);
+            console.error('Account switch failed:', err);
+            setAlertConfig({
+                isOpen: true,
+                title: 'Account Switch Cancelled',
+                message: 'Could not switch accounts right now. Please try again.',
+                type: 'warning'
+            });
         }
     };
 
-    const handleDeleteAccount = async (password = null, meta = {}) => {
-        try {
-            await deleteUserAccount(password);
-            setShowDeleteModal(false);
-            navigate('/login');
-        } catch (err) {
-            throw err;
-        }
+    const handleDeleteAccount = async (password = null) => {
+        await deleteUserAccount(password);
+        setShowDeleteModal(false);
+        navigate('/login');
     };
+
+    const handleInstallPrompt = (mode) => {
+        if (window.__openPwaInstallPrompt) {
+            window.__openPwaInstallPrompt(mode);
+            return;
+        }
+        setAlertConfig({
+            isOpen: true,
+            title: mode === 'shortcut' ? 'Add Home Screen Shortcut' : 'Install Noteground App',
+            message: mode === 'shortcut'
+                ? "Open your browser menu (three dots or Share icon) and select 'Add to Home screen' to create a 1-tap shortcut."
+                : "Open your browser menu (three dots or Share icon) and select 'Install app' or 'Add to Home screen'.",
+            type: 'info'
+        });
+    };
+
+    const fastButtonNav = (to) => createFastTouchNavProps(navigate, to, () => navigate(to));
 
     return (
-        <div style={{ minHeight: '100vh', background: '#f8f9fa', paddingBottom: '40px', fontFamily: "'Outfit', sans-serif" }}>
-            <SEO title="Settings" description="Manage your Noteground account preferences and active sessions." />
-            
+        <div className="settings-page-shell">
+            <SEO title="Settings" description="Manage your Noteground account preferences and active sessions." noindex={true} />
+
             <style>{`
-                .settings-content-wrapper {
-                    max-width: 1200px;
-                    margin: 20px auto 0;
-                    padding: 0 20px;
+                .settings-page-shell {
+                    min-height: 100vh;
+                    background: radial-gradient(circle at 85% 0%, rgba(99, 102, 241, 0.05) 0%, transparent 45%), #f8fafc;
+                    padding-bottom: 3.5rem;
+                    font-family: var(--font-main, 'Outfit', sans-serif);
                 }
 
-                .settings-card {
+                .settings-topbar {
+                    position: sticky;
+                    top: 0;
+                    z-index: 100;
+                    background: rgba(248, 250, 252, 0.86);
+                    backdrop-filter: blur(16px);
+                    -webkit-backdrop-filter: blur(16px);
+                }
+
+                .settings-topbar-inner {
+                    max-width: 1120px;
+                    margin: 0 auto;
+                    padding: 0.85rem 1.25rem;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                }
+
+                .settings-back-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    background: transparent;
+                    border: none;
+                    padding: 0.25rem 0.4rem 0.25rem 0;
+                    color: #0f172a;
+                    cursor: pointer;
+                    touch-action: manipulation;
+                    transition: transform 0.16s ease, color 0.16s ease;
+                }
+
+                .settings-back-btn:hover {
+                    color: #4f46e5;
+                }
+
+                .settings-back-btn:hover .settings-back-icon {
+                    transform: translateX(-2px);
+                }
+
+                .settings-back-icon {
+                    transition: transform 0.16s ease;
+                }
+
+                .settings-title {
+                    font-size: 1.05rem;
+                    font-weight: 650;
+                    margin: 0;
+                    letter-spacing: -0.02em;
+                    color: #0f172a;
+                }
+
+                .settings-topbar-credits {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    padding: 0.36rem 0.75rem;
+                    border-radius: 999px;
+                    background: rgba(16, 185, 129, 0.1);
+                    color: #047857;
+                    border: 1px solid rgba(16, 185, 129, 0.18);
+                    font-size: 0.74rem;
+                    font-weight: 650;
+                    cursor: pointer;
+                    touch-action: manipulation;
+                    transition: background 0.16s ease, transform 0.16s ease;
+                }
+
+                .settings-topbar-credits:hover {
+                    background: rgba(16, 185, 129, 0.15);
+                    transform: translateY(-1px);
+                }
+
+                .settings-content-wrapper {
+                    max-width: 1120px;
+                    margin: 0.65rem auto 0;
+                    padding: 0 1.25rem;
+                }
+
+                .settings-desktop-grid {
+                    display: grid;
+                    grid-template-columns: 300px minmax(0, 1fr);
+                    gap: 1.35rem;
+                    align-items: start;
+                }
+
+                .settings-surface-card {
                     background: #ffffff;
-                    border-radius: 16px;
-                    padding: 1.5rem 1.75rem;
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    box-shadow: 8px 8px 24px #e2e5ea, -8px -8px 24px #ffffff;
-                    transition: all 0.3s ease;
+                    border-radius: 20px;
+                    border: 1px solid rgba(15, 23, 42, 0.06);
+                    box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+                    overflow: hidden;
+                }
+
+                .settings-profile-card {
+                    padding: 1.65rem 1.35rem 1.35rem;
+                    text-align: center;
+                    position: sticky;
+                    top: 72px;
+                    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+                }
+
+                .settings-avatar-ring {
+                    width: 68px;
+                    height: 68px;
+                    border-radius: 50%;
+                    margin: 0 auto 0.85rem;
+                    padding: 3px;
+                    background: linear-gradient(135deg, rgba(99, 102, 241, 0.35), rgba(168, 85, 247, 0.25));
+                    box-shadow: 0 8px 18px -6px rgba(99, 102, 241, 0.25);
+                }
+
+                .settings-avatar-inner {
                     width: 100%;
+                    height: 100%;
+                    border-radius: 50%;
+                    overflow: hidden;
+                    background: #f1f5f9;
+                    border: 2px solid #ffffff;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                }
+
+                .settings-profile-name {
+                    font-size: 1rem;
+                    font-weight: 650;
+                    color: #0f172a;
+                    margin: 0 0 0.2rem;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+
+                .settings-profile-email {
+                    font-size: 0.76rem;
+                    font-weight: 450;
+                    color: #64748b;
+                    margin: 0 0 0.95rem;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.35rem;
+                    min-width: 0;
+                }
+
+                .settings-profile-email span {
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+
+                .settings-profile-pills {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.45rem;
+                    flex-wrap: wrap;
+                    margin-bottom: 1.1rem;
+                }
+
+                .settings-status-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.3rem;
+                    font-size: 0.7rem;
+                    font-weight: 600;
+                    padding: 0.28rem 0.65rem;
+                    border-radius: 999px;
+                    background: rgba(99, 102, 241, 0.08);
+                    color: #4f46e5;
+                    border: 1px solid rgba(99, 102, 241, 0.14);
+                }
+
+                .settings-credits-pill {
+                    background: rgba(16, 185, 129, 0.09);
+                    color: #047857;
+                    border-color: rgba(16, 185, 129, 0.18);
+                    cursor: pointer;
+                }
+
+                .settings-profile-actions {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.45rem;
+                }
+
+                .settings-edit-btn {
+                    width: 100%;
+                    padding: 0.62rem 0.95rem;
+                    border-radius: 12px;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    background: #ffffff;
+                    color: #0f172a;
+                    font-size: 0.8rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.45rem;
+                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+                    touch-action: manipulation;
+                    transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+                }
+
+                .settings-edit-btn:hover {
+                    border-color: rgba(99, 102, 241, 0.3);
+                    background: #fafaff;
+                    transform: translateY(-1px);
+                }
+
+                .settings-sections-stack {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.95rem;
+                }
+
+                .settings-group-header {
+                    padding: 0.85rem 1.15rem 0.55rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    font-size: 0.7rem;
+                    font-weight: 650;
+                    letter-spacing: 0.06em;
+                    text-transform: uppercase;
+                    color: #64748b;
+                }
+
+                .settings-group-list {
+                    display: flex;
+                    flex-direction: column;
                 }
 
                 .settings-action-item {
                     width: 100%;
-                    padding: 10px 12px;
-                    border-radius: 10px;
+                    padding: 0.78rem 1.15rem;
+                    border: none;
+                    border-top: 1px solid rgba(15, 23, 42, 0.045);
                     background: transparent;
-                    border: 1px solid transparent;
                     display: flex;
                     align-items: center;
-                    gap: 12px;
+                    gap: 0.85rem;
                     cursor: pointer;
                     text-align: left;
-                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-                    font-family: 'Outfit', sans-serif;
+                    font-family: inherit;
+                    touch-action: manipulation;
+                    transition: background 0.15s ease;
+                }
+
+                .settings-action-item:first-child {
+                    border-top: none;
                 }
 
                 .settings-action-item:hover {
-                    background: #f8fafc;
-                    border-color: rgba(0, 0, 0, 0.04);
-                    transform: translateY(-1px);
-                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.04);
+                    background: rgba(99, 102, 241, 0.035);
                 }
 
                 .settings-action-item:active {
-                    transform: translateY(0) scale(0.99);
+                    background: rgba(99, 102, 241, 0.06);
                 }
 
-                .settings-group-title {
-                    font-size: 0.72rem;
-                    font-weight: 600;
-                    color: var(--text-muted);
-                    text-transform: uppercase;
-                    letter-spacing: 0.6px;
-                    margin: 0 0 8px 4px;
+                .settings-action-icon {
+                    flex-shrink: 0;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                }
+
+                .settings-action-body {
+                    flex: 1;
+                    min-width: 0;
+                }
+
+                .settings-action-title {
+                    font-size: 0.86rem;
+                    font-weight: 550;
+                    color: #0f172a;
                     display: flex;
                     align-items: center;
-                    gap: 6px;
+                    gap: 0.45rem;
+                    flex-wrap: wrap;
                 }
 
-                .settings-divider {
-                    height: 1px;
-                    background: rgba(0, 0, 0, 0.06);
-                    margin: 14px 0;
-                }
-                
-                /* Desktop 2-column layout */
-                @media (min-width: 961px) {
-                    .settings-desktop-grid {
-                        display: grid;
-                        grid-template-columns: 310px 1fr;
-                        gap: 24px;
-                        align-items: start;
-                    }
-                    .mobile-only-profile {
-                        display: none !important;
-                    }
-                    .desktop-only-profile {
-                        display: block !important;
-                    }
+                .settings-action-chevron {
+                    color: #94a3b8;
+                    flex-shrink: 0;
+                    transition: transform 0.15s ease, color 0.15s ease;
                 }
 
-                /* Mobile single-container layout */
+                .settings-action-item:hover .settings-action-chevron {
+                    transform: translateX(2px);
+                    color: #6366f1;
+                }
+
+                .settings-inline-tag {
+                    font-size: 0.6rem;
+                    font-weight: 700;
+                    padding: 0.12rem 0.48rem;
+                    border-radius: 999px;
+                    letter-spacing: 0.03em;
+                }
+
+                .settings-danger-card {
+                    background: linear-gradient(180deg, rgba(254, 242, 242, 0.55) 0%, rgba(255, 255, 255, 0.96) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.18);
+                }
+
+                .settings-danger-item:hover {
+                    background: rgba(239, 68, 68, 0.06);
+                }
+
+                .settings-danger-item:hover .settings-action-chevron {
+                    color: #ef4444;
+                }
+
+                .mobile-only-profile {
+                    display: none;
+                }
+
                 @media (max-width: 960px) {
+                    .settings-topbar-inner {
+                        padding: 0.75rem 0.95rem;
+                    }
                     .settings-content-wrapper {
-                        margin: 10px auto 0;
-                        padding: 0 12px;
+                        padding: 0 0.85rem;
+                        margin-top: 0.35rem;
                     }
                     .settings-desktop-grid {
-                        display: block !important;
+                        display: block;
                     }
                     .desktop-only-profile {
-                        display: none !important;
+                        display: none;
                     }
                     .mobile-only-profile {
-                        display: block !important;
+                        display: block;
+                        margin-bottom: 0.9rem;
                     }
-                    .settings-card {
-                        padding: 1.25rem 1rem;
+                    .settings-mobile-profile-inner {
+                        padding: 0.95rem 1rem;
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        gap: 0.75rem;
+                    }
+                    .settings-sections-stack {
+                        gap: 0.75rem;
+                    }
+                    .settings-surface-card {
                         border-radius: 16px;
-                        box-shadow: 4px 4px 16px #e6e9ef, -4px -4px 16px #ffffff;
                     }
-                    .settings-bottom-danger {
-                        margin-top: 0 !important;
+                    .settings-action-item {
+                        padding: 0.78rem 1rem;
+                    }
+                    .settings-group-header {
+                        padding: 0.75rem 1rem 0.45rem;
+                    }
+                }
+
+                @media (max-width: 768px) {
+                    .settings-topbar {
+                        backdrop-filter: none;
+                        -webkit-backdrop-filter: none;
+                        background: rgba(248, 250, 252, 0.97);
                     }
                 }
             `}</style>
 
-            {/* Sticky Full-Width Header */}
-            <div style={{ 
-                position: 'sticky', 
-                top: 0, 
-                zIndex: 100, 
-                background: 'rgba(255, 255, 255, 0.85)', 
-                backdropFilter: 'blur(20px)', 
-                WebkitBackdropFilter: 'blur(20px)', 
-                borderBottom: '1px solid rgba(0, 0, 0, 0.06)' 
-            }}>
-                <div style={{ 
-                    maxWidth: '1200px', 
-                    margin: '0 auto', 
-                    padding: '12px 18px', 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    gap: '10px' 
-                }}>
-                    <motion.button 
-                        whileHover={{ x: -2 }}
-                        whileTap={{ scale: 0.9 }}
-                        onClick={() => navigate('/profile')}
-                        style={{ 
-                            background: 'none', 
-                            border: 'none', 
-                            padding: '4px', 
-                            cursor: 'pointer', 
-                            color: 'var(--text-main)',
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            justifyContent: 'center',
-                            flexShrink: 0
-                        }}
-                        title="Back to Profile"
+            {/* Clean Sticky Top Bar */}
+            <header className="settings-topbar">
+                <div className="settings-topbar-inner">
+                    <button
+                        type="button"
+                        {...fastButtonNav('/profile')}
+                        className="settings-back-btn"
                         aria-label="Back to Profile"
                     >
-                        <ChevronLeft size={22} strokeWidth={2.4} />
-                    </motion.button>
-                    <h1 style={{ fontSize: '1.05rem', fontWeight: '600', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.2px' }}>
-                        Settings
-                    </h1>
-                </div>
-            </div>
+                        <ChevronLeft size={20} strokeWidth={2.2} className="settings-back-icon" />
+                        <h1 className="settings-title">Settings</h1>
+                    </button>
 
-            {/* Content Area */}
+                    <button
+                        type="button"
+                        {...fastButtonNav('/credits')}
+                        className="settings-topbar-credits"
+                        aria-label="Manage Credits"
+                    >
+                        <Coins size={13} strokeWidth={2.2} />
+                        <span>{userCredits} Credits</span>
+                    </button>
+                </div>
+            </header>
+
             <div className="settings-content-wrapper">
                 <div className="settings-desktop-grid">
-                    
-                    {/* ── DESKTOP ONLY: Left Profile Card ── */}
-                    <div className="desktop-only-profile">
-                        <motion.div 
-                            initial={{ opacity: 0, y: 12 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            className="settings-card"
-                            style={{ textAlign: 'center', padding: '1.75rem 1.5rem' }}
-                        >
-                            <div style={{ 
-                                width: '64px', height: '64px', borderRadius: '50%', 
-                                overflow: 'hidden', border: '3px solid #ffffff', 
-                                boxShadow: 'inset 3px 3px 6px #dee0e3, inset -3px -3px 6px #ffffff, 0 4px 12px rgba(0,0,0,0.06)',
-                                margin: '0 auto 12px', background: '#f1f3f5',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center'
-                            }}>
-                                {currentUser?.photoURL ? (
-                                    <img src={currentUser.photoURL} alt={currentUser?.displayName || "User avatar"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
-                                ) : (
-                                    <User size={28} color="var(--text-muted)" strokeWidth={1.5} />
-                                )}
+                    {/* Desktop Profile Sidebar Card */}
+                    <aside className="desktop-only-profile">
+                        <div className="settings-surface-card settings-profile-card">
+                            <div className="settings-avatar-ring">
+                                <div className="settings-avatar-inner">
+                                    {avatarSrc ? (
+                                        <img
+                                            src={avatarSrc}
+                                            alt={displayName}
+                                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                            loading="lazy"
+                                        />
+                                    ) : (
+                                        <User size={28} color="#64748b" strokeWidth={1.6} />
+                                    )}
+                                </div>
                             </div>
 
-                            <h2 style={{ fontSize: '1rem', fontWeight: '600', color: 'var(--text-main)', margin: '0 0 3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {currentUser?.displayName || 'Student'}
-                            </h2>
-                            <p style={{ fontSize: '0.76rem', fontWeight: '450', color: 'var(--text-muted)', margin: '0 0 12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
-                                <Mail size={12} />
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{currentUser?.email}</span>
+                            <h2 className="settings-profile-name">{displayName}</h2>
+                            <p className="settings-profile-email">
+                                <Mail size={12} style={{ flexShrink: 0 }} />
+                                <span>{currentUser?.email || 'No email linked'}</span>
                             </p>
 
-                            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '16px' }}>
-                                <span style={{ 
-                                    background: 'rgba(99, 102, 241, 0.08)', 
-                                    color: 'var(--primary-accent)', 
-                                    fontSize: '0.7rem', 
-                                    fontWeight: '550', 
-                                    padding: '4px 12px', 
-                                    borderRadius: '20px',
-                                    border: '1px solid rgba(99, 102, 241, 0.15)'
-                                }}>
-                                    Verified Student
+                            <div className="settings-profile-pills">
+                                <span className="settings-status-pill">
+                                    <ShieldCheck size={12} strokeWidth={2.2} />
+                                    <span>{isGoogleUser ? 'Google Account' : 'Email Account'}</span>
                                 </span>
+                                <button
+                                    type="button"
+                                    {...fastButtonNav('/credits')}
+                                    className="settings-status-pill settings-credits-pill"
+                                >
+                                    <Coins size={12} strokeWidth={2.2} />
+                                    <span>{userCredits} Credits</span>
+                                </button>
                             </div>
 
-                            <motion.button 
-                                whileHover={{ y: -1, boxShadow: '3px 3px 8px rgba(0,0,0,0.06), -2px -2px 6px #ffffff' }}
-                                whileTap={{ y: 1, scale: 0.98 }}
-                                onClick={() => { window.location.href = '/profile?modal=edit_profile'; }}
-                                style={{ 
-                                    width: '100%',
-                                    background: '#ffffff', 
-                                    border: '1px solid rgba(0, 0, 0, 0.08)', 
-                                    color: 'var(--text-main)', 
-                                    fontSize: '0.8rem', 
-                                    fontWeight: '550', 
-                                    cursor: 'pointer',
-                                    padding: '9px 14px', 
-                                    borderRadius: '10px',
-                                    boxShadow: '2px 2px 5px rgba(0, 0, 0, 0.03), -2px -2px 5px #ffffff, inset 0 1px 0 rgba(255, 255, 255, 0.8)',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '6px',
-                                    transition: 'all 0.2s ease'
-                                }}
-                            >
-                                <Edit3 size={14} color="var(--primary-accent)" />
-                                <span>Edit Profile</span>
-                            </motion.button>
-                        </motion.div>
-                    </div>
+                            <div className="settings-profile-actions">
+                                <button
+                                    type="button"
+                                    {...fastButtonNav('/profile?modal=edit_profile')}
+                                    className="settings-edit-btn"
+                                >
+                                    <Edit3 size={14} color="#6366f1" />
+                                    <span>Edit Profile</span>
+                                </button>
+                            </div>
+                        </div>
+                    </aside>
 
-                    {/* ── MAIN CARD: On mobile, this is the ONLY container with everything inside ── */}
-                    <motion.div 
-                        initial={{ opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="settings-card"
-                    >
-                        {/* ── MOBILE ONLY: Profile Header Row at Top of Single Container ── */}
+                    {/* Right Column: Clean Modular Section Cards */}
+                    <div>
+                        {/* Mobile Profile Summary Card */}
                         <div className="mobile-only-profile">
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-                                    <div style={{ 
-                                        width: '44px', height: '44px', borderRadius: '50%', 
-                                        overflow: 'hidden', border: '2px solid #ffffff', 
-                                        boxShadow: 'inset 2px 2px 4px #dee0e3, inset -2px -2px 4px #ffffff, 0 2px 8px rgba(0,0,0,0.06)',
-                                        flexShrink: 0, background: '#f1f3f5',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center'
-                                    }}>
-                                        {currentUser?.photoURL ? (
-                                            <img src={currentUser.photoURL} alt={currentUser?.displayName || "User avatar"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
+                            <div className="settings-surface-card settings-mobile-profile-inner">
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+                                    <div
+                                        style={{
+                                            width: '44px',
+                                            height: '44px',
+                                            borderRadius: '50%',
+                                            overflow: 'hidden',
+                                            border: '2px solid #ffffff',
+                                            boxShadow: '0 4px 10px rgba(99, 102, 241, 0.16)',
+                                            flexShrink: 0,
+                                            background: '#f1f5f9',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center'
+                                        }}
+                                    >
+                                        {avatarSrc ? (
+                                            <img
+                                                src={avatarSrc}
+                                                alt={displayName}
+                                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                                loading="lazy"
+                                            />
                                         ) : (
-                                            <User size={22} color="var(--text-muted)" strokeWidth={1.5} />
+                                            <User size={20} color="#64748b" strokeWidth={1.6} />
                                         )}
                                     </div>
                                     <div style={{ minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.92rem', fontWeight: '600', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                            {currentUser?.displayName || 'Student'}
+                                        <div className="settings-profile-name" style={{ fontSize: '0.92rem', margin: 0 }}>
+                                            {displayName}
                                         </div>
-                                        <div style={{ fontSize: '0.74rem', fontWeight: '450', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: '2px' }}>
-                                            <Mail size={11} />
-                                            <span>{currentUser?.email}</span>
+                                        <div
+                                            style={{
+                                                fontSize: '0.72rem',
+                                                color: '#64748b',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '4px',
+                                                whiteSpace: 'nowrap',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                                marginTop: '2px'
+                                            }}
+                                        >
+                                            <Mail size={11} style={{ flexShrink: 0 }} />
+                                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                {currentUser?.email || 'No email linked'}
+                                            </span>
                                         </div>
                                     </div>
                                 </div>
 
                                 <button
-                                    onClick={() => { window.location.href = '/profile?modal=edit_profile'; }}
+                                    type="button"
+                                    {...fastButtonNav('/profile?modal=edit_profile')}
                                     style={{
                                         background: 'rgba(99, 102, 241, 0.08)',
-                                        border: '1px solid rgba(99, 102, 241, 0.15)',
-                                        color: 'var(--primary-accent)',
-                                        fontSize: '0.72rem',
-                                        fontWeight: '550',
-                                        padding: '5px 12px',
-                                        borderRadius: '20px',
+                                        border: '1px solid rgba(99, 102, 241, 0.16)',
+                                        color: '#4f46e5',
+                                        fontSize: '0.74rem',
+                                        fontWeight: '600',
+                                        padding: '0.4rem 0.8rem',
+                                        borderRadius: '999px',
                                         cursor: 'pointer',
                                         display: 'inline-flex',
                                         alignItems: 'center',
@@ -322,240 +638,286 @@ const Settings = () => {
                                     <span>Edit</span>
                                 </button>
                             </div>
-
-                            <div className="settings-divider" />
                         </div>
 
-                        {/* ── Section 1: Session & Security ── */}
-                        <div>
-                            <div className="settings-group-title">
-                                <Shield size={13} color="#10b981" strokeWidth={2.2} />
-                                <span>Session & Security</span>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                <button 
-                                    onClick={handleSwitchAccount}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <Zap size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Switch Account</div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Sign in with a different Google account</div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-
-                                <button 
-                                    onClick={() => setShowLogoutModal(true)}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(239, 68, 68, 0.08)', color: '#ef4444',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <LogOut size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: '#ef4444' }}>Log Out</div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>End your current active session</div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="settings-divider" />
-
-                        {/* ── Section: App & Shortcuts ── */}
-                        <div>
-                            <div className="settings-group-title">
-                                <Smartphone size={13} color="#6366f1" strokeWidth={2.2} />
-                                <span>App & Shortcuts</span>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                <button 
-                                    onClick={() => {
-                                        if (window.__openPwaInstallPrompt) {
-                                            window.__openPwaInstallPrompt('install');
-                                        } else {
-                                            alert("To install: tap your browser's menu (three dots or Share button) and choose 'Install app' or 'Add to Home screen'.");
-                                        }
-                                    }}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(99, 102, 241, 0.1)', color: '#6366f1',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <Download size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <span>Install App</span>
-                                            <span style={{ fontSize: '0.62rem', background: '#e0e7ff', color: '#4f46e5', padding: '1px 6px', borderRadius: '50px', fontWeight: '700' }}>PWA</span>
-                                        </div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>
-                                            Standalone app with offline caching and full screen
-                                        </div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-
-                                <button 
-                                    onClick={() => {
-                                        if (window.__openPwaInstallPrompt) {
-                                            window.__openPwaInstallPrompt('shortcut');
-                                        } else {
-                                            alert("To add shortcut: tap your browser's menu (three dots or Share button) and choose 'Add to Home screen'.");
-                                        }
-                                    }}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(16, 185, 129, 0.1)', color: '#10b981',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <PlusSquare size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <span>Add to Home Screen Shortcut</span>
-                                            <span style={{ fontSize: '0.62rem', background: '#dcfce7', color: '#16a34a', padding: '1px 6px', borderRadius: '50px', fontWeight: '700' }}>SHORTCUT</span>
-                                        </div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>
-                                            Quick 1-tap launcher shortcut with high-res logo
-                                        </div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="settings-divider" />
-
-                        {/* ── Section 2: Platform & Legal ── */}
-                        <div>
-                            <div className="settings-group-title">
-                                <FileText size={13} color="var(--primary-accent)" strokeWidth={2.2} />
-                                <span>Platform & Legal</span>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                <button 
-                                    onClick={() => navigate('/guidelines')}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(16, 185, 129, 0.1)', color: '#10b981',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <ShieldCheck size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Community Guidelines</div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Read our student code of conduct & note rules</div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-
-                                <button 
-                                    onClick={() => navigate('/privacy')}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(59, 130, 246, 0.1)', color: '#3b82f6',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <FileText size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Privacy Policy</div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Learn how your notes & data are secured</div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-
-                                <button 
-                                    onClick={() => navigate('/support')}
-                                    className="settings-action-item"
-                                >
-                                    <div style={{ 
-                                        width: '32px', height: '32px', borderRadius: '8px', 
-                                        background: 'rgba(99, 102, 241, 0.08)', color: 'var(--primary-accent)',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        flexShrink: 0
-                                    }}>
-                                        <HelpCircle size={16} strokeWidth={2.2} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '0.86rem', fontWeight: '500', color: 'var(--text-main)' }}>Help & Support Desk</div>
-                                        <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Need assistance or have questions? Contact us</div>
-                                    </div>
-                                    <ChevronRight size={15} color="var(--text-muted)" style={{ opacity: 0.4, flexShrink: 0 }} />
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* ── Section 3: Bottom Danger Zone (Delete Account placed at bottom of page) ── */}
-                        <div className="settings-bottom-danger">
-                            <div className="settings-divider" />
-                            
-                            <div className="settings-group-title" style={{ color: '#ef4444' }}>
-                                <AlertTriangle size={13} color="#ef4444" strokeWidth={2.2} />
-                                <span>Danger Zone</span>
-                            </div>
-
-                            <button 
-                                onClick={() => setShowDeleteModal(true)}
-                                className="settings-action-item"
-                                style={{
-                                    border: '1px solid rgba(239, 68, 68, 0.14)',
-                                    background: 'rgba(239, 68, 68, 0.02)',
-                                    borderRadius: '10px'
-                                }}
-                                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.06)'; }}
-                                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.02)'; }}
-                            >
-                                <div style={{ 
-                                    width: '32px', height: '32px', borderRadius: '8px', 
-                                    background: 'rgba(239, 68, 68, 0.08)', color: '#ef4444',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                    flexShrink: 0
-                                }}>
-                                    <Trash2 size={16} strokeWidth={2.2} />
+                        <div className="settings-sections-stack">
+                            {/* Section 1: Session & Account */}
+                            <section className="settings-surface-card" aria-label="Account & Session">
+                                <div className="settings-group-header">
+                                    <Shield size={13} color="#10b981" strokeWidth={2.1} />
+                                    <span>Account & Session</span>
                                 </div>
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                    <div style={{ fontSize: '0.86rem', fontWeight: '500', color: '#ef4444' }}>Delete Account</div>
-                                    <div style={{ fontSize: '0.72rem', fontWeight: '400', color: 'var(--text-muted)', marginTop: '1px' }}>Permanently erase your account & contributions</div>
-                                </div>
-                                <ChevronRight size={15} color="#ef4444" style={{ opacity: 0.6, flexShrink: 0 }} />
-                            </button>
-                        </div>
-                    </motion.div>
-                </div>
 
-                {/* Subtle Version Footer */}
-                <div style={{ textAlign: 'center', marginTop: '1.5rem', opacity: 0.4 }}>
-                    <p style={{ fontSize: '0.68rem', fontWeight: '400', color: 'var(--text-muted)' }}>Noteground • Academic Sharing Platform • {new Date().getFullYear()}</p>
+                                <div className="settings-group-list">
+                                    <button
+                                        type="button"
+                                        {...fastButtonNav('/credits')}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#059669' }}>
+                                            <Coins size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">
+                                                <span>Manage Credits</span>
+                                                <span className="settings-inline-tag" style={{ background: '#dcfce7', color: '#15803d' }}>
+                                                    {userCredits} ACTIVE
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={handleSwitchAccount}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#d97706' }}>
+                                            <Zap size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">Switch Account</div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowLogoutModal(true)}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#ef4444' }}>
+                                            <LogOut size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title" style={{ color: '#dc2626' }}>Log Out</div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={soundEnabled}
+                                        aria-label="Toggle notification sound"
+                                        onClick={handleToggleNotificationSound}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: soundEnabled ? '#7c3aed' : '#94a3b8' }}>
+                                            {soundEnabled ? <Volume2 size={17} strokeWidth={1.9} /> : <VolumeX size={17} strokeWidth={1.9} />}
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">
+                                                <span>Notification Sound</span>
+                                            </div>
+                                        </div>
+                                        <span
+                                            className="settings-inline-tag"
+                                            style={{
+                                                background: soundEnabled
+                                                    ? 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)'
+                                                    : '#f1f5f9',
+                                                color: soundEnabled ? '#ffffff' : '#64748b',
+                                                padding: '0.2rem 0.62rem',
+                                                fontSize: '0.66rem',
+                                                fontWeight: '600'
+                                            }}
+                                        >
+                                            {soundEnabled ? 'On' : 'Muted'}
+                                        </span>
+                                    </button>
+                                </div>
+                            </section>
+
+                            {/* Section 2: App & Shortcuts */}
+                            <section className="settings-surface-card" aria-label="App & Shortcuts">
+                                <div className="settings-group-header">
+                                    <Smartphone size={13} color="#6366f1" strokeWidth={2.1} />
+                                    <span>App & Shortcuts</span>
+                                </div>
+
+                                <div className="settings-group-list">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleInstallPrompt('install')}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#6366f1' }}>
+                                            <Download size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">
+                                                <span>Install App</span>
+                                                <span className="settings-inline-tag" style={{ background: '#e0e7ff', color: '#4f46e5' }}>
+                                                    PWA
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => handleInstallPrompt('shortcut')}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#10b981' }}>
+                                            <PlusSquare size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">
+                                                <span>Add to Home Screen Shortcut</span>
+                                                <span className="settings-inline-tag" style={{ background: '#dcfce7', color: '#16a34a' }}>
+                                                    SHORTCUT
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={soundEnabled}
+                                        aria-label="Toggle notification sound"
+                                        onClick={handleToggleNotificationSound}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: soundEnabled ? '#7c3aed' : '#94a3b8' }}>
+                                            {soundEnabled ? <Volume2 size={17} strokeWidth={1.9} /> : <VolumeX size={17} strokeWidth={1.9} />}
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">
+                                                <span>Notification Sound</span>
+                                            </div>
+                                        </div>
+                                        <span
+                                            className="settings-inline-tag"
+                                            style={{
+                                                background: soundEnabled
+                                                    ? 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)'
+                                                    : '#f1f5f9',
+                                                color: soundEnabled ? '#ffffff' : '#64748b',
+                                                padding: '0.2rem 0.62rem',
+                                                fontSize: '0.66rem',
+                                                fontWeight: '600'
+                                            }}
+                                        >
+                                            {soundEnabled ? 'On' : 'Muted'}
+                                        </span>
+                                    </button>
+                                </div>
+                            </section>
+
+                            {/* Section 3: Platform & Legal */}
+                            <section className="settings-surface-card" aria-label="Platform & Legal">
+                                <div className="settings-group-header">
+                                    <FileText size={13} color="#3b82f6" strokeWidth={2.1} />
+                                    <span>Platform & Legal</span>
+                                </div>
+
+                                <div className="settings-group-list">
+                                    <button
+                                        type="button"
+                                        {...fastButtonNav('/guidelines')}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#10b981' }}>
+                                            <ShieldCheck size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">Community Guidelines</div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        {...fastButtonNav('/privacy')}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#3b82f6' }}>
+                                            <FileText size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">Privacy Policy</div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        {...fastButtonNav('/support')}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: '#6366f1' }}>
+                                            <HelpCircle size={17} strokeWidth={1.9} />
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">Help & Support Desk</div>
+                                        </div>
+                                        <ChevronRight size={15} className="settings-action-chevron" />
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={soundEnabled}
+                                        aria-label="Toggle notification sound"
+                                        onClick={handleToggleNotificationSound}
+                                        className="settings-action-item"
+                                    >
+                                        <span className="settings-action-icon" style={{ color: soundEnabled ? '#7c3aed' : '#94a3b8' }}>
+                                            {soundEnabled ? <Volume2 size={17} strokeWidth={1.9} /> : <VolumeX size={17} strokeWidth={1.9} />}
+                                        </span>
+                                        <div className="settings-action-body">
+                                            <div className="settings-action-title">
+                                                <span>Notification Sound</span>
+                                            </div>
+                                        </div>
+                                        <span
+                                            className="settings-inline-tag"
+                                            style={{
+                                                background: soundEnabled
+                                                    ? 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)'
+                                                    : '#f1f5f9',
+                                                color: soundEnabled ? '#ffffff' : '#64748b',
+                                                padding: '0.2rem 0.62rem',
+                                                fontSize: '0.66rem',
+                                                fontWeight: '600'
+                                            }}
+                                        >
+                                            {soundEnabled ? 'On' : 'Muted'}
+                                        </span>
+                                    </button>
+                                </div>
+                            </section>
+
+                            {/* Section 4: Danger Zone */}
+                            <section className="settings-surface-card settings-danger-card" aria-label="Danger Zone">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDeleteModal(true)}
+                                    className="settings-action-item settings-danger-item"
+                                >
+                                    <span className="settings-action-icon" style={{ color: '#ef4444' }}>
+                                        <Trash2 size={17} strokeWidth={1.9} />
+                                    </span>
+                                    <div className="settings-action-body">
+                                        <div className="settings-action-title" style={{ color: '#dc2626' }}>Delete Account</div>
+                                    </div>
+                                    <ChevronRight size={15} className="settings-action-chevron" style={{ color: '#ef4444', opacity: 0.7 }} />
+                                </button>
+                            </section>
+                        </div>
+
+                        <div style={{ textAlign: 'center', marginTop: '1.5rem' }}>
+                            <p style={{ fontSize: '0.68rem', fontWeight: '450', color: '#94a3b8', margin: 0 }}>
+                                Noteground • Academic Sharing Platform • {new Date().getFullYear()}
+                            </p>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -574,14 +936,14 @@ const Settings = () => {
                 title={alertConfig.title}
                 message={alertConfig.message}
                 type={alertConfig.type}
-                onConfirm={() => setAlertConfig({ ...alertConfig, isOpen: false })}
+                onConfirm={() => setAlertConfig((prev) => ({ ...prev, isOpen: false }))}
             />
 
             <DeleteAccountModal
                 isOpen={showDeleteModal}
                 onCancel={() => setShowDeleteModal(false)}
                 onConfirm={handleDeleteAccount}
-                isGoogleUser={currentUser?.providerData?.some(p => p.providerId === 'google.com')}
+                isGoogleUser={isGoogleUser}
             />
         </div>
     );

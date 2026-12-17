@@ -48,17 +48,41 @@ export const subscribeLaunchedPdf = (listener) => {
     };
 };
 
-export const consumeSharedPdfFromCache = async () => {
+const SHARED_PDF_PREFIX = '/__shared_pdf__/';
+const LEGACY_SHARED_PDF_KEY = '/__shared_pdf__';
+
+export const consumeSharedPdfFromCache = async (preferredKey = null) => {
     if (typeof window === 'undefined' || !('caches' in window)) return null;
     try {
         const cache = await window.caches.open('noteground-shared-files');
-        const response = await cache.match('/__shared_pdf__');
-        if (!response) return null;
+        let matchedReq = null;
+        let response = null;
+
+        if (typeof preferredKey === 'string' && preferredKey.startsWith(SHARED_PDF_PREFIX)) {
+            response = await cache.match(preferredKey);
+            if (response) matchedReq = preferredKey;
+        }
+
+        if (!response) {
+            const queuedRequests = (await cache.keys())
+                .filter((req) => {
+                    const pathname = new URL(req.url).pathname;
+                    return pathname.startsWith(SHARED_PDF_PREFIX) || pathname === LEGACY_SHARED_PDF_KEY;
+                })
+                .sort((a, b) => new URL(a.url).pathname.localeCompare(new URL(b.url).pathname));
+
+            if (queuedRequests.length > 0) {
+                matchedReq = queuedRequests[0];
+                response = await cache.match(matchedReq);
+            }
+        }
+
+        if (!response || !matchedReq) return null;
 
         const encodedName = response.headers.get('X-File-Name');
         const fileName = encodedName ? decodeURIComponent(encodedName) : 'shared_document.pdf';
         const blob = await response.blob();
-        await cache.delete('/__shared_pdf__');
+        await cache.delete(matchedReq);
         return new File([blob], fileName, { type: 'application/pdf' });
     } catch (err) {
         console.warn('[PWA FileHandler] Failed to consume shared PDF:', err);

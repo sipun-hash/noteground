@@ -33,80 +33,133 @@ export const Skeleton = ({
 };
 
 /**
- * Skeleton that matches NoteCard.jsx geometry
+ * Skeleton that matches NoteCard.jsx geometry with a miniature PDF document sheet & staggered shimmer wave
  */
-export const NoteCardSkeleton = ({ compact = false }) => {
+export const NoteCardSkeleton = ({ compact = false, index = 0 }) => {
+    const waveDelay = `${(index % 5) * 75}ms`;
     return (
         <div
-            className="soft-card"
+            className="note-skeleton-card"
             style={{
+                borderRadius: 'var(--radius-card, 20px)',
                 overflow: 'hidden',
                 display: 'flex',
                 flexDirection: 'column',
-                cursor: 'default'
+                cursor: 'default',
+                minWidth: 0,
+                width: '100%',
+                boxSizing: 'border-box',
+                background: 'linear-gradient(180deg, #ffffff 0%, #fcfcff 100%)',
+                border: '1px solid rgba(124, 58, 237, 0.09)',
+                boxShadow: '0 10px 26px -16px rgba(15, 23, 42, 0.16), 0 4px 12px -8px rgba(124, 58, 237, 0.12), inset 0 1px 0 #ffffff',
+                '--sk-delay': waveDelay
             }}
         >
-            {/* Recessed Thumbnail */}
+            {/* Recessed Thumbnail Well matching real NoteCard height & portrait PDF sheet */}
             <div
-                className="recessed-container skeleton-recessed"
                 style={{
-                    height: compact ? '160px' : '230px',
-                    margin: '0.75rem 0.75rem 0',
-                    borderRadius: '18px',
+                    height: compact ? '140px' : '176px',
+                    margin: compact ? '0.5rem 0.5rem 0' : '0.6rem 0.6rem 0',
+                    borderRadius: '14px',
                     flexShrink: 0,
-                    padding: '0.75rem',
+                    padding: '0.55rem',
                     position: 'relative',
                     overflow: 'hidden',
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center'
+                    justifyContent: 'center',
+                    background: 'linear-gradient(145deg, #f8fafc 0%, #f3f0ff 100%)',
+                    border: '1px solid rgba(124, 58, 237, 0.08)',
+                    boxShadow: 'inset 0 3px 8px rgba(124, 58, 237, 0.05), inset 0 -2px 6px rgba(255, 255, 255, 0.85)'
                 }}
             >
-                <div
-                    className="skeleton"
-                    style={{
-                        width: '75%',
-                        height: '80%',
-                        borderRadius: '6px'
-                    }}
-                />
-            </div>
-
-            {/* Content Area */}
-            <div
-                style={{
-                    padding: compact ? '0.6rem 0.75rem 0.75rem' : '0.85rem 1rem 1rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    flex: 1
-                }}
-            >
-                {/* Meta Row: Subject Badge */}
-                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', marginBottom: '0.6rem' }}>
-                    <div className="skeleton skeleton-pill" style={{ width: '70px', height: '18px' }} />
-                    <div className="skeleton skeleton-circle" style={{ width: '18px', height: '18px' }} />
-                </div>
-
-                {/* Title (2 Lines) */}
-                <div style={{ marginBottom: '0.75rem', minHeight: '2.4em', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div className="skeleton skeleton-text" style={{ width: '90%', height: '14px' }} />
-                    <div className="skeleton skeleton-text" style={{ width: '60%', height: '12px' }} />
-                </div>
-
-                {/* Footer: Date & Stats */}
+                {/* Miniature portrait PDF paper cover */}
                 <div
                     style={{
-                        marginTop: 'auto',
+                        width: compact ? '82px' : '104px',
+                        height: compact ? '108px' : '136px',
+                        background: '#ffffff',
+                        borderRadius: '6px',
+                        padding: compact ? '10px 9px 8px' : '12px 10px 9px',
+                        boxShadow: '0 10px 20px -8px rgba(79, 70, 229, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.05)',
                         display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        paddingTop: '0.75rem',
-                        borderTop: '1px solid rgba(0,0,0,0.03)'
+                        flexDirection: 'column',
+                        gap: compact ? '6px' : '7px',
+                        position: 'relative',
+                        overflow: 'hidden'
                     }}
                 >
-                    <div className="skeleton skeleton-text" style={{ width: '65px', height: '11px' }} />
-                    <div className="skeleton skeleton-circle" style={{ width: '22px', height: '22px' }} />
+                    {/* Subtle corner page-fold hint */}
+                    <span
+                        aria-hidden="true"
+                        style={{
+                            position: 'absolute',
+                            top: 0,
+                            right: 0,
+                            width: '12px',
+                            height: '12px',
+                            background: 'linear-gradient(225deg, #ede9fe 48%, rgba(124, 58, 237, 0.12) 50%, #f8fafc 52%)',
+                            borderBottomLeftRadius: '4px'
+                        }}
+                    />
+                    <div
+                        className="skeleton"
+                        style={{
+                            width: '54%',
+                            height: compact ? '6px' : '7px',
+                            borderRadius: '99px',
+                            background: 'linear-gradient(90deg, rgba(124, 58, 237, 0.18) 0%, rgba(99, 102, 241, 0.28) 50%, rgba(124, 58, 237, 0.18) 100%)',
+                            backgroundSize: '200% 100%'
+                        }}
+                    />
+                    <div className="skeleton" style={{ width: '90%', height: '4px', borderRadius: '99px' }} />
+                    <div className="skeleton" style={{ width: '78%', height: '4px', borderRadius: '99px' }} />
+                    <div className="skeleton" style={{ width: '64%', height: '4px', borderRadius: '99px' }} />
+                    <div style={{ marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div className="skeleton" style={{ width: '24px', height: '7px', borderRadius: '3px' }} />
+                        <div className="skeleton skeleton-circle" style={{ width: '8px', height: '8px' }} />
+                    </div>
                 </div>
+            </div>
+
+            {/* Content Area matching NoteCard density */}
+            <div
+                style={{
+                    padding: compact ? '0.48rem 0.6rem 0.4rem' : '0.58rem 0.75rem 0.45rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.3rem',
+                    flex: 1,
+                    minWidth: 0
+                }}
+            >
+                {/* Meta Row: Subject Pill + Badge Dot */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                    <div className="skeleton skeleton-pill" style={{ width: '52px', height: '15px' }} />
+                    <div className="skeleton skeleton-circle" style={{ width: '14px', height: '14px' }} />
+                </div>
+
+                {/* Title (2 compact lines) */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '2px' }}>
+                    <div className="skeleton" style={{ width: '88%', height: '11px', borderRadius: '5px' }} />
+                    <div className="skeleton" style={{ width: '58%', height: '10px', borderRadius: '5px' }} />
+                </div>
+            </div>
+
+            {/* Footer matching NoteCard date/spec + Get pill */}
+            <div
+                style={{
+                    marginTop: 'auto',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    padding: compact ? '0.42rem 0.6rem 0.52rem' : '0.5rem 0.75rem 0.62rem',
+                    borderTop: '1px solid rgba(15, 23, 42, 0.05)'
+                }}
+            >
+                <div className="skeleton" style={{ width: '66px', height: '9px', borderRadius: '99px' }} />
+                <div className="skeleton skeleton-pill" style={{ width: '44px', height: '21px' }} />
             </div>
         </div>
     );
@@ -175,49 +228,159 @@ export const BottomBarSkeleton = () => (
 );
 
 /**
- * Home Page Skeleton
+ * Section Header Skeleton matching Browse All Notes + Desktop Filter Pills / Mobile Filter Button
+ */
+export const HomeFeedSkeletonHeader = () => (
+    <div
+        className="section-header"
+        style={{
+            marginBottom: '1.15rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.75rem'
+        }}
+    >
+        <div className="skeleton skeleton-pill" style={{ width: '132px', height: '20px' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div className="hide-on-mobile" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                {[68, 114, 96, 122, 58].map((w, idx) => (
+                    <div
+                        key={idx}
+                        className="skeleton skeleton-pill"
+                        style={{ width: `${w}px`, height: '30px', '--sk-delay': `${idx * 65}ms` }}
+                    />
+                ))}
+            </div>
+            <div className="show-on-mobile skeleton skeleton-pill" style={{ width: '74px', height: '30px' }} />
+        </div>
+    </div>
+);
+
+/**
+ * Full Home Feed Skeleton Grid (Section header + 10 staggered cards filling 2x5 desktop / 5x2 mobile rows)
+ */
+export const HomeFeedSkeleton = ({ count = 10 }) => (
+    <div>
+        <HomeFeedSkeletonHeader />
+        <div className="notes-grid">
+            {[...Array(count)].map((_, i) => (
+                <NoteCardSkeleton key={i} compact={true} index={i} />
+            ))}
+        </div>
+    </div>
+);
+
+/**
+ * Home Page Route Skeleton matching modern Hero split + WorkspacePromo + Notes Feed
  */
 export const HomeSkeleton = () => {
     return (
-        <div className="container" style={{ padding: '1rem 1rem 5rem', maxWidth: '1280px', margin: '0 auto' }}>
-            {/* Search Bar Skeleton */}
+        <div className="container sk-home-wrap" style={{ padding: '0.85rem 1rem 3rem', maxWidth: '1280px', margin: '0 auto' }}>
+            <style>{`
+                .sk-home-hero {
+                    display: grid;
+                    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+                    gap: 1.5rem;
+                    align-items: center;
+                    margin-bottom: 1.25rem;
+                }
+                .sk-promo-grid {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.55rem;
+                }
+                @media (max-width: 900px) {
+                    .sk-home-hero {
+                        grid-template-columns: minmax(0, 1fr);
+                    }
+                    .sk-promo-grid {
+                        grid-template-columns: repeat(2, minmax(0, 1fr));
+                    }
+                }
+            `}</style>
+            {/* Hero + FeatureSlider 2-column skeleton */}
+            <div className="sk-home-hero">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    <div className="skeleton skeleton-pill" style={{ width: '116px', height: '24px' }} />
+                    <div className="skeleton" style={{ width: '78%', height: '30px', borderRadius: '10px' }} />
+                    <div className="skeleton" style={{ width: '62%', height: '14px', borderRadius: '8px' }} />
+                    <div className="skeleton skeleton-pill" style={{ width: '100%', maxWidth: '480px', height: '46px', marginTop: '0.25rem' }} />
+                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.2rem' }}>
+                        <div className="skeleton skeleton-pill" style={{ width: '132px', height: '34px' }} />
+                        <div className="skeleton skeleton-pill" style={{ width: '124px', height: '34px' }} />
+                    </div>
+                </div>
+
+                <div
+                    className="hero-visual"
+                    style={{
+                        height: '188px',
+                        borderRadius: '24px',
+                        padding: '1.15rem',
+                        background: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)',
+                        border: '1px solid rgba(124, 58, 237, 0.14)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between'
+                    }}
+                >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div className="skeleton skeleton-pill" style={{ width: '110px', height: '22px' }} />
+                        <div className="skeleton skeleton-circle" style={{ width: '32px', height: '32px' }} />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div className="skeleton" style={{ width: '72%', height: '18px', borderRadius: '8px' }} />
+                        <div className="skeleton" style={{ width: '54%', height: '12px', borderRadius: '6px' }} />
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                        <div className="skeleton skeleton-pill" style={{ width: '24px', height: '6px' }} />
+                        <div className="skeleton skeleton-circle" style={{ width: '6px', height: '6px' }} />
+                        <div className="skeleton skeleton-circle" style={{ width: '6px', height: '6px' }} />
+                    </div>
+                </div>
+            </div>
+
+            {/* Most Used PDF Tools Quick-Strip Skeleton */}
             <div
                 style={{
-                    maxWidth: '650px',
-                    margin: '0 auto 1.5rem',
-                    height: '52px',
-                    borderRadius: '50px',
-                    padding: '0.5rem 1.25rem',
-                    background: 'var(--bg-main)',
-                    boxShadow: 'var(--shadow-inset)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.75rem'
+                    background: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%)',
+                    border: '1.5px solid rgba(124, 58, 237, 0.14)',
+                    borderRadius: '18px',
+                    padding: '0.85rem 0.95rem',
+                    marginBottom: '1.35rem'
                 }}
             >
-                <div className="skeleton skeleton-circle" style={{ width: '22px', height: '22px' }} />
-                <div className="skeleton skeleton-text" style={{ width: '180px', height: '14px' }} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
+                    <div className="skeleton skeleton-pill" style={{ width: '150px', height: '18px' }} />
+                    <div className="skeleton skeleton-pill" style={{ width: '88px', height: '26px' }} />
+                </div>
+                <div className="sk-promo-grid">
+                    {[...Array(6)].map((_, idx) => (
+                        <div
+                            key={idx}
+                            style={{
+                                height: '38px',
+                                borderRadius: '12px',
+                                background: '#ffffff',
+                                border: '1px solid rgba(124, 58, 237, 0.1)',
+                                padding: '0 0.75rem',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.55rem',
+                                '--sk-delay': `${idx * 65}ms`
+                            }}
+                        >
+                            <div className="skeleton" style={{ width: '18px', height: '18px', borderRadius: '6px' }} />
+                            <div className="skeleton" style={{ width: '65%', height: '11px', borderRadius: '99px' }} />
+                        </div>
+                    ))}
+                </div>
             </div>
 
-            {/* Category Pills Row Skeleton */}
-            <div style={{ display: 'flex', gap: '0.6rem', overflowX: 'hidden', marginBottom: '1.75rem', paddingBottom: '0.25rem' }}>
-                {[80, 95, 70, 110, 85, 90, 100].map((w, i) => (
-                    <div key={i} className="skeleton skeleton-pill" style={{ width: `${w}px`, height: '34px', flexShrink: 0 }} />
-                ))}
-            </div>
-
-            {/* Filter & Action bar */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-                <div className="skeleton skeleton-text" style={{ width: '120px', height: '16px' }} />
-                <div className="skeleton skeleton-pill" style={{ width: '80px', height: '30px' }} />
-            </div>
-
-            {/* Notes Grid Skeleton */}
-            <div className="notes-grid">
-                {[...Array(8)].map((_, i) => (
-                    <NoteCardSkeleton key={i} compact={true} />
-                ))}
-            </div>
+            {/* Browse Notes Feed Skeleton */}
+            <HomeFeedSkeleton count={10} />
         </div>
     );
 };
@@ -269,127 +432,376 @@ export const SearchSkeleton = () => {
 };
 
 /**
- * Note Details Page Skeleton
+ * Sleek elevated PDF Document Preview Skeleton used both on NoteDetails initial load and page switching
  */
-export const NoteDetailsSkeleton = () => {
+export const NotePreviewSheetSkeleton = ({ page = 1, isLandscape = false, sharp = false, fullscreen = false }) => (
+    <div
+        className={`nd-preview-sheet-skeleton${sharp && !fullscreen ? ' is-sharp' : ''}`}
+        style={{
+            width: fullscreen ? (isLandscape ? 'min(90vw, 960px)' : 'min(88vw, 560px)') : '100%',
+            maxWidth: fullscreen ? undefined : (isLandscape ? '100%' : '420px'),
+            maxHeight: fullscreen ? '85vh' : undefined,
+            aspectRatio: isLandscape ? '1.4/1' : '1/1.414',
+            margin: '0 auto',
+            borderRadius: sharp ? 0 : '16px',
+            padding: 'clamp(1.1rem, 2.5vw, 1.75rem)',
+            background: fullscreen
+                ? 'linear-gradient(180deg, rgba(30, 41, 59, 0.96) 0%, rgba(15, 23, 42, 0.98) 100%)'
+                : 'linear-gradient(180deg, #ffffff 0%, #f8faff 100%)',
+            border: fullscreen
+                ? '1px solid rgba(255, 255, 255, 0.14)'
+                : sharp
+                    ? '1px solid rgba(99, 102, 241, 0.2)'
+                    : '1px solid rgba(15, 23, 42, 0.08)',
+            boxShadow: fullscreen
+                ? '0 26px 60px rgba(0, 0, 0, 0.55)'
+                : '0 12px 28px -12px rgba(15, 23, 42, 0.14), inset 0 1px 0 #ffffff',
+            position: 'relative',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.85rem'
+        }}
+    >
+        {/* Subtle top-right page corner fold */}
+        <span
+            aria-hidden="true"
+            style={{
+                position: 'absolute',
+                top: 0,
+                right: 0,
+                width: '28px',
+                height: '28px',
+                background: fullscreen
+                    ? 'linear-gradient(225deg, rgba(99, 102, 241, 0.25) 48%, rgba(255, 255, 255, 0.08) 50%, rgba(15, 23, 42, 0.6) 52%)'
+                    : 'linear-gradient(225deg, #ede9fe 48%, rgba(124, 58, 237, 0.12) 50%, #f8fafc 52%)',
+                borderBottomLeftRadius: '8px'
+            }}
+        />
+
+        {/* Document top header bars */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '1.5rem' }}>
+            <div className="skeleton skeleton-pill" style={{ width: '34%', height: '12px' }} />
+            <div className="skeleton" style={{ width: '78%', height: '18px', borderRadius: '6px' }} />
+            <div className="skeleton" style={{ width: '54%', height: '11px', borderRadius: '5px' }} />
+        </div>
+
+        {/* Paragraph lines */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '0.25rem' }}>
+            <div className="skeleton" style={{ width: '100%', height: '8px', borderRadius: '99px' }} />
+            <div className="skeleton" style={{ width: '94%', height: '8px', borderRadius: '99px', '--sk-delay': '60ms' }} />
+            <div className="skeleton" style={{ width: '86%', height: '8px', borderRadius: '99px', '--sk-delay': '120ms' }} />
+        </div>
+
+        {/* Diagram / figure box */}
+        <div
+            style={{
+                flex: 1,
+                minHeight: '90px',
+                borderRadius: '12px',
+                background: fullscreen
+                    ? 'linear-gradient(145deg, rgba(255, 255, 255, 0.05) 0%, rgba(99, 102, 241, 0.08) 100%)'
+                    : 'linear-gradient(145deg, #f8fafc 0%, #f3f0ff 100%)',
+                border: fullscreen ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(124, 58, 237, 0.08)',
+                padding: '0.85rem',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between'
+            }}
+        >
+            <div className="skeleton" style={{ width: '40%', height: '9px', borderRadius: '99px' }} />
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', height: '48%' }}>
+                <div className="skeleton" style={{ flex: 1, height: '55%', borderRadius: '6px' }} />
+                <div className="skeleton" style={{ flex: 1, height: '88%', borderRadius: '6px', '--sk-delay': '70ms' }} />
+                <div className="skeleton" style={{ flex: 1, height: '70%', borderRadius: '6px', '--sk-delay': '140ms' }} />
+            </div>
+        </div>
+
+        {/* Lower lines */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div className="skeleton" style={{ width: '96%', height: '8px', borderRadius: '99px' }} />
+            <div className="skeleton" style={{ width: '74%', height: '8px', borderRadius: '99px', '--sk-delay': '80ms' }} />
+        </div>
+
+        {/* Floating Page Loading Pill */}
+        <div
+            style={{
+                marginTop: 'auto',
+                alignSelf: 'center',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                padding: '0.32rem 0.78rem',
+                borderRadius: '999px',
+                background: fullscreen ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+                border: fullscreen ? '1px solid rgba(165, 180, 252, 0.25)' : '1px solid rgba(99, 102, 241, 0.18)',
+                boxShadow: '0 6px 16px -8px rgba(79, 70, 229, 0.25)',
+                color: fullscreen ? '#c7d2fe' : '#4f46e5',
+                fontSize: '0.7rem',
+                fontWeight: '600'
+            }}
+        >
+            <span
+                style={{
+                    width: '6px',
+                    height: '6px',
+                    borderRadius: '50%',
+                    background: '#6366f1',
+                    animation: 'pulse 1.2s ease-in-out infinite'
+                }}
+            />
+            <span>Loading page {page}...</span>
+        </div>
+    </div>
+);
+
+/**
+ * Note Details Page Skeleton matching real .nd-detail-grid layout cleanly on desktop and mobile
+ */
+export const NoteDetailsSkeleton = ({ embedded = false }) => {
     return (
         <div style={{ width: '100%', maxWidth: '100vw', overflowX: 'hidden', position: 'relative' }}>
-            {/* Header bar */}
-            <div
-                style={{
-                    position: 'sticky',
-                    top: 0,
-                    zIndex: 100,
-                    background: 'rgba(255, 255, 255, 0.85)',
-                    backdropFilter: 'blur(12px)',
-                    padding: '0.85rem 1rem',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.85rem',
-                    width: '100%'
-                }}
-            >
-                <div className="skeleton skeleton-circle" style={{ width: '28px', height: '28px' }} />
+            <style>{`
+                .nd-skel-grid {
+                    display: grid;
+                    grid-template-columns: minmax(0, 1fr) 400px;
+                    gap: 1.5rem 2rem;
+                    align-items: start;
+                }
+                .nd-skel-preview-shell {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.7rem;
+                    min-width: 0;
+                }
+                .nd-skel-thumbs-list {
+                    display: flex;
+                    gap: 0.5rem;
+                }
+                @media (min-width: 901px) {
+                    .nd-skel-preview-shell {
+                        display: grid;
+                        grid-template-columns: 108px minmax(0, 1fr);
+                        gap: 0.9rem;
+                        align-items: stretch;
+                    }
+                    .nd-skel-stage-box {
+                        grid-column: 2;
+                        grid-row: 1;
+                    }
+                    .nd-skel-scrubber-box {
+                        grid-column: 1;
+                        grid-row: 1;
+                        align-items: center;
+                    }
+                    .nd-skel-thumbs-list {
+                        flex-direction: column;
+                        align-items: center;
+                        gap: 0.55rem;
+                    }
+                }
+                @media (max-width: 900px) {
+                    .nd-skel-grid {
+                        grid-template-columns: 1fr;
+                        gap: 0.95rem;
+                    }
+                }
+            `}</style>
+
+            {/* Header bar when rendered outside NoteDetails (RouteSkeleton fallback) */}
+            {!embedded && (
                 <div
                     style={{
-                        flex: 1,
-                        height: '40px',
-                        borderRadius: '50px',
-                        background: 'var(--bg-main)',
-                        boxShadow: 'var(--shadow-inset)',
-                        padding: '0 1rem',
+                        position: 'sticky',
+                        top: 0,
+                        zIndex: 100,
+                        background: 'rgba(255, 255, 255, 0.9)',
+                        backdropFilter: 'blur(12px)',
+                        padding: '0.85rem 1rem',
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '0.5rem'
+                        gap: '0.85rem',
+                        width: '100%'
                     }}
                 >
-                    <div className="skeleton skeleton-circle" style={{ width: '16px', height: '16px' }} />
-                    <div className="skeleton skeleton-text" style={{ width: '130px', height: '12px' }} />
+                    <div className="skeleton skeleton-circle" style={{ width: '28px', height: '28px' }} />
+                    <div
+                        style={{
+                            flex: 1,
+                            height: '40px',
+                            borderRadius: '50px',
+                            background: '#f8fafc',
+                            border: '1px solid rgba(15, 23, 42, 0.06)',
+                            padding: '0 1rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.5rem'
+                        }}
+                    >
+                        <div className="skeleton skeleton-circle" style={{ width: '16px', height: '16px' }} />
+                        <div className="skeleton" style={{ width: '130px', height: '11px', borderRadius: '99px' }} />
+                    </div>
+                    <div className="skeleton skeleton-circle" style={{ width: '36px', height: '36px' }} />
                 </div>
-                <div className="skeleton skeleton-circle" style={{ width: '36px', height: '36px' }} />
-            </div>
+            )}
 
             {/* Main Note Layout */}
-            <main className="container note-details-container" style={{ paddingTop: '1.5rem', paddingBottom: '5rem' }}>
-                <div className="note-details-grid">
-                    {/* Left Column: Document Preview Slider */}
-                    <div className="preview-column">
+            <main className="container note-details-container" style={{ paddingTop: '0.6rem', paddingBottom: '4rem' }}>
+                <div className="nd-skel-grid">
+                    {/* Left Column: Sharp Bare Document Preview + Left Thumbnail Column on Desktop */}
+                    <div className="nd-skel-preview-shell" style={{ alignItems: 'start' }}>
+                        <div className="nd-skel-stage-box" style={{ minWidth: 0 }}>
+                            <NotePreviewSheetSkeleton page={1} sharp={true} />
+                        </div>
+
+                        {/* Scrubber Strip Skeleton (Left Column on Desktop, Bottom Strip on Mobile) */}
                         <div
-                            className="skeleton"
+                            className="nd-skel-scrubber-box"
                             style={{
-                                width: '100%',
-                                aspectRatio: '1/1.414',
-                                maxWidth: '420px',
-                                margin: '0 auto',
-                                borderRadius: '16px',
-                                boxShadow: '0 4px 12px rgba(0, 0, 0, 0.04)'
-                            }}
-                        />
-                    </div>
-
-                    {/* Right Column: Metadata & Actions */}
-                    <div className="meta-column" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                        {/* Subject & Category Pills */}
-                        <div style={{ display: 'flex', gap: '0.5rem' }}>
-                            <div className="skeleton skeleton-pill" style={{ width: '80px', height: '24px' }} />
-                            <div className="skeleton skeleton-pill" style={{ width: '60px', height: '24px' }} />
-                        </div>
-
-                        {/* Title & Subtitle */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            <div className="skeleton skeleton-title" style={{ width: '90%', height: '28px' }} />
-                            <div className="skeleton skeleton-text" style={{ width: '55%', height: '18px' }} />
-                        </div>
-
-                        {/* Description Lines */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                            <div className="skeleton skeleton-text" style={{ width: '100%', height: '12px' }} />
-                            <div className="skeleton skeleton-text" style={{ width: '95%', height: '12px' }} />
-                            <div className="skeleton skeleton-text" style={{ width: '75%', height: '12px' }} />
-                        </div>
-
-                        {/* Stats Box */}
-                        <div
-                            className="soft-card"
-                            style={{
-                                padding: '1rem',
+                                background: '#ffffff',
+                                border: '1px solid rgba(15, 23, 42, 0.06)',
+                                borderRadius: '18px',
+                                padding: '0.75rem 0.65rem',
                                 display: 'flex',
-                                justifyContent: 'space-around'
+                                flexDirection: 'column',
+                                gap: '0.6rem',
+                                boxShadow: '0 6px 18px -12px rgba(15, 23, 42, 0.12)'
                             }}
                         >
-                            {[...Array(3)].map((_, i) => (
-                                <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
-                                    <div className="skeleton skeleton-text" style={{ width: '40px', height: '16px' }} />
-                                    <div className="skeleton skeleton-text" style={{ width: '50px', height: '10px' }} />
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                <div className="skeleton skeleton-pill" style={{ width: '74px', height: '22px' }} />
+                                <div style={{ display: 'flex', gap: '5px' }}>
+                                    <div className="skeleton skeleton-circle" style={{ width: '24px', height: '24px' }} />
+                                    <div className="skeleton skeleton-circle" style={{ width: '24px', height: '24px' }} />
                                 </div>
-                            ))}
+                            </div>
+                            <div className="nd-skel-thumbs-list">
+                                {[...Array(3)].map((_, idx) => (
+                                    <div
+                                        key={idx}
+                                        className="skeleton"
+                                        style={{
+                                            width: '62px',
+                                            height: '82px',
+                                            borderRadius: '8px',
+                                            '--sk-delay': `${idx * 75}ms`
+                                        }}
+                                    />
+                                ))}
+                            </div>
                         </div>
+                    </div>
 
-                        {/* Download CTA Button */}
-                        <div className="skeleton skeleton-pill" style={{ width: '100%', height: '50px' }} />
-
-                        {/* Action buttons row */}
-                        <div style={{ display: 'flex', gap: '0.75rem' }}>
-                            <div className="skeleton skeleton-pill" style={{ flex: 1, height: '40px' }} />
-                            <div className="skeleton skeleton-pill" style={{ flex: 1, height: '40px' }} />
-                        </div>
-
-                        {/* Uploader Card */}
+                    {/* Right Column: Clean White Info & Uploader Cards */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', minWidth: 0 }}>
                         <div
-                            className="soft-card"
                             style={{
-                                padding: '0.85rem 1rem',
+                                background: '#ffffff',
+                                border: '1px solid rgba(124, 58, 237, 0.1)',
+                                borderRadius: '22px',
+                                padding: '1.35rem',
+                                boxShadow: '0 12px 28px -16px rgba(15, 23, 42, 0.14)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '0.95rem'
+                            }}
+                        >
+                            <div style={{ display: 'flex', gap: '0.45rem' }}>
+                                <div className="skeleton skeleton-pill" style={{ width: '88px', height: '22px' }} />
+                                <div className="skeleton skeleton-pill" style={{ width: '74px', height: '22px' }} />
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                                <div className="skeleton" style={{ width: '92%', height: '22px', borderRadius: '7px' }} />
+                                <div className="skeleton" style={{ width: '64%', height: '18px', borderRadius: '6px' }} />
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                <div className="skeleton" style={{ width: '100%', height: '10px', borderRadius: '99px' }} />
+                                <div className="skeleton" style={{ width: '85%', height: '10px', borderRadius: '99px' }} />
+                            </div>
+
+                            {/* Stats Row */}
+                            <div
+                                style={{
+                                    padding: '0.8rem',
+                                    borderRadius: '14px',
+                                    background: '#f8fafc',
+                                    border: '1px solid rgba(15, 23, 42, 0.05)',
+                                    display: 'flex',
+                                    justifyContent: 'space-around'
+                                }}
+                            >
+                                {[...Array(3)].map((_, i) => (
+                                    <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px' }}>
+                                        <div className="skeleton" style={{ width: '36px', height: '15px', borderRadius: '5px' }} />
+                                        <div className="skeleton" style={{ width: '48px', height: '9px', borderRadius: '99px' }} />
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="skeleton skeleton-pill" style={{ width: '100%', height: '46px' }} />
+
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.55rem' }}>
+                                <div className="skeleton skeleton-pill" style={{ height: '36px' }} />
+                                <div className="skeleton skeleton-pill" style={{ height: '36px', '--sk-delay': '70ms' }} />
+                                <div className="skeleton skeleton-pill" style={{ height: '36px', '--sk-delay': '140ms' }} />
+                            </div>
+                        </div>
+
+                        {/* Uploader Card Skeleton */}
+                        <div
+                            style={{
+                                background: '#ffffff',
+                                border: '1px solid rgba(15, 23, 42, 0.06)',
+                                borderRadius: '20px',
+                                padding: '0.95rem 1.05rem',
+                                boxShadow: '0 8px 20px -14px rgba(15, 23, 42, 0.12)',
                                 display: 'flex',
                                 alignItems: 'center',
                                 gap: '0.85rem'
                             }}
                         >
                             <div className="skeleton skeleton-circle" style={{ width: '42px', height: '42px' }} />
-                            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <div className="skeleton skeleton-text" style={{ width: '110px', height: '14px' }} />
-                                <div className="skeleton skeleton-text" style={{ width: '70px', height: '10px' }} />
+                            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                <div className="skeleton" style={{ width: '115px', height: '13px', borderRadius: '5px' }} />
+                                <div className="skeleton" style={{ width: '72px', height: '10px', borderRadius: '99px' }} />
                             </div>
+                            <div className="skeleton skeleton-pill" style={{ width: '74px', height: '32px' }} />
                         </div>
+
+                        {/* Q&A Container Skeleton below Uploader Card */}
+                        <div
+                            style={{
+                                background: '#ffffff',
+                                border: '1px solid rgba(15, 23, 42, 0.06)',
+                                borderRadius: '20px',
+                                padding: '0.95rem 1.05rem',
+                                boxShadow: '0 8px 20px -14px rgba(15, 23, 42, 0.12)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '0.7rem'
+                            }}
+                        >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div className="skeleton skeleton-pill" style={{ width: '82px', height: '16px' }} />
+                                <div style={{ display: 'flex', gap: '5px' }}>
+                                    <div className="skeleton skeleton-pill" style={{ width: '44px', height: '20px' }} />
+                                    <div className="skeleton skeleton-pill" style={{ width: '40px', height: '20px' }} />
+                                </div>
+                            </div>
+                            <div className="skeleton" style={{ width: '100%', height: '54px', borderRadius: '12px' }} />
+                        </div>
+                    </div>
+                </div>
+
+                {/* Related Notes Row Skeleton */}
+                <div style={{ marginTop: '2.25rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                    <div className="skeleton skeleton-pill" style={{ width: '136px', height: '18px' }} />
+                    <div className="notes-grid">
+                        {[...Array(5)].map((_, i) => (
+                            <NoteCardSkeleton key={i} compact={true} index={i} />
+                        ))}
                     </div>
                 </div>
             </main>
@@ -398,66 +810,117 @@ export const NoteDetailsSkeleton = () => {
 };
 
 /**
- * Profile Page Skeleton
+ * Profile Page Skeleton (mirrors 2-column .profile-layout Bento sidebar + tabs + notes grid)
  */
 export const ProfileSkeleton = () => {
     return (
-        <div className="container" style={{ padding: '1rem 1rem 5rem', maxWidth: '1000px', margin: '0 auto' }}>
-            {/* Profile Hero Card */}
-            <div
-                className="soft-card"
-                style={{
-                    padding: '2rem 1.5rem',
-                    marginBottom: '1.5rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '1rem'
-                }}
-            >
-                <div className="skeleton skeleton-circle" style={{ width: '90px', height: '90px' }} />
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', width: '100%' }}>
-                    <div className="skeleton skeleton-title" style={{ width: '180px', height: '22px' }} />
-                    <div className="skeleton skeleton-text" style={{ width: '140px', height: '12px' }} />
-                    <div className="skeleton skeleton-pill" style={{ width: '90px', height: '22px', marginTop: '4px' }} />
-                </div>
-
-                {/* 4 Stats Counters */}
-                <div
-                    style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(4, 1fr)',
-                        gap: '0.75rem',
-                        width: '100%',
-                        maxWidth: '550px',
-                        marginTop: '0.75rem',
-                        padding: '1rem',
-                        background: 'var(--bg-main)',
-                        borderRadius: '18px',
-                        boxShadow: 'var(--shadow-inset)'
-                    }}
-                >
-                    {[...Array(4)].map((_, i) => (
-                        <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
-                            <div className="skeleton skeleton-text" style={{ width: '35px', height: '18px' }} />
-                            <div className="skeleton skeleton-text" style={{ width: '45px', height: '10px' }} />
+        <div className="container profile-page-container sk-profile-wrap">
+            <div className="profile-layout">
+                {/* Left Sidebar Skeleton: Identity Bento Card + Performance Hub Card */}
+                <div className="profile-sidebar">
+                    <div
+                        className="soft-card"
+                        style={{
+                            padding: '1.25rem',
+                            marginBottom: '1.25rem',
+                            position: 'relative',
+                            border: '1px solid rgba(15, 23, 42, 0.05)'
+                        }}
+                    >
+                        {/* Top-right Settings pill placeholder */}
+                        <div style={{ position: 'absolute', top: '1rem', right: '1rem' }}>
+                            <div className="skeleton skeleton-pill" style={{ width: '74px', height: '26px' }} />
                         </div>
-                    ))}
+
+                        {/* 1. Header Tile: 76px avatar + name + masked email/date */}
+                        <div className="profile-header-tile" style={{ marginBottom: '1.15rem', paddingTop: '0.25rem' }}>
+                            <div className="skeleton skeleton-circle" style={{ width: '76px', height: '76px', flexShrink: 0 }} />
+                            <div style={{ flex: 1, minWidth: 0, paddingRight: '4.5rem', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                                <div className="skeleton skeleton-title" style={{ width: '64%', height: '18px', borderRadius: '8px' }} />
+                                <div className="skeleton skeleton-text" style={{ width: '86%', height: '11px', borderRadius: '6px', '--sk-delay': '60ms' }} />
+                            </div>
+                        </div>
+
+                        {/* 2. Contributor Tier Pill */}
+                        <div className="skeleton skeleton-pill" style={{ width: '108px', height: '24px', marginBottom: '1.1rem', '--sk-delay': '90ms' }} />
+                        <div style={{ borderTop: '1px dashed rgba(0, 0, 0, 0.08)', marginBottom: '1rem' }} />
+
+                        {/* 3. 2-Column Bento KPI Cards (Shared + Downloads) */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.75rem' }}>
+                            {[0, 1].map((idx) => (
+                                <div
+                                    key={idx}
+                                    style={{
+                                        background: '#ffffff',
+                                        padding: '0.7rem 0.85rem',
+                                        borderRadius: '14px',
+                                        border: '1px solid rgba(15, 23, 42, 0.05)',
+                                        boxShadow: '0 4px 12px -4px rgba(15, 23, 42, 0.07)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.65rem'
+                                    }}
+                                >
+                                    <div
+                                        className="skeleton skeleton-circle"
+                                        style={{ width: '32px', height: '32px', flexShrink: 0, '--sk-delay': `${idx * 70}ms` }}
+                                    />
+                                    <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                        <div className="skeleton" style={{ width: '32px', height: '14px', borderRadius: '6px', '--sk-delay': `${idx * 70}ms` }} />
+                                        <div className="skeleton" style={{ width: '56px', height: '9px', borderRadius: '5px', '--sk-delay': `${idx * 70}ms` }} />
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Performance Hub Card Skeleton */}
+                    <div
+                        className="soft-card"
+                        style={{
+                            marginTop: '1.25rem',
+                            padding: '1.2rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '1.15rem',
+                            border: '1px solid rgba(255, 255, 255, 0.7)',
+                            boxShadow: 'var(--shadow-dark), var(--shadow-light)'
+                        }}
+                    >
+                        <div className="skeleton skeleton-circle" style={{ width: '38px', height: '38px', flexShrink: 0, '--sk-delay': '120ms' }} />
+                        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div className="skeleton" style={{ width: '116px', height: '13px', borderRadius: '6px', '--sk-delay': '140ms' }} />
+                            <div className="skeleton" style={{ width: '146px', height: '9px', borderRadius: '5px', '--sk-delay': '170ms' }} />
+                        </div>
+                        <div className="skeleton skeleton-circle" style={{ width: '20px', height: '20px', flexShrink: 0, '--sk-delay': '180ms' }} />
+                    </div>
                 </div>
-            </div>
 
-            {/* Profile Tabs */}
-            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-                {[90, 80, 100, 75].map((w, i) => (
-                    <div key={i} className="skeleton skeleton-pill" style={{ width: `${w}px`, height: '36px' }} />
-                ))}
-            </div>
+                {/* Right Main Column Skeleton: Pill Tabs + Notes Grid */}
+                <div className="profile-main">
+                    <div className="profile-tabs-wrapper">
+                        <div className="profile-tabs-container" style={{ alignItems: 'center' }}>
+                            {[92, 76, 98, 118, 86, 78].map((w, i) => (
+                                <div
+                                    key={i}
+                                    className="skeleton skeleton-pill"
+                                    style={{
+                                        width: `${w}px`,
+                                        height: '34px',
+                                        flexShrink: 0,
+                                        '--sk-delay': `${i * 55}ms`
+                                    }}
+                                />
+                            ))}
+                        </div>
+                    </div>
 
-            {/* Grid of Note Cards */}
-            <div className="notes-grid">
-                {[...Array(6)].map((_, i) => (
-                    <NoteCardSkeleton key={i} compact={true} />
-                ))}
+                    <div className="notes-grid">
+                        {[...Array(6)].map((_, i) => (
+                            <NoteCardSkeleton key={i} compact={true} index={i} />
+                        ))}
+                    </div>
+                </div>
             </div>
         </div>
     );

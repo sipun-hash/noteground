@@ -5,11 +5,14 @@ import { useNavigate } from 'react-router-dom';
 import { MessageSquare, Bell, X, ChevronRight } from 'lucide-react';
 import { collection, query, where, onSnapshot, limit } from 'firebase/firestore';
 import { db } from '../services/firebase';
+import { attachAudioUnlockListener, playCalmNotificationSound } from '../utils/notificationSound';
 
 const LiveToast = () => {
     const { currentUser, userProfile } = useAuth();
     const [toastData, setToastData] = useState(null);
     const navigate = useNavigate();
+
+    useEffect(() => attachAudioUnlockListener(), []);
 
     // Listen to new chat messages
     useEffect(() => {
@@ -50,6 +53,7 @@ const LiveToast = () => {
                         link: `/chat/${roomId}`,
                         icon: MessageSquare
                     });
+                    playCalmNotificationSound('chat');
                 }
             }
         });
@@ -93,6 +97,7 @@ const LiveToast = () => {
                     link: newest.link || '/notifications',
                     icon: Bell
                 });
+                playCalmNotificationSound('notification');
             }
         }
 

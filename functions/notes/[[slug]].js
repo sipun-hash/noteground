@@ -6,18 +6,26 @@ import {
   buildFallbackBodyHtml,
   handleRewriter,
   buildCachedResponse
-} from '../_shared';
+} from '../_shared.js';
 
 export async function onRequest(context) {
   const { request, env, params } = context;
   const url = new URL('/', request.url);
   const response = await env.ASSETS.fetch(url);
 
-  const slug = params.slug ? (Array.isArray(params.slug) ? params.slug[0] : params.slug) : null;
+  const slugSegments = Array.isArray(params.slug)
+    ? params.slug.filter(Boolean)
+    : params.slug
+      ? [params.slug]
+      : [];
+  const slug = slugSegments.length === 1 ? slugSegments[0] : null;
   const metadata = await fetchNoteMetadata({ slug });
-  const canonicalUrl = `${BASE_URL}/notes/${encodeURIComponent(slug || '')}`;
+  const canonicalSlug = metadata.slug || slug || '';
+  const canonicalPath = `/notes/${encodeURIComponent(canonicalSlug)}`;
+  const canonicalUrl = `${BASE_URL}${canonicalPath}`;
 
   const d = metadata.noteDetails;
+  const isTransientMiss = !d && !metadata.notFound;
   const fallbackHtml = d
     ? buildFallbackBodyHtml({
         h1: d.noteTitle,
@@ -34,16 +42,22 @@ export async function onRequest(context) {
           { href: '/workspace', label: 'Free PDF Tools' }
         ].filter(Boolean)
       })
-    : buildFallbackBodyHtml({
-        h1: 'Note Not Found | Noteground',
-        description: 'Explore free student notes on Noteground.',
-        links: [{ href: '/', label: 'Browse Noteground' }]
-      });
+    : isTransientMiss
+      ? buildFallbackBodyHtml({
+          h1: 'Loading Academic Note | Noteground',
+          description: 'Fetching note details from Noteground.',
+          links: [{ href: '/', label: 'Browse Noteground' }]
+        })
+      : buildFallbackBodyHtml({
+          h1: 'Note Not Found | Noteground',
+          description: 'Explore free student notes on Noteground.',
+          links: [{ href: '/', label: 'Browse Noteground' }]
+        });
 
-  const schemas = [
-    ...buildSiteSchemas(),
-    d
-      ? {
+  const schemas = d
+    ? [
+        ...buildSiteSchemas(),
+        {
           '@type': 'LearningResource',
           name: d.noteTitle,
           description: metadata.desc,
@@ -57,24 +71,25 @@ export async function onRequest(context) {
           ...(d.createdAt ? { datePublished: d.createdAt } : {}),
           author: { '@type': 'Person', name: d.authorName },
           publisher: { '@type': 'Organization', name: SITE_NAME, url: BASE_URL }
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: SITE_NAME, item: `${BASE_URL}/` },
+            ...(d.noteSubject
+              ? [{ '@type': 'ListItem', position: 2, name: d.noteSubject, item: `${BASE_URL}/search?q=${encodeURIComponent(d.noteSubject)}` }]
+              : []),
+            { '@type': 'ListItem', position: d.noteSubject ? 3 : 2, name: d.noteTitle || 'Note', item: canonicalUrl }
+          ]
         }
-      : null,
-    {
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: SITE_NAME, item: `${BASE_URL}/` },
-        ...(d?.noteSubject
-          ? [{ '@type': 'ListItem', position: 2, name: d.noteSubject, item: `${BASE_URL}/search?q=${encodeURIComponent(d.noteSubject)}` }]
-          : []),
-        { '@type': 'ListItem', position: d?.noteSubject ? 3 : 2, name: d?.noteTitle || 'Note', item: canonicalUrl }
       ]
-    }
-  ];
+    : buildSiteSchemas();
 
   const rewrittenResponse = handleRewriter(
     response,
     {
       ...metadata,
+      canonicalPath: metadata.slug ? canonicalPath : undefined,
       noindex: metadata.notFound,
       schemas,
       fallbackHtml
@@ -82,5 +97,9 @@ export async function onRequest(context) {
     request.url
   );
 
-  return buildCachedResponse(rewrittenResponse, metadata.notFound ? 0 : 3600);
+  return buildCachedResponse(
+    rewrittenResponse,
+    metadata.notFound || isTransientMiss ? 0 : 3600,
+    metadata.notFound ? 404 : isTransientMiss ? 503 : null
+  );
 }

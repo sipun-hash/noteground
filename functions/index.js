@@ -4,22 +4,31 @@ import {
   DEFAULT_TITLE,
   DEFAULT_DESC,
   DEFAULT_IMAGE,
+  fetchRecentPublishedNotes,
   buildSiteSchemas,
   buildFallbackBodyHtml,
   handleRewriter,
   buildCachedResponse
-} from './_shared';
+} from './_shared.js';
 
 export async function onRequestGet(context) {
   const { request, env } = context;
   const assetUrl = new URL('/', request.url);
-  const response = await env.ASSETS.fetch(assetUrl);
+  const [response, recentNotes] = await Promise.all([
+    env.ASSETS.fetch(assetUrl),
+    fetchRecentPublishedNotes(12)
+  ]);
+
+  const noteLinks = recentNotes.map((n) => ({
+    href: `/notes/${encodeURIComponent(n.slug)}`,
+    label: n.subject ? `${n.title} (${n.subject})` : n.title
+  }));
 
   const fallbackHtml = buildFallbackBodyHtml({
     h1: `${SITE_NAME} — Free Academic Notes & Student PDF Workspace`,
     description: DEFAULT_DESC,
     items: [
-      'Browse and download verified Mathematics, Physics, Chemistry, Engineering, and Computer Science notes.',
+      'Browse and download Mathematics, Physics, Chemistry, Engineering, and Computer Science notes with clear moderation status.',
       'Free client-side PDF tools: PDF Viewer & Annotator, PDF Compressor, Merge, Split, Watermark, Protect, Unlock, and Scanner.'
     ],
     links: [
@@ -28,7 +37,8 @@ export async function onRequestGet(context) {
       { href: '/workspace/pdf-viewer', label: 'PDF Viewer' },
       { href: '/workspace/pdf-compressor', label: 'Compress PDF' },
       { href: '/bounties', label: 'Note Requests' },
-      { href: '/rank', label: 'Leaderboard' }
+      { href: '/rank', label: 'Leaderboard' },
+      ...noteLinks
     ]
   });
 

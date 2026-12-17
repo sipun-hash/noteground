@@ -1,19 +1,24 @@
 import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { collection, query, orderBy, limit, onSnapshot, updateDoc, doc, increment, setDoc, arrayUnion, addDoc, serverTimestamp, where, getDocs, startAfter } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { Download, Clock, Search, CheckCircle2, Flame, Star, Sparkles, SlidersHorizontal, X, Briefcase, FileText, Scan, ArrowRight, Scissors, FileImage, ChevronLeft, ChevronRight, FileUser, Camera, Combine, ArrowUpDown, Image as ImageIcon, LayoutGrid, Unlock, Lock, Type, Award, Coins } from 'lucide-react';
+import { Download, Clock, Search, CheckCircle2, Flame, Star, Sparkles, SlidersHorizontal, X, Briefcase, FileText, ArrowRight, ChevronLeft, ChevronRight, Award, Coins, Upload } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useNavigate, Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { createFastTouchNavProps } from '../utils/mobileNav';
 import { useConfig } from '../context/ConfigContext';
 import { useAuth } from '../context/AuthContext';
 import { ConfirmModal } from '../components/Feedback';
-import { NoteCardSkeleton } from '../components/Skeleton';
+import { NoteCardSkeleton, HomeFeedSkeletonHeader } from '../components/Skeleton';
 import FeatureSlider from '../components/FeatureSlider';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { downloadFile } from '../services/download';
 import NoteCard from '../components/NoteCard';
 import CantFindNoteCard from '../components/CantFindNoteCard';
+import SuggestUploadNoteCard from '../components/SuggestUploadNoteCard';
+import MostUsedToolsCard from '../components/MostUsedToolsCard';
+import { MOST_USED_TOOLS } from '../utils/mostUsedTools';
 import ReferralBanner from '../components/ReferralBanner';
 import RotatingPlaceholder from '../components/RotatingPlaceholder';
 import { useNotesCache } from '../context/NotesContext';
@@ -22,348 +27,60 @@ import { throttle } from '../utils/throttle';
 
 const WorkspacePromo = () => {
     const navigate = useNavigate();
-    const scrollRef = useRef(null);
-
-    const promoTools = [
-        {
-            id: 'resume',
-            title: 'Resume Builder',
-            icon: FileUser,
-            color: '#6366f1',
-            bg: 'rgba(99, 102, 241, 0.1)',
-            tag: 'Career',
-            url: 'https://i-love-resume.netlify.app/'
-        },
-        {
-            id: 'passphoto',
-            title: 'Passphoto Gen',
-            icon: Camera,
-            color: '#10b981',
-            bg: 'rgba(16, 185, 129, 0.1)',
-            tag: 'Utility',
-            url: 'https://passport-photo-maker.noteground.in/'
-        },
-        {
-            id: 'pdf-merge',
-            title: 'Merge PDF',
-            icon: Combine,
-            color: '#ef4444',
-            bg: 'rgba(239, 68, 68, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'pdf-split',
-            title: 'Split PDF',
-            icon: Scissors,
-            color: '#f97316',
-            bg: 'rgba(249, 116, 22, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'pdf-rearrange',
-            title: 'Rearrange PDF',
-            icon: ArrowUpDown,
-            color: '#ec4899',
-            bg: 'rgba(236, 72, 154, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'pdf-to-img',
-            title: 'PDF to Image',
-            icon: ImageIcon,
-            color: '#8b5cf6',
-            bg: 'rgba(139, 92, 246, 0.1)',
-            tag: 'Free'
-        },
-        {
-            id: 'img-to-pdf',
-            title: 'Image to PDF',
-            icon: FileImage,
-            color: '#10b981',
-            bg: 'rgba(16, 185, 129, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'scanner',
-            title: 'Quick Scanner',
-            icon: Scan,
-            color: '#06b6d4',
-            bg: 'rgba(6, 182, 212, 0.1)',
-            tag: 'New'
-        },
-        {
-            id: 'micro-pdf',
-            title: 'Micro PDF Xerox',
-            icon: LayoutGrid,
-            color: '#f43f5e',
-            bg: 'rgba(244, 63, 94, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'img-compressor',
-            title: 'Image Size Optimizer',
-            icon: ImageIcon,
-            color: '#f43f5e',
-            bg: 'rgba(244, 63, 94, 0.1)',
-            tag: 'Utility'
-        },
-        {
-            id: 'pdf-compressor',
-            title: 'PDF Size Optimizer',
-            icon: FileText,
-            color: '#ef4444',
-            bg: 'rgba(239, 68, 68, 0.1)',
-            tag: 'Popular'
-        },
-
-        {
-            id: 'pdf-unlock',
-            title: 'Unlock PDF',
-            icon: Unlock,
-            color: '#f43f5e',
-            bg: 'rgba(244, 63, 94, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'pdf-protect',
-            title: 'Protect PDF',
-            icon: Lock,
-            color: '#6366f1',
-            bg: 'rgba(99, 102, 241, 0.1)',
-            tag: 'Document'
-        },
-        {
-            id: 'pdf-watermark',
-            title: 'PDF Watermark',
-            icon: Type,
-            color: '#8b5cf6',
-            bg: 'rgba(139, 92, 246, 0.1)',
-            tag: 'Document'
-        }
-    ];
-
-    useEffect(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-
-        let animationFrameId;
-        let isPaused = false;
-
-        const handleMouseEnter = () => { isPaused = true; };
-        const handleMouseLeave = () => { isPaused = false; };
-        const handleTouchStart = () => { isPaused = true; };
-        const handleTouchEnd = () => { isPaused = false; };
-
-        const handleScroll = () => {
-            const halfScrollWidth = el.scrollWidth / 2;
-            if (el.scrollLeft >= halfScrollWidth) {
-                el.scrollLeft -= halfScrollWidth;
-            } else if (el.scrollLeft <= 0) {
-                el.scrollLeft += halfScrollWidth;
-            }
-        };
-
-        el.addEventListener('mouseenter', handleMouseEnter);
-        el.addEventListener('mouseleave', handleMouseLeave);
-        el.addEventListener('touchstart', handleTouchStart, { passive: true });
-        el.addEventListener('touchend', handleTouchEnd, { passive: true });
-        el.addEventListener('scroll', handleScroll, { passive: true });
-
-        const step = () => {
-            if (!isPaused) {
-                el.scrollLeft += 0.85; // Butter-smooth autoscroll speed
-            }
-            animationFrameId = requestAnimationFrame(step);
-        };
-
-        animationFrameId = requestAnimationFrame(step);
-
-        return () => {
-            cancelAnimationFrame(animationFrameId);
-            el.removeEventListener('mouseenter', handleMouseEnter);
-            el.removeEventListener('mouseleave', handleMouseLeave);
-            el.removeEventListener('touchstart', handleTouchStart);
-            el.removeEventListener('touchend', handleTouchEnd);
-            el.removeEventListener('scroll', handleScroll);
-        };
-    }, []);
 
     return (
-        <section className="workspace-promo-container">
-            {/* Background glowing decorations */}
-            <div style={{
-                position: 'absolute',
-                top: '-50px',
-                right: '-50px',
-                width: '180px',
-                height: '180px',
-                borderRadius: '50%',
-                background: 'radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, transparent 70%)',
-                pointerEvents: 'none',
-                zIndex: 0
-            }} />
-            <div style={{
-                position: 'absolute',
-                bottom: '-30px',
-                left: '-30px',
-                width: '150px',
-                height: '150px',
-                borderRadius: '50%',
-                background: 'radial-gradient(circle, rgba(6, 182, 212, 0.12) 0%, transparent 70%)',
-                pointerEvents: 'none',
-                zIndex: 0
-            }} />
-
-            <div style={{ position: 'relative', zIndex: 1 }}>
-                {/* Compact Header Row */}
-                <div style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '1rem',
-                    marginBottom: '1rem'
-                }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <Sparkles size={16} style={{ color: '#6366f1' }} fill="rgba(99, 102, 241, 0.2)" />
-                        <h3 style={{
-                            fontSize: '1.05rem',
-                            fontWeight: '900',
-                            letterSpacing: '-0.3px',
-                            color: 'var(--text-main)',
-                            margin: 0
-                        }}>
-                            Workspace Tools
-                        </h3>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                        <Link 
-                            to="/workspace"
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '0.4rem',
-                                background: 'var(--primary)',
-                                color: 'white',
-                                padding: '0.45rem 1rem',
-                                borderRadius: '50px',
-                                fontWeight: '800',
-                                fontSize: '0.75rem',
-                                textDecoration: 'none',
-                                boxShadow: '0 4px 12px rgba(99, 102, 241, 0.15)',
-                                transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
-                                cursor: 'pointer',
-                                border: 'none',
-                            }}
-                            onMouseOver={(e) => {
-                                e.currentTarget.style.transform = 'translateY(-1px)';
-                                e.currentTarget.style.boxShadow = '0 6px 16px rgba(99, 102, 241, 0.25)';
-                            }}
-                            onMouseOut={(e) => {
-                                e.currentTarget.style.transform = 'translateY(0)';
-                                e.currentTarget.style.boxShadow = '0 4px 12px rgba(99, 102, 241, 0.15)';
-                            }}
-                        >
-                            All Tools <ArrowRight size={13} strokeWidth={2.5} />
-                        </Link>
-                    </div>
+        <section className="workspace-promo-container" aria-label="Most Used PDF Tools">
+            <div className="workspace-promo-header">
+                <div className="workspace-promo-title-wrap">
+                    <Sparkles
+                        size={15}
+                        strokeWidth={2.3}
+                        className="workspace-promo-title-icon"
+                        aria-hidden="true"
+                    />
+                    <h2 className="workspace-promo-title">Most Used PDF Tools</h2>
                 </div>
 
-                {/* Recessed Slider Wrapper */}
-                <div className="recessed-container workspace-promo-recessed">
-                    {/* Slider Container */}
-                <div
-                    ref={scrollRef}
-                    className="workspace-promo-grid"
+                <Link
+                    to="/workspace"
+                    {...createFastTouchNavProps(navigate, '/workspace')}
+                    className="workspace-promo-all-btn"
                 >
-                    {[...promoTools, ...promoTools].map((tool, idx) => {
-                        const isExternal = !!tool.url;
+                    <span>All 15 Tools</span>
+                    <ArrowRight size={12} strokeWidth={2.5} />
+                </Link>
+            </div>
 
-                        const cardInner = (
-                            <>
-                                {/* Tag badge */}
-                                <span style={{
-                                    position: 'absolute',
-                                    top: '0.45rem',
-                                    right: '0.45rem',
-                                    fontSize: '0.5rem',
-                                    fontWeight: '800',
-                                    padding: '1px 5px',
-                                    borderRadius: '50px',
-                                    background: tool.bg,
-                                    color: tool.color,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.3px'
-                                }}>
-                                    {tool.tag}
-                                </span>
+            <div className="workspace-promo-grid">
+                {MOST_USED_TOOLS.map((tool) => {
+                    const targetPath = `/workspace/${tool.id}`;
+                    const Icon = tool.icon;
 
-                                {/* Circular Icon */}
-                                <div style={{
-                                    width: '36px',
-                                    height: '36px',
-                                    borderRadius: '50%',
-                                    background: tool.bg,
-                                    color: tool.color,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    boxShadow: `0 6px 16px -4px ${tool.color}`,
-                                    marginTop: '0.25rem'
-                                }}>
-                                    <tool.icon size={16} />
-                                </div>
-
-                                <h4 style={{
-                                    fontSize: '0.78rem',
-                                    fontWeight: '800',
-                                    color: 'var(--text-main)',
-                                    margin: '0.25rem 0 0',
-                                    lineHeight: '1.2',
-                                    textAlign: 'center'
-                                }}>
-                                    {tool.title}
-                                </h4>
-                            </>
-                        );
-
-                        const sharedProps = {
-                            whileHover: { y: -2, scale: 1.02 },
-                            transition: { duration: 0.2, ease: 'easeOut' },
-                            className: 'workspace-promo-card',
-                            style: { borderTop: `3px solid ${tool.color}` }
-                        };
-
-                        // External tools: real <a> with target=_blank
-                        if (isExternal) {
-                            return (
-                                <motion.a
-                                    key={idx}
-                                    href={tool.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    {...sharedProps}
-                                    style={{ ...sharedProps.style, textDecoration: 'none', color: 'inherit' }}
-                                >
-                                    {cardInner}
-                                </motion.a>
-                            );
-                        }
-
-                        // Internal tools: Direct Link for instant navigation
-                        return (
-                            <Link
-                                key={idx}
-                                to={`/workspace/${tool.id}`}
-                                className="workspace-promo-card"
-                                style={{ ...sharedProps.style, textDecoration: 'none', color: 'inherit', display: 'block' }}
-                            >
-                                {cardInner}
-                            </Link>
-                        );
-                    })}
-                </div>
-                </div>
+                    return (
+                        <Link
+                            key={tool.id}
+                            to={targetPath}
+                            {...createFastTouchNavProps(navigate, targetPath)}
+                            className="workspace-promo-card"
+                            style={{ '--tool-accent': tool.color }}
+                        >
+                            <Icon
+                                size={16}
+                                strokeWidth={2.2}
+                                className="workspace-promo-card-icon"
+                                style={{ color: tool.color }}
+                                aria-hidden="true"
+                            />
+                            <span className="workspace-promo-card-title">{tool.title}</span>
+                            <ArrowRight
+                                size={13}
+                                strokeWidth={2.2}
+                                className="workspace-promo-card-arrow"
+                                aria-hidden="true"
+                            />
+                        </Link>
+                    );
+                })}
             </div>
         </section>
     );
@@ -372,11 +89,82 @@ const WorkspacePromo = () => {
 
 /* ─── Home Page ─── */
 const Home = () => {
-    
     const navigate = useNavigate();
+    const fastSearchNav = createFastTouchNavProps(navigate, '/search');
+    const searchWrapRef = useRef(null);
+    const [mobileSearchSticky, setMobileSearchSticky] = useState(false);
+    const [stickySearchHeight, setStickySearchHeight] = useState(48);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const scrollEl = document.getElementById('main-content');
+        let rafId = null;
+
+        const syncStickySearch = () => {
+            rafId = null;
+            const rootStyle = document.documentElement.style;
+            if (window.innerWidth > 768) {
+                rootStyle.removeProperty('--mobile-nav-push');
+                rootStyle.removeProperty('--mobile-nav-opacity');
+                setMobileSearchSticky((prev) => {
+                    if (prev) document.documentElement.classList.remove('mobile-sticky-search-active');
+                    return false;
+                });
+                return;
+            }
+            const wrap = searchWrapRef.current;
+            if (!wrap) return;
+            const navEl = document.querySelector('.nav-header');
+            const headerHeight = navEl?.offsetHeight || 58;
+            const containerTop = scrollEl?.getBoundingClientRect().top ?? 0;
+            const rect = wrap.getBoundingClientRect();
+            const pinTop = containerTop + 7;
+            const touchY = containerTop + headerHeight + 6;
+            const pushed = Math.min(headerHeight, Math.max(0, touchY - rect.top));
+            const navOpacity = pushed <= 0 ? 1 : Math.max(0, 1 - (pushed / headerHeight) * 1.15);
+
+            rootStyle.setProperty('--mobile-nav-push', `-${pushed.toFixed(1)}px`);
+            rootStyle.setProperty('--mobile-nav-opacity', navOpacity.toFixed(3));
+
+            const nextPinned = rect.top <= pinTop;
+            if (nextPinned && rect.height > 0) {
+                setStickySearchHeight((prevH) => (Math.abs(prevH - rect.height) > 2 ? Math.round(rect.height) : prevH));
+            }
+            setMobileSearchSticky((prev) => {
+                if (prev === nextPinned) return prev;
+                document.documentElement.classList.toggle('mobile-sticky-search-active', nextPinned);
+                return nextPinned;
+            });
+        };
+
+        const scheduleSync = () => {
+            if (rafId !== null) return;
+            rafId = window.requestAnimationFrame(syncStickySearch);
+        };
+
+        syncStickySearch();
+        scrollEl?.addEventListener('scroll', scheduleSync, { passive: true });
+        window.addEventListener('resize', scheduleSync, { passive: true });
+
+        return () => {
+            scrollEl?.removeEventListener('scroll', scheduleSync);
+            window.removeEventListener('resize', scheduleSync);
+            if (rafId !== null) window.cancelAnimationFrame(rafId);
+            document.documentElement.classList.remove('mobile-sticky-search-active');
+            document.documentElement.style.removeProperty('--mobile-nav-push');
+            document.documentElement.style.removeProperty('--mobile-nav-opacity');
+        };
+    }, []);
+    
     const config = useConfig();
     const { currentUser } = useAuth();
-    const { heroTitle, heroSubtitle, showHomeSlider } = config;
+    const { heroTitle: rawHeroTitle, heroSubtitle: rawHeroSubtitle, showHomeSlider } = config;
+    const heroTitle = (!rawHeroTitle || /smart way to share notes/i.test(rawHeroTitle))
+        ? 'Find & Share Academic Notes.'
+        : rawHeroTitle;
+    const heroSubtitle = (!rawHeroSubtitle || /by students,\s*for students/i.test(rawHeroSubtitle))
+        ? 'Search student-shared PDFs for lectures and exams, upload your notes to earn credits, or use browser PDF tools.'
+        : rawHeroSubtitle;
     const notesCache = useNotesCache();
 
     // ── Restore from cache or start fresh ──────────────────────────────────
@@ -396,21 +184,13 @@ const Home = () => {
     const [filterOption, setFilterOption] = useState(cachedFeed.hydrated ? cachedFeed.filterOption : 'newest');
     const [showFilter, setShowFilter] = useState(false);
     const observer = useRef();
-    const [recTextIdx, setRecTextIdx] = useState(0);
-
-    const recTexts = [
-        "Picked for you",
-        "Trending Recommendations",
-        "Personalized Selection",
-        "Fresh for today"
-    ];
 
     const [searchItems, setSearchItems] = useState([
         "Engineering Math",
         "Data Structures",
         "Physics Notes",
         "Lab Reports",
-        "Verified Notes",
+        "Reviewed Notes",
         "Subject or Title"
     ]);
 
@@ -430,13 +210,6 @@ const Home = () => {
             }
         }, err => console.warn("Failed to fetch trending search items:", err));
         return unsub;
-    }, []);
-
-    useEffect(() => {
-        const timer = setInterval(() => {
-            setRecTextIdx(prev => (prev + 1) % recTexts.length);
-        }, 3000);
-        return () => clearInterval(timer);
     }, []);
 
     useEffect(() => {
@@ -696,22 +469,19 @@ const Home = () => {
         <>
         <SEO
             title="Free Academic Notes & Student PDF Workspace"
-            description="Browse thousands of free student-shared academic notes on Noteground. Download verified PDFs for Maths, Physics, Chemistry, Engineering and use free PDF tools."
+            description="Browse free academic notes shared by students. Download Maths, Physics, Chemistry & Engineering PDFs with clear review status and use free PDF tools on Noteground."
             canonicalPath="/"
-            structuredData={{
-                '@context': 'https://schema.org',
-                '@type': 'WebSite',
-                name: 'Noteground',
-                alternateName: ['Noteground Notes', 'noteground.in'],
-                url: 'https://noteground.in/',
-                potentialAction: {
-                    '@type': 'SearchAction',
-                    target: 'https://noteground.in/search?q={search_term_string}',
-                    'query-input': 'required name=search_term_string'
+            structuredData={[
+                ...SITE_SCHEMAS,
+                {
+                    '@type': 'CollectionPage',
+                    name: 'Noteground | Share & Explore Free Academic Notes',
+                    description: 'Browse free academic notes shared by students. Download Maths, Physics, Chemistry & Engineering PDFs with clear review status and use free PDF tools on Noteground.',
+                    url: 'https://noteground.in/'
                 }
-            }}
+            ]}
         />
-        <main className="container pop-in" style={{ paddingBottom: '5rem' }}>
+        <main className="container pop-in home-main">
             {/* ── Compact Hero ── */}
             <section className="hero-section">
                 <div className="hero-container">
@@ -726,32 +496,32 @@ const Home = () => {
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '8px',
-                                background: '#ffffff',
-                                padding: '5px 16px 5px 7px',
-                                borderRadius: '100px',
-                                boxShadow: '0 4px 16px rgba(15, 23, 42, 0.05), var(--shadow-inset)',
-                                border: '1px solid rgba(255, 255, 255, 0.95)',
-                                marginBottom: '0.85rem'
+                                background: 'linear-gradient(180deg, #ffffff 0%, #f8fafc 100%)',
+                                padding: '5px 15px 5px 6px',
+                                borderRadius: '999px',
+                                boxShadow: '0 4px 14px -4px rgba(124, 58, 237, 0.14), inset 0 1px 0 #ffffff',
+                                border: '1px solid rgba(124, 58, 237, 0.16)',
+                                marginBottom: '0.9rem'
                             }}
                         >
                             <div style={{
                                 width: '22px',
                                 height: '22px',
                                 borderRadius: '50%',
-                                background: '#0f172a',
+                                background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 color: '#fff',
-                                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.25)'
+                                boxShadow: '0 3px 8px rgba(124, 58, 237, 0.32), inset 0 1px 0 rgba(255,255,255,0.25)'
                             }}>
-                                <Star size={11} fill="#fbbf24" stroke="#fbbf24" />
+                                <Star size={11} fill="#fef08a" stroke="#fef08a" />
                             </div>
                             <span style={{
                                 color: '#475569',
-                                fontSize: '0.68rem',
-                                fontWeight: '750',
-                                letterSpacing: '1.2px',
+                                fontSize: '0.67rem',
+                                fontWeight: '650',
+                                letterSpacing: '0.9px',
                                 textTransform: 'uppercase'
                             }}>
                                 Noteground · Community Notes Hub
@@ -761,8 +531,8 @@ const Home = () => {
                                 height: '6px',
                                 borderRadius: '50%',
                                 background: '#10b981',
-                                boxShadow: '0 0 8px #10b981',
-                                marginLeft: '2px'
+                                boxShadow: '0 0 0 3px rgba(16, 185, 129, 0.18)',
+                                marginLeft: '1px'
                             }} />
                         </motion.div>
 
@@ -773,18 +543,17 @@ const Home = () => {
                             transition={{ duration: 0.7, ease: "easeOut" }}
                             className="hero-title"
                             style={{
-                                fontWeight: '800',
-                                letterSpacing: '-0.035em',
-                                lineHeight: 1.08,
+                                fontWeight: '700',
+                                letterSpacing: '-0.03em',
+                                lineHeight: 1.09,
                                 color: '#0f172a',
                                 maxWidth: '650px',
-                                padding: '0.2rem 0',
-                                filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.03))'
+                                padding: '0.15rem 0'
                             }}
                         >
                             {heroTitle?.split(' ').slice(0, -2).join(' ')} <br />
                             <span style={{
-                                background: 'linear-gradient(135deg, #2563eb 0%, #06b6d4 100%)',
+                                background: 'linear-gradient(135deg, #7c3aed 0%, #4f46e5 55%, #6366f1 100%)',
                                 WebkitBackgroundClip: 'text',
                                 WebkitTextFillColor: 'transparent',
                                 paddingRight: '0.05em'
@@ -801,79 +570,106 @@ const Home = () => {
                             className="hero-subtitle"
                             style={{
                                 color: '#64748b',
-                                fontWeight: '500',
-                                lineHeight: '1.65',
-                                maxWidth: '520px',
-                                letterSpacing: '0.01em'
+                                fontWeight: '450',
+                                lineHeight: '1.6',
+                                maxWidth: '500px'
                             }}
                         >
                             {heroSubtitle}
                         </motion.p>
 
-                        {/* Interactive Search Bar */}
-                        <div className="search-container">
-                            <div 
-                                className="premium-border-wrapper" 
-                                onClick={() => navigate('/search')}
-                                style={{ 
-                                    display: 'flex', 
-                                    position: 'relative', 
-                                    alignItems: 'center', 
-                                    cursor: 'pointer' 
-                                }}
-                            >
-                                <Search 
-                                    size={18} 
-                                    color="var(--text-muted)"
-                                    style={{ 
-                                        position: 'absolute', 
-                                        left: '1.35rem', 
-                                        top: '50%', 
-                                        transform: 'translateY(-50%)', 
-                                        pointerEvents: 'none', 
-                                        zIndex: 4 
-                                    }} 
-                                />
-                                <RotatingPlaceholder items={searchItems} left="2.85rem" />
-                                <input
-                                    type="text"
-                                    readOnly
-                                    className="soft-input"
-                                    style={{ 
-                                        paddingLeft: '2.85rem', 
-                                        paddingRight: '6.75rem', 
-                                        fontSize: '0.9rem', 
-                                        paddingTop: '0.8rem', 
-                                        paddingBottom: '0.8rem', 
-                                        cursor: 'pointer', 
-                                        flex: 1 
-                                    }}
-                                />
-                                {/* Interactive Search CTA Button */}
-                                <div 
-                                    className="search-cta-btn"
-                                    style={{
-                                        position: 'absolute',
-                                        right: '6px',
-                                        top: '50%',
-                                        transform: 'translateY(-50%)',
-                                        zIndex: 4,
-                                        background: 'linear-gradient(135deg, #2563eb 0%, #0284c7 100%)',
-                                        color: '#ffffff',
-                                        padding: '0.45rem 1rem',
-                                        borderRadius: '50px',
-                                        fontSize: '0.78rem',
-                                        fontWeight: '700',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '5px',
-                                        boxShadow: '0 2px 8px rgba(37, 99, 235, 0.35)',
-                                        pointerEvents: 'none'
-                                    }}
+                        {/* Interactive Search Bar (Primary Action: Find Notes) */}
+                        <div
+                            ref={searchWrapRef}
+                            className="search-container"
+                            style={mobileSearchSticky ? { minHeight: `${stickySearchHeight}px` } : undefined}
+                        >
+                            <div className={`home-search-dock ${mobileSearchSticky ? 'is-pinned' : ''}`}>
+                                <Link
+                                    to="/search"
+                                    aria-label="Find academic notes"
+                                    className="hero-search-pill"
+                                    {...fastSearchNav}
                                 >
-                                    Explore <ArrowRight size={13} strokeWidth={2.5} />
-                                </div>
+                                    <Search
+                                        size={17}
+                                        color="#7c3aed"
+                                        style={{
+                                            position: 'absolute',
+                                            left: '1.25rem',
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            pointerEvents: 'none',
+                                            zIndex: 4,
+                                            opacity: 0.85
+                                        }}
+                                    />
+                                    <RotatingPlaceholder items={searchItems} left="2.8rem" />
+                                    <input
+                                        type="text"
+                                        readOnly
+                                        className="soft-input hero-search-input"
+                                        style={{
+                                            paddingLeft: '2.8rem',
+                                            paddingRight: '7.6rem',
+                                            fontSize: '0.88rem',
+                                            paddingTop: '0.82rem',
+                                            paddingBottom: '0.82rem',
+                                            cursor: 'pointer',
+                                            flex: 1,
+                                            background: 'transparent',
+                                            boxShadow: 'none',
+                                            border: 'none'
+                                        }}
+                                    />
+                                    {/* Primary Search CTA Button */}
+                                    <div
+                                        className="search-cta-btn"
+                                        style={{
+                                            position: 'absolute',
+                                            right: '6px',
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            zIndex: 4,
+                                            background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                                            color: '#ffffff',
+                                            padding: '0.5rem 1.05rem',
+                                            borderRadius: '999px',
+                                            fontSize: '0.78rem',
+                                            fontWeight: '600',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            boxShadow: '0 4px 14px rgba(124, 58, 237, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                                            pointerEvents: 'none'
+                                        }}
+                                    >
+                                        Find Notes <ArrowRight size={13} strokeWidth={2.4} />
+                                    </div>
+                                </Link>
                             </div>
+                        </div>
+
+                        {/* Secondary & Contribution Actions: Upload Notes + Use PDF Tools */}
+                        <div className="hero-actions-row">
+                            <Link
+                                to={currentUser ? '/upload' : '/login'}
+                                {...createFastTouchNavProps(navigate, currentUser ? '/upload' : '/login')}
+                                className="hero-action-btn hero-action-upload"
+                            >
+                                <Upload size={14} strokeWidth={2.2} />
+                                <span>Upload Notes</span>
+                                <span className="hero-action-tag">+Credits</span>
+                            </Link>
+                            <Link
+                                to="/workspace"
+                                {...createFastTouchNavProps(navigate, '/workspace')}
+                                className="hero-action-btn hero-action-tools"
+                            >
+                                <Briefcase size={14} strokeWidth={2.1} />
+                                <span>Use PDF Tools</span>
+                                <ArrowRight size={12} strokeWidth={2.2} style={{ opacity: 0.7 }} />
+                            </Link>
                         </div>
 
                     </div>
@@ -882,125 +678,119 @@ const Home = () => {
                         {showHomeSlider && <FeatureSlider />}
 
                         {/* Harmonious Bounty Request Banner (Desktop) */}
-                        <motion.div 
-                            className="hide-on-mobile"
-                            onClick={() => navigate('/bounties')}
-                            whileHover={{ 
-                                y: -2,
-                                boxShadow: '0 10px 24px rgba(124, 58, 237, 0.12), 0 2px 6px rgba(0, 0, 0, 0.02)',
-                                borderColor: 'rgba(168, 85, 247, 0.4)'
-                            }}
+                        <Link
+                            to="/bounties"
+                            {...createFastTouchNavProps(navigate, '/bounties')}
+                            className="hide-on-mobile hero-bounty-link"
                             style={{
-                                marginTop: '0.75rem',
+                                marginTop: '0.85rem',
                                 width: '100%',
                                 maxWidth: '580px',
-                                background: 'linear-gradient(135deg, rgba(250, 245, 255, 0.9) 0%, rgba(243, 232, 255, 0.96) 100%)',
-                                backdropFilter: 'blur(8px)',
-                                border: '1px solid rgba(192, 132, 252, 0.35)',
-                                borderRadius: '18px',
-                                padding: '0.75rem 1.15rem',
+                                textDecoration: 'none',
+                                color: 'inherit',
+                                display: 'block'
+                            }}
+                        >
+                        <motion.div 
+                            className="hero-bounty-card"
+                            whileHover={{ 
+                                y: -2,
+                                boxShadow: 'inset 0 4px 10px rgba(124, 58, 237, 0.08), inset 0 -4px 10px rgba(255, 255, 255, 0.9), 0 12px 26px -10px rgba(124, 58, 237, 0.24)',
+                                borderColor: 'rgba(124, 58, 237, 0.3)'
+                            }}
+                            style={{
+                                width: '100%',
+                                background: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%)',
+                                border: '1.5px solid rgba(124, 58, 237, 0.16)',
+                                borderRadius: '20px',
+                                padding: '0.8rem 1.15rem',
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '0.85rem',
-                                boxShadow: '0 4px 16px rgba(124, 58, 237, 0.06)',
+                                gap: '0.9rem',
+                                boxShadow: 'inset 0 4px 10px rgba(124, 58, 237, 0.07), inset 0 -4px 10px rgba(255, 255, 255, 0.85), 0 8px 20px -12px rgba(124, 58, 237, 0.16)',
                                 position: 'relative',
                                 overflow: 'hidden',
                                 cursor: 'pointer',
                                 transition: 'all 0.25s ease'
                             }}
                         >
-                            {/* Glowing light effect */}
-                            <div style={{
-                                position: 'absolute',
-                                top: '-20px',
-                                right: '-20px',
-                                width: '90px',
-                                height: '90px',
-                                background: 'radial-gradient(circle, rgba(168, 85, 247, 0.18) 0%, transparent 70%)',
-                                pointerEvents: 'none'
-                            }} />
-
-                            {/* 3D Inset Icon Container */}
+                            {/* Raised White Icon Container */}
                             <div style={{
                                 width: '40px',
                                 height: '40px',
-                                borderRadius: '12px',
-                                background: 'var(--bg-main)',
-                                boxShadow: 'var(--shadow-inset)',
-                                border: '1px solid rgba(0, 0, 0, 0.03)',
+                                borderRadius: '13px',
+                                background: '#ffffff',
+                                boxShadow: '0 4px 12px -4px rgba(124, 58, 237, 0.22), inset 0 1px 0 #ffffff',
+                                border: '1px solid rgba(124, 58, 237, 0.15)',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 flexShrink: 0,
-                                color: '#7c3aed',
-                                position: 'relative'
+                                color: '#6d28d9'
                             }}>
-                                <Coins size={19} style={{ margin: 'auto' }} />
-                                {/* Pulsating live dot on the icon */}
-                                <span style={{
-                                    position: 'absolute',
-                                    top: '2px',
-                                    right: '2px',
-                                    width: '6px',
-                                    height: '6px',
-                                    borderRadius: '50%',
-                                    background: '#ef4444',
-                                    boxShadow: '0 0 0 2px white, 0 0 8px #ef4444'
-                                }} />
+                                <Coins size={18} strokeWidth={2.1} />
                             </div>
 
                             {/* Text Info */}
-                            <div style={{ flex: 1, textAlign: 'left' }}>
-                                <h4 style={{ 
-                                    fontSize: '0.84rem', 
-                                    fontWeight: '750', 
-                                    color: 'var(--text-main)', 
+                            <div style={{ flex: 1, textAlign: 'left', minWidth: 0 }}>
+                                <p style={{ 
+                                    fontSize: '0.85rem', 
+                                    fontWeight: '600', 
+                                    color: '#1e1b4b', 
                                     margin: '0 0 0.15rem 0', 
-                                    letterSpacing: '-0.2px' 
+                                    letterSpacing: '-0.01em' 
                                 }}>
                                     Can't find a study note?
-                                </h4>
+                                </p>
                                 <p style={{ 
-                                    fontSize: '0.72rem', 
-                                    color: 'var(--text-muted)', 
-                                    fontWeight: '500', 
+                                    fontSize: '0.73rem', 
+                                    color: '#64748b', 
+                                    fontWeight: '450', 
                                     margin: 0, 
-                                    lineHeight: 1.35 
+                                    lineHeight: 1.4 
                                 }}>
                                     Request files with credits, or earn rewards by uploading what classmates need.
                                 </p>
                             </div>
 
-                            {/* Raised 3D Link Visual Chip */}
+                            {/* Raised Depth CTA Pill */}
                             <div 
                                 style={{
                                     background: '#ffffff',
-                                    border: '1px solid rgba(124, 58, 237, 0.18)',
-                                    borderRadius: '50px',
-                                    color: '#7c3aed',
-                                    padding: '0.45rem 0.9rem',
-                                    fontWeight: '750',
-                                    fontSize: '0.72rem',
+                                    border: '1px solid rgba(124, 58, 237, 0.2)',
+                                    borderRadius: '999px',
+                                    color: '#6d28d9',
+                                    padding: '0.46rem 0.95rem',
+                                    fontWeight: '600',
+                                    fontSize: '0.73rem',
                                     display: 'flex',
                                     alignItems: 'center',
-                                    gap: '0.3rem',
+                                    gap: '0.32rem',
                                     whiteSpace: 'nowrap',
-                                    transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                                    boxShadow: '0 3px 8px rgba(124, 58, 237, 0.08)'
+                                    boxShadow: '0 4px 12px -4px rgba(124, 58, 237, 0.18), inset 0 1px 0 #ffffff'
                                 }}
                             >
-                                Open Board <ArrowRight size={11} strokeWidth={2.5} />
+                                Open Board <ArrowRight size={12} strokeWidth={2.3} />
                             </div>
                         </motion.div>
+                        </Link>
                     </div>
                 </div>
 
                 <style>{`
+                    .home-main {
+                        padding-bottom: 0.75rem;
+                    }
+                    @media (max-width: 640px) {
+                        .home-main {
+                            padding-bottom: 4.5rem;
+                        }
+                    }
                     .hero-section {
                         position: relative;
-                        padding: 2.5rem 0 2rem;
-                        background: radial-gradient(circle at 80% 30%, rgba(59, 130, 246, 0.04) 0%, transparent 60%),
-                                    radial-gradient(circle at 20% 80%, rgba(168, 85, 247, 0.03) 0%, transparent 50%);
+                        padding: 2.35rem 0 2rem;
+                        background: radial-gradient(circle at 82% 24%, rgba(124, 58, 237, 0.06) 0%, transparent 56%),
+                                    radial-gradient(circle at 18% 78%, rgba(79, 70, 229, 0.045) 0%, transparent 50%);
                     }
                     .show-on-mobile { display: none !important; }
                     @media (max-width: 768px) {
@@ -1024,15 +814,15 @@ const Home = () => {
                         width: 100%;
                     }
                     .hero-badge {
-                        margin-bottom: 0.85rem;
+                        margin-bottom: 0.9rem;
                     }
                     .hero-title {
-                        font-size: clamp(2.5rem, 6.5vw, 3.8rem);
-                        margin-bottom: 1rem;
+                        font-size: clamp(2.45rem, 6vw, 3.65rem);
+                        margin-bottom: 0.95rem;
                     }
                     .hero-subtitle {
-                        font-size: 1rem;
-                        margin-bottom: 1.5rem;
+                        font-size: 0.98rem;
+                        margin-bottom: 1.4rem;
                     }
                     .hero-visual {
                         width: 100%;
@@ -1046,19 +836,110 @@ const Home = () => {
                         position: relative;
                         width: 100%;
                         max-width: 520px;
-                        margin: 0.5rem auto 0;
+                        margin: 0.35rem auto 0;
+                    }
+                    .hero-search-pill {
+                        display: flex;
+                        position: relative;
+                        align-items: center;
+                        width: 100%;
+                        border-radius: 999px;
+                        background: #ffffff;
+                        border: 1.5px solid rgba(124, 58, 237, 0.2);
+                        box-shadow: 0 12px 28px -10px rgba(124, 58, 237, 0.18), inset 0 1px 0 #ffffff;
+                        text-decoration: none;
+                        color: inherit;
+                        cursor: pointer;
+                        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+                    }
+                    .hero-search-pill:hover {
+                        border-color: rgba(124, 58, 237, 0.38);
+                        box-shadow: 0 14px 32px -8px rgba(124, 58, 237, 0.24), inset 0 1px 0 #ffffff;
+                        transform: translateY(-1px);
+                    }
+                    .home-search-dock {
+                        width: 100%;
+                    }
+                    @media (max-width: 768px) {
+                        .home-search-dock.is-pinned {
+                            position: fixed;
+                            top: 0;
+                            left: 0;
+                            right: 0;
+                            z-index: 1095;
+                            padding: 0.42rem 0.85rem 0.55rem;
+                            background: linear-gradient(180deg, rgba(248, 250, 252, 0.98) 0%, rgba(248, 250, 252, 0.92) 82%, rgba(248, 250, 252, 0) 100%);
+                        }
+                        .home-search-dock.is-pinned .hero-search-pill {
+                            box-shadow: 0 8px 22px -8px rgba(124, 58, 237, 0.22), 0 2px 6px rgba(15, 23, 42, 0.05), inset 0 1px 0 #ffffff;
+                        }
+                    }
+                    .hero-actions-row {
+                        display: flex;
+                        flex-wrap: wrap;
+                        align-items: center;
+                        justify-content: center;
+                        gap: 0.7rem;
+                        margin-top: 0.95rem;
+                        width: 100%;
+                        max-width: 520px;
+                    }
+                    .hero-action-btn {
+                        display: inline-flex;
+                        align-items: center;
+                        justify-content: center;
+                        gap: 0.45rem;
+                        padding: 0.56rem 1.05rem;
+                        border-radius: 999px;
+                        font-size: 0.78rem;
+                        font-weight: 600;
+                        text-decoration: none;
+                        transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+                    }
+                    .hero-action-btn:hover {
+                        transform: translateY(-1.5px);
+                    }
+                    .hero-action-upload {
+                        background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+                        color: #4c1d95;
+                        border: 1.5px solid rgba(124, 58, 237, 0.22);
+                        box-shadow: 0 6px 16px -8px rgba(124, 58, 237, 0.24), inset 0 1px 0 #ffffff;
+                    }
+                    .hero-action-upload:hover {
+                        border-color: rgba(124, 58, 237, 0.38);
+                        box-shadow: 0 8px 18px -6px rgba(124, 58, 237, 0.3), inset 0 1px 0 #ffffff;
+                    }
+                    .hero-action-tag {
+                        background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+                        color: #047857;
+                        border: 1px solid rgba(16, 185, 129, 0.24);
+                        font-size: 0.64rem;
+                        font-weight: 650;
+                        padding: 0.14rem 0.48rem;
+                        border-radius: 999px;
+                        letter-spacing: 0.01em;
+                    }
+                    .hero-action-tools {
+                        background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+                        color: #334155;
+                        border: 1px solid rgba(15, 23, 42, 0.11);
+                        box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                    }
+                    .hero-action-tools:hover {
+                        border-color: rgba(124, 58, 237, 0.24);
+                        color: #5b21b6;
                     }
 
                     @media (min-width: 1024px) {
                         .hero-section {
-                            padding: 3.5rem 0 3rem;
+                            padding: 3.1rem 0 2.75rem;
                         }
                         .hero-container {
                             display: grid;
-                            grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+                            grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
                             align-items: center;
                             text-align: left;
-                            gap: 3.5rem;
+                            gap: 3.25rem;
                         }
                         .hero-content {
                             align-items: flex-start;
@@ -1074,15 +955,34 @@ const Home = () => {
                         }
                         .hero-title {
                             text-align: left;
-                            margin-bottom: 1.25rem;
+                            margin-bottom: 1.1rem;
                         }
                         .search-container {
-                            margin: 1.25rem 0 0;
+                            margin: 0.85rem 0 0;
                             max-width: 520px;
+                        }
+                        .hero-actions-row {
+                            justify-content: flex-start;
+                            margin-left: 0;
                         }
                     }
 
                     @media (max-width: 768px) {
+                        .hero-actions-row {
+                            display: grid;
+                            grid-template-columns: 1fr 1fr;
+                            gap: 0.5rem;
+                            margin-top: 0.65rem;
+                        }
+                        .hero-action-btn {
+                            padding: 0.54rem 0.65rem;
+                            font-size: 0.74rem;
+                            width: 100%;
+                            box-sizing: border-box;
+                        }
+                        .hero-action-tag {
+                            display: none;
+                        }
                         .hero-section {
                             padding: 0.85rem 0 0.4rem !important;
                         }
@@ -1091,36 +991,28 @@ const Home = () => {
                         }
                         .hero-badge {
                             margin-bottom: 0.35rem !important;
-                            padding: 3px 12px 3px 6px !important;
-                            border-radius: 100px !important;
-                            background: rgba(255, 255, 255, 0.95) !important;
-                            border: 1px solid rgba(99, 102, 241, 0.2) !important;
-                            box-shadow: 0 2px 10px rgba(99, 102, 241, 0.08) !important;
+                            padding: 3px 12px 3px 5px !important;
+                            border-radius: 999px !important;
                         }
                         .hero-badge span {
-                            font-size: 0.62rem !important;
-                            letter-spacing: 0.8px !important;
-                            color: #475569 !important;
-                            font-weight: 750 !important;
+                            font-size: 0.6rem !important;
+                            letter-spacing: 0.7px !important;
                         }
                         .hero-badge div {
                             width: 19px !important;
                             height: 19px !important;
-                            background: linear-gradient(135deg, #3b82f6 0%, #6366f1 100%) !important;
-                            box-shadow: 0 2px 6px rgba(59, 130, 246, 0.3) !important;
                         }
                         .hero-title {
-                            font-size: 1.6rem !important;
+                            font-size: 1.65rem !important;
                             margin-bottom: 0.25rem !important;
                             line-height: 1.15 !important;
-                            letter-spacing: -0.035em !important;
+                            letter-spacing: -0.03em !important;
                         }
                         .hero-subtitle {
                             font-size: 0.8rem !important;
                             margin-bottom: 0.75rem !important;
-                            line-height: 1.4 !important;
+                            line-height: 1.42 !important;
                             max-width: 320px !important;
-                            color: #64748b !important;
                         }
                         .search-container {
                             max-width: none !important;
@@ -1128,38 +1020,26 @@ const Home = () => {
                             width: 100% !important;
                             padding: 0 !important;
                         }
-                        .search-container .premium-border-wrapper {
-                            background: #ffffff !important;
-                            border: 1.5px solid rgba(99, 102, 241, 0.22) !important;
-                            box-shadow: 0 8px 24px -4px rgba(99, 102, 241, 0.12), 0 2px 6px rgba(0, 0, 0, 0.03) !important;
-                            border-radius: 100px !important;
-                            padding: 3px !important;
+                        .hero-search-pill {
+                            padding: 2px !important;
                         }
-                        .search-container .premium-border-wrapper::before {
-                            display: none !important;
-                        }
-                        .soft-input {
-                            padding-top: 0.65rem !important;
-                            padding-bottom: 0.65rem !important;
+                        .hero-search-input {
+                            padding-top: 0.62rem !important;
+                            padding-bottom: 0.62rem !important;
                             padding-left: 2.5rem !important;
-                            padding-right: 5.6rem !important;
-                            font-size: 0.84rem !important;
-                            background: transparent !important;
-                            box-shadow: none !important;
+                            padding-right: 5.8rem !important;
+                            font-size: 0.83rem !important;
                         }
                         .rotating-placeholder-container {
                             left: 2.5rem !important;
-                            font-size: 0.8rem !important;
+                            font-size: 0.79rem !important;
                             color: #94a3b8 !important;
                         }
                         .search-cta-btn {
-                            padding: 0.38rem 0.85rem !important;
+                            padding: 0.4rem 0.88rem !important;
                             font-size: 0.72rem !important;
-                            font-weight: 750 !important;
-                            border-radius: 50px !important;
+                            font-weight: 600 !important;
                             right: 5px !important;
-                            background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%) !important;
-                            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35) !important;
                         }
                         .hero-visual {
                             display: none !important;
@@ -1167,166 +1047,244 @@ const Home = () => {
                     }
                     .workspace-promo-container {
                         position: relative;
-                        background: rgb(240, 255, 255);
-                        border: 1px solid #ffffff;
-                        border-radius: 24px;
-                        padding: 1.25rem 1.25rem 1.25rem !important;
-                        margin: 1rem 0 1.75rem !important;
-                        box-shadow: var(--shadow-dark), var(--shadow-light);
-                        overflow: hidden;
+                        background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                        border: 1.5px solid rgba(124, 58, 237, 0.18);
+                        border-radius: 18px;
+                        padding: 0.8rem 0.95rem;
+                        margin: 0.75rem 0 1.35rem;
+                        box-shadow: inset 0 5px 12px rgba(124, 58, 237, 0.1), inset 0 -5px 12px rgba(255, 255, 255, 0.85), 0 8px 20px -10px rgba(124, 58, 237, 0.16);
                     }
-                    .workspace-promo-recessed {
-                        background: var(--bg-main) !important;
-                        box-shadow: var(--shadow-inset) !important;
-                        border-radius: 18px !important;
-                        padding: 0.75rem 0.75rem 0.25rem !important;
-                        border: 1px solid rgba(0, 0, 0, 0.03) !important;
-                        overflow: hidden !important;
-                        width: 100% !important;
-                        margin-top: 0.25rem !important;
+                    .workspace-promo-header {
+                        display: flex;
+                        justify-content: space-between;
+                        align-items: center;
+                        gap: 0.75rem;
+                        margin-bottom: 0.65rem;
+                    }
+                    .workspace-promo-title-wrap {
+                        display: flex;
+                        align-items: center;
+                        gap: 0.45rem;
+                        min-width: 0;
+                    }
+                    .workspace-promo-title-icon {
+                        color: #7c3aed;
+                        flex-shrink: 0;
+                    }
+                    .workspace-promo-title {
+                        font-size: 0.94rem;
+                        font-weight: 800;
+                        letter-spacing: -0.02em;
+                        color: #1e1b4b;
+                        margin: 0;
+                        line-height: 1.2;
+                    }
+                    .workspace-promo-all-btn {
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 0.35rem;
+                        background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                        color: #ffffff;
+                        padding: 0.36rem 0.8rem;
+                        border-radius: 999px;
+                        border: 1px solid rgba(255, 255, 255, 0.18);
+                        font-weight: 700;
+                        font-size: 0.72rem;
+                        text-decoration: none;
+                        white-space: nowrap;
+                        flex-shrink: 0;
+                        box-shadow: 0 4px 12px rgba(124, 58, 237, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+                        transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+                        touch-action: manipulation;
+                    }
+                    .workspace-promo-all-btn:hover {
+                        background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
+                        transform: translateY(-1px);
+                        box-shadow: 0 6px 16px rgba(124, 58, 237, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+                    }
+                    .workspace-promo-all-btn:active {
+                        transform: translateY(0);
+                        box-shadow: inset 1px 1px 4px rgba(0, 0, 0, 0.22);
                     }
                     .workspace-promo-grid {
-                        display: flex !important;
-                        flex-direction: row !important;
-                        flex-wrap: nowrap !important;
-                        gap: 1rem !important;
-                        overflow-x: auto !important;
-                        scrollbar-width: none !important;
-                        -webkit-overflow-scrolling: touch !important;
-                        padding: 0.35rem 0.15rem 0.75rem !important;
-                        margin: 0 !important;
-                        width: 100% !important;
-                        touch-action: manipulation !important;
-                    }
-                    .workspace-promo-grid::-webkit-scrollbar {
-                        display: none !important;
+                        display: grid;
+                        grid-template-columns: repeat(3, minmax(0, 1fr));
+                        gap: 0.55rem;
+                        width: 100%;
                     }
                     .workspace-promo-card {
-                        flex: 0 0 148px !important;
-                        scroll-snap-align: start !important;
-                        background: #ffffff !important;
-                        border: 1px solid rgba(0, 0, 0, 0.04) !important;
-                        border-radius: 16px !important;
-                        padding: 1rem 0.75rem 0.85rem !important;
-                        display: flex !important;
-                        flex-direction: column !important;
-                        align-items: center !important;
-                        text-align: center !important;
-                        gap: 0.5rem !important;
-                        cursor: pointer !important;
-                        position: relative !important;
-                        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
-                        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.02), 0 1px 3px rgba(0, 0, 0, 0.01) !important;
-                        touch-action: manipulation !important;
+                        display: flex;
+                        align-items: center;
+                        gap: 0.55rem;
+                        min-width: 0;
+                        background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                        border: 1px solid rgba(124, 58, 237, 0.12);
+                        border-radius: 12px;
+                        padding: 0.56rem 0.75rem;
+                        text-decoration: none;
+                        color: inherit;
+                        box-shadow: 0 3px 8px rgba(124, 58, 237, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+                        transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+                        touch-action: manipulation;
                     }
                     .workspace-promo-card:hover {
-                        box-shadow: 0 10px 20px rgba(163, 177, 198, 0.3), 0 4px 8px rgba(163, 177, 198, 0.2) !important;
-                        transform: translateY(-2px) !important;
+                        transform: translateY(-2px);
+                        border-color: rgba(124, 58, 237, 0.3);
+                        box-shadow: 0 8px 16px -4px rgba(124, 58, 237, 0.16), 0 3px 6px rgba(15, 23, 42, 0.04), inset 0 1px 0 #ffffff;
                     }
-                    @media (max-width: 768px) {
-                        .workspace-promo-container {
-                            padding: 1rem 1rem 1rem !important;
-                            margin: 1rem 0 1.5rem !important;
-                            border-radius: 20px !important;
+                    .workspace-promo-card:active {
+                        transform: translateY(0);
+                        box-shadow: inset 1px 2px 4px rgba(124, 58, 237, 0.12);
+                    }
+                    .workspace-promo-card-icon {
+                        flex-shrink: 0;
+                    }
+                    .workspace-promo-card-title {
+                        flex: 1;
+                        min-width: 0;
+                        font-size: 0.8rem;
+                        font-weight: 750;
+                        color: #0f172a;
+                        line-height: 1.2;
+                        white-space: nowrap;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    }
+                    .workspace-promo-card-arrow {
+                        color: #94a3b8;
+                        flex-shrink: 0;
+                        transition: transform 0.18s ease, color 0.18s ease;
+                    }
+                    .workspace-promo-card:hover .workspace-promo-card-arrow {
+                        color: #7c3aed;
+                        transform: translateX(2px);
+                    }
+                    @media (max-width: 900px) {
+                        .workspace-promo-grid {
+                            grid-template-columns: repeat(2, minmax(0, 1fr));
                         }
-                        .workspace-promo-recessed {
-                            border-radius: 14px !important;
-                            padding: 0.5rem 0.5rem 0.15rem !important;
+                    }
+                    @media (max-width: 640px) {
+                        .workspace-promo-container {
+                            padding: 0.7rem 0.75rem;
+                            margin: 0.7rem 0 1.15rem;
+                            border-radius: 16px;
+                        }
+                        .workspace-promo-header {
+                            margin-bottom: 0.55rem;
+                        }
+                        .workspace-promo-title {
+                            font-size: 0.86rem;
+                        }
+                        .workspace-promo-all-btn {
+                            padding: 0.32rem 0.68rem;
+                            font-size: 0.68rem;
+                        }
+                        .workspace-promo-grid {
+                            gap: 0.45rem;
+                        }
+                        .workspace-promo-card {
+                            padding: 0.48rem 0.62rem;
+                            gap: 0.45rem;
+                            border-radius: 10px;
+                        }
+                        .workspace-promo-card-title {
+                            font-size: 0.75rem;
+                        }
+                        .workspace-promo-card-arrow {
+                            display: none;
+                        }
+                    }
+                    .trending-tools-card-slot {
+                        display: none;
+                    }
+                    @media (min-width: 1278px) {
+                        .trending-tools-card-slot {
+                            display: flex;
+                            min-width: 0;
+                            width: 100%;
+                        }
+                        .workspace-promo-desktop-slot-fallback {
+                            display: none;
                         }
                     }
                 `}</style>
             </section>
 
-            {/* Recommended Section */}
+            {/* Recommended Section (or matching 4+1 Trending Skeleton Row while notes load so desktop tools never flash at top) */}
             <AnimatePresence>
-                {recommendedNotes.length > 0 && !search && (
+                {recommendedNotes.length > 0 && !search ? (
                     <section className="recommended-section" style={{ marginTop: '0.85rem' }}>
                         <div className="section-header rec-section-header" style={{ 
                             display: 'flex', 
                             alignItems: 'center', 
-                            justifyContent: 'space-between',
                             marginBottom: '0.85rem',
                             padding: '0 0.15rem'
                         }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div style={{
-                                    width: '26px',
-                                    height: '26px',
-                                    borderRadius: '8px',
-                                    background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.15) 0%, rgba(239, 68, 68, 0.15) 100%)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    color: '#f59e0b'
-                                }}>
-                                    <Flame size={15} fill="#f59e0b" />
-                                </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                                <Flame size={17} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} aria-hidden="true" />
                                 <h2 style={{ 
-                                    fontSize: '1.05rem', 
-                                    fontWeight: '800', 
+                                    fontSize: '1.02rem', 
+                                    fontWeight: '700', 
                                     color: '#0f172a', 
                                     margin: 0, 
-                                    letterSpacing: '-0.3px'
+                                    letterSpacing: '-0.02em'
                                 }}>
                                     Trending Notes
                                 </h2>
                             </div>
-
-                            <motion.div 
-                                className="recommendation-badge" 
-                                style={{ 
-                                    background: 'rgba(99, 102, 241, 0.08)',
-                                    color: '#4f46e5',
-                                    border: '1px solid rgba(99, 102, 241, 0.18)',
-                                    boxShadow: 'none',
-                                    height: '24px',
-                                    overflow: 'hidden',
-                                    padding: '0 10px',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    borderRadius: '50px',
-                                    position: 'relative',
-                                    gap: '6px'
-                                }}
-                            >
-                                <Sparkles size={12} color="#6366f1" fill="#6366f1" strokeWidth={1.5} style={{ flexShrink: 0 }} />
-                                <AnimatePresence mode="wait">
-                                    <motion.div
-                                        key={recTextIdx}
-                                        initial={{ y: 12, opacity: 0 }}
-                                        animate={{ y: 0, opacity: 1 }}
-                                        exit={{ y: -12, opacity: 0 }}
-                                        transition={{ 
-                                            duration: 0.35, 
-                                            ease: "easeOut" 
-                                        }}
-                                        style={{ 
-                                            fontSize: '0.6rem', 
-                                            fontWeight: '750', 
-                                            textTransform: 'uppercase', 
-                                            letterSpacing: '0.5px',
-                                            whiteSpace: 'nowrap',
-                                            color: '#4f46e5'
-                                        }}
-                                    >
-                                        {recTexts[recTextIdx]}
-                                    </motion.div>
-                                </AnimatePresence>
-                            </motion.div>
                         </div>
                         <div className="notes-grid">
-                            {recommendedNotes.map(note => (
-                                <NoteCard key={`rec-${note.id}`} note={{ ...note, personalized: true }} compact={true} />
+                            {recommendedNotes.map((note, idx) => (
+                                <NoteCard key={`rec-${note.id}`} note={{ ...note, personalized: true }} compact={true} priority={idx < 4} />
                             ))}
+                            <div className="trending-tools-card-slot">
+                                <MostUsedToolsCard />
+                            </div>
                         </div>
                         <div className="section-divider" />
                     </section>
-                )}
+                ) : loading && notes.length === 0 && !search ? (
+                    <section className="recommended-section" style={{ marginTop: '0.85rem' }} aria-label="Loading trending notes">
+                        <div className="section-header rec-section-header" style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            marginBottom: '0.85rem',
+                            padding: '0 0.15rem'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                                <Flame size={17} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} aria-hidden="true" />
+                                <h2 style={{
+                                    fontSize: '1.02rem',
+                                    fontWeight: '700',
+                                    color: '#0f172a',
+                                    margin: 0,
+                                    letterSpacing: '-0.02em'
+                                }}>
+                                    Trending Notes
+                                </h2>
+                            </div>
+                        </div>
+                        <div className="notes-grid">
+                            {[...Array(4)].map((_, i) => (
+                                <NoteCardSkeleton key={`trend-sk-${i}`} compact={true} index={i} />
+                            ))}
+                            <div className="trending-tools-card-slot">
+                                <MostUsedToolsCard />
+                            </div>
+                        </div>
+                        <div className="section-divider" />
+                    </section>
+                ) : null}
             </AnimatePresence>
 
 
 
-            {!search && <WorkspacePromo />}
+            {!search && (
+                <div className={recommendedNotes.length > 0 || (loading && notes.length === 0) ? 'workspace-promo-desktop-slot-fallback' : undefined}>
+                    <WorkspacePromo />
+                </div>
+            )}
 
             {/* Main Grid Header */}
             {filtered.some(n => !recommendedNotes.some(r => r.id === n.id)) && !search && (
@@ -1347,7 +1305,7 @@ const Home = () => {
                                 { id: 'newest', label: 'Newest' },
                                 { id: 'downloads', label: 'Most Downloaded' },
                                 { id: 'rating', label: 'Highest Rated' },
-                                { id: 'verified', label: 'Verified Only' },
+                                { id: 'verified', label: 'Moderator Verified' },
                                 { id: 'oldest', label: 'Oldest' },
                             ].map(opt => (
                                 <button
@@ -1388,12 +1346,13 @@ const Home = () => {
                 </div>
             )}
 
-            <div className="notes-grid">
-                <AnimatePresence>
+            {loading && notes.length === 0 && !search && <HomeFeedSkeletonHeader />}
+
+            <div className="notes-grid" key={filterOption}>
                     {loading && notes.length === 0 ? (
                         <>
-                            {[...Array(8)].map((_, i) => (
-                                <NoteCardSkeleton key={i} compact={true} />
+                            {[...Array(10)].map((_, i) => (
+                                <NoteCardSkeleton key={i} compact={true} index={i} />
                             ))}
                         </>
                     ) : filtered.length > 0 ? (
@@ -1401,11 +1360,12 @@ const Home = () => {
                             const browseNotes = filtered.filter(n => !recommendedNotes.some(r => r.id === n.id) || !!search);
                             if (browseNotes.length === 0 && recommendedNotes.length > 0 && !search) return null;
                             if (browseNotes.length === 0) return (
-                                <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '3rem 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                                    <h2 style={{ fontWeight: '900', fontSize: '1.25rem' }}>No notes found.</h2>
-                                    <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem', marginBottom: '1.5rem', fontSize: '0.875rem' }}>Try a different keyword or request this note from classmates.</p>
-                                    <div style={{ width: '100%', maxWidth: '280px' }}>
+                                <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '2.5rem 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                                    <h2 style={{ fontWeight: '700', fontSize: '1.1rem', margin: 0 }}>No notes found.</h2>
+                                    <p style={{ color: 'var(--text-muted)', marginTop: '0.35rem', marginBottom: '1.25rem', fontSize: '0.82rem' }}>Try another keyword, request missing notes, or share your own PDF.</p>
+                                    <div style={{ width: '100%', maxWidth: '520px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.85rem', textAlign: 'left' }}>
                                         <CantFindNoteCard compact={true} searchQuery={search} />
+                                        <SuggestUploadNoteCard compact={true} />
                                     </div>
                                 </div>
                             );
@@ -1415,19 +1375,26 @@ const Home = () => {
                                     {browseNotes.map((note, index, arr) => {
                                         const isLast = index === arr.length - 1;
                                         const showBountyCard = index === 3 || (index > 3 && (index - 3) % 16 === 0);
+                                        const showUploadCard = index === 7 || (index > 7 && (index - 7) % 16 === 0);
 
                                         return (
                                             <React.Fragment key={note.id}>
                                                 {isLast ? (
-                                                    <div ref={lastNoteElementRef}><NoteCard note={note} compact={true} /></div>
+                                                    <div ref={lastNoteElementRef} style={{ minWidth: 0, width: '100%', display: 'flex' }}><NoteCard note={note} compact={true} priority={index < 4 && recommendedNotes.length === 0} /></div>
                                                 ) : (
-                                                    <NoteCard note={note} compact={true} />
+                                                    <NoteCard note={note} compact={true} priority={index < 4 && recommendedNotes.length === 0} />
                                                 )}
                                                 {showBountyCard && (
                                                     <CantFindNoteCard
                                                         key={`bounty-card-${note.id}`}
                                                         compact={true}
                                                         searchQuery={search}
+                                                    />
+                                                )}
+                                                {showUploadCard && (
+                                                    <SuggestUploadNoteCard
+                                                        key={`upload-card-${note.id}`}
+                                                        compact={true}
                                                     />
                                                 )}
                                             </React.Fragment>
@@ -1440,15 +1407,45 @@ const Home = () => {
                                             searchQuery={search}
                                         />
                                     )}
+                                    {browseNotes.length > 0 && browseNotes.length < 8 && (
+                                        <SuggestUploadNoteCard
+                                            key="upload-card-end"
+                                            compact={true}
+                                        />
+                                    )}
                                     {loadingMore && (
                                         <div style={{ gridColumn: '1/-1', padding: '1.5rem', display: 'flex', justifyContent: 'center' }}>
                                             <div className="dot-pulse"></div>
                                         </div>
                                     )}
+                                    {hasMore && !loadingMore && browseNotes.length > 0 && (
+                                        <div style={{ gridColumn: '1/-1', padding: '1.25rem 1rem 0.5rem', display: 'flex', justifyContent: 'center' }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => loadMoreNotes()}
+                                                className="btn-pill"
+                                                style={{
+                                                    background: '#ffffff',
+                                                    color: 'var(--text-main)',
+                                                    border: '1px solid rgba(15, 23, 42, 0.12)',
+                                                    padding: '0.6rem 1.4rem',
+                                                    fontSize: '0.8rem',
+                                                    fontWeight: '700',
+                                                    cursor: 'pointer',
+                                                    boxShadow: '0 4px 12px rgba(15, 23, 42, 0.05)'
+                                                }}
+                                            >
+                                                Load More Notes
+                                            </button>
+                                        </div>
+                                    )}
                                     {!hasMore && browseNotes.length > 0 && (
-                                        <div style={{ gridColumn: '1/-1', padding: '3rem 1rem 5rem', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                                            <div style={{ width: '40px', height: '4px', background: 'rgba(0,0,0,0.06)', borderRadius: '10px', marginBottom: '1rem' }}></div>
-                                            <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: '600', letterSpacing: '0.5px' }}>You've reached the end</p>
+                                        <div style={{ gridColumn: '1/-1', padding: '1.15rem 1rem 1rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.85rem' }}>
+                                            <span style={{ flex: 1, maxWidth: '80px', height: '1px', background: 'rgba(15, 23, 42, 0.08)' }} />
+                                            <span style={{ color: '#94a3b8', fontSize: '0.75rem', fontWeight: '500', letterSpacing: '0.01em' }}>
+                                                You've reached the end
+                                            </span>
+                                            <span style={{ flex: 1, maxWidth: '80px', height: '1px', background: 'rgba(15, 23, 42, 0.08)' }} />
                                         </div>
                                     )}
                                 </>
@@ -1460,13 +1457,9 @@ const Home = () => {
                             <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem', fontSize: '0.875rem' }}>Try a different keyword.</p>
                         </div>
                     )}
-                </AnimatePresence>
             </div>
 
             <ReferralBanner />
-
-            {/* Bottom nav spacer */}
-            <div className="mobile-spacer" style={{ height: '1rem' }}></div>
 
         </main>
 
@@ -1509,7 +1502,7 @@ const Home = () => {
                                 { id: 'newest', label: 'Newest Arrivals' },
                                 { id: 'downloads', label: 'Most Downloaded' },
                                 { id: 'rating', label: 'Highest Rated' },
-                                { id: 'verified', label: 'Verified Only' },
+                                { id: 'verified', label: 'Moderator Verified' },
                                 { id: 'oldest', label: 'Oldest First' },
                             ].map((opt, idx, arr) => (
                                         <div

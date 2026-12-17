@@ -3,7 +3,7 @@ const path = require('path');
 const sharp = require('sharp');
 
 async function generateIcons() {
-    const inputPng = path.join(__dirname, '../public/favicon.png');
+    const inputPng = path.join(__dirname, '../public/pwa-512x512.png');
     const publicDir = path.join(__dirname, '../public');
 
     console.log('Generating PWA icons from:', inputPng);

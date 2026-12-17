@@ -4,26 +4,39 @@ import { db } from '../services/firebase';
 import {
     doc, getDoc, setDoc, updateDoc, collection,
     addDoc, query, orderBy, onSnapshot,
-    serverTimestamp, increment, deleteDoc, limit, getDocs, arrayUnion, writeBatch, where
+    serverTimestamp, increment, deleteDoc, limit, getDocs, arrayUnion, writeBatch, where, documentId
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, ChevronLeft, User, MessageCircle, Clock, Info, Trash2, X, CheckCircle2, Layers, Search, MessageSquare, Inbox } from 'lucide-react';
+import { Send, ChevronLeft, Trash2, X, CheckCircle2, Layers, Search, MessageSquare, Inbox } from 'lucide-react';
 import Avatar from '../components/Avatar';
 import { AlertModal, ConfirmModal } from '../components/Feedback';
 import { ChatRoomSkeleton } from '../components/Skeleton';
 import { usePersistentState } from '../hooks/usePersistentState';
+import { cacheService } from '../services/cacheService';
 import SEO from '../components/SEO';
 
 const ChatRoom = () => {
     const { roomId } = useParams();
+    const navigate = useNavigate();
+    const location = useLocation();
+    const queryParams = new URLSearchParams(location.search);
+    const targetUid = queryParams.get('target');
+    const targetName = queryParams.get('name');
+    const noteId = queryParams.get('noteId');
+    const noteTitle = queryParams.get('noteTitle');
     const { currentUser, userProfile } = useAuth();
-    const [messages, setMessages] = useState([]);
+    const initialCachedMsgs = roomId ? cacheService.get(`chat_msgs:${roomId}`) : null;
+    const initialRoomMeta = roomId ? cacheService.get(`chat_room_meta:${roomId}`) : null;
+    const [messages, setMessages] = useState(() => (Array.isArray(initialCachedMsgs) ? initialCachedMsgs : []));
     const [newMessage, setNewMessage, clearMessageDraft] = usePersistentState(`chat_draft_${roomId}`, '');
-    const [loading, setLoading] = useState(true);
-    const [otherUser, setOtherUser] = useState(null);
+    const [loading, setLoading] = useState(() => !Array.isArray(initialCachedMsgs));
+    const [otherUser, setOtherUser] = useState(() => (
+        location.state?.otherUser || initialRoomMeta?.otherUser || (targetName ? { name: targetName } : null)
+    ));
     const [submitting, setSubmitting] = useState(false);
-    const [isRoomReady, setIsRoomReady] = useState(false);
+    // Do not block opening an existing room behind sequential Firestore getDoc roundtrips
+    const [isRoomReady, setIsRoomReady] = useState(() => !targetUid);
     const [viewportHeight, setViewportHeight] = useState('100dvh');
     const [viewportTop, setViewportTop] = useState('0px');
     const [alertConfig, setAlertConfig] = useState({ isOpen: false, title: '', message: '', type: 'success' });
@@ -32,13 +45,6 @@ const ChatRoom = () => {
     const isInitialRoomLoad = useRef(true);
     const prevRoomIdRef = useRef(roomId);
     const prevMsgCountRef = useRef(0);
-    const navigate = useNavigate();
-    const location = useLocation();
-    const queryParams = new URLSearchParams(location.search);
-    const targetUid = queryParams.get('target');
-    const targetName = queryParams.get('name');
-    const noteId = queryParams.get('noteId');
-    const noteTitle = queryParams.get('noteTitle');
     const hasAutoSent = useRef(false);
     const [msgToDelete, setMsgToDelete] = useState(null);
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -67,7 +73,7 @@ const ChatRoom = () => {
             for (let i = 0; i < missingUserIds.length; i += 10) {
                 const batch = missingUserIds.slice(i, i + 10);
                 try {
-                    const q = query(collection(db, 'users'), where('userId', 'in', batch));
+                    const q = query(collection(db, 'publicProfiles'), where(documentId(), 'in', batch));
                     const snap = await getDocs(q);
                     const newMap = {};
                     snap.docs.forEach(d => { newMap[d.id] = d.data(); });
@@ -189,17 +195,22 @@ const ChatRoom = () => {
         if (prevRoomIdRef.current !== roomId) {
             prevRoomIdRef.current = roomId;
             isInitialRoomLoad.current = true;
-            setMessages([]);
+            const cachedMsgs = roomId ? cacheService.get(`chat_msgs:${roomId}`) : null;
+            const cachedMeta = roomId ? cacheService.get(`chat_room_meta:${roomId}`) : null;
+            setMessages(Array.isArray(cachedMsgs) ? cachedMsgs : []);
+            setLoading(!Array.isArray(cachedMsgs));
+            setIsRoomReady(!targetUid);
             setSelectedMsgs([]);
-            prevMsgCountRef.current = 0;
+            prevMsgCountRef.current = Array.isArray(cachedMsgs) ? cachedMsgs.length : 0;
 
-            // Optimistically update other user info if available in usersMap
+            // Optimistically update other user info from route state, cache, or usersMap
             const otherUserId = roomId?.split('_').find(id => id !== currentUser?.uid);
-            if (otherUserId && usersMap[otherUserId]) {
-                setOtherUser(usersMap[otherUserId]);
+            const resolvedOtherUser = location.state?.otherUser || cachedMeta?.otherUser || (otherUserId ? usersMap[otherUserId] : null);
+            if (resolvedOtherUser) {
+                setOtherUser(resolvedOtherUser);
             }
         }
-    }, [roomId, currentUser, usersMap]);
+    }, [roomId, currentUser, usersMap, location.state, targetUid]);
 
     // Instant jump to bottom on room switch/initial load; smooth scroll ONLY on new message
     useLayoutEffect(() => {
@@ -257,7 +268,7 @@ const ChatRoom = () => {
                     }
                 }
 
-                // Fetch other user profile
+                // Fetch other user profile only if not already seeded, or refresh in background
                 const otherUserId = roomId.split('_').find(id => id !== currentUser.uid);
                 if (!otherUserId && !targetUid) {
                     console.warn("Invalid chat room participants:", roomId);
@@ -265,12 +276,16 @@ const ChatRoom = () => {
                     return;
                 }
                 if (otherUserId) {
-                    const userSnap = await getDoc(doc(db, 'users', otherUserId));
-                    if (userSnap.exists()) {
-                        if (isMounted) setOtherUser(userSnap.data());
-                    } else if (targetName) {
-                        if (isMounted) setOtherUser({ name: targetName });
-                    }
+                    getDoc(doc(db, 'publicProfiles', otherUserId)).then((userSnap) => {
+                        if (!isMounted) return;
+                        if (userSnap.exists()) {
+                            const userData = userSnap.data();
+                            setOtherUser(userData);
+                            cacheService.set(`chat_room_meta:${roomId}`, { otherUser: userData }, 5 * 60 * 1000);
+                        } else if (targetName) {
+                            setOtherUser(prev => prev || { name: targetName });
+                        }
+                    }).catch(() => {});
                 }
 
                 // Create room if it doesn't exist
@@ -293,14 +308,14 @@ const ChatRoom = () => {
                         unreadCount: { [targetUid]: 0, [currentUser.uid]: 0 }
                     });
                 } else if (roomSnap.exists()) {
-                    // Update membersData in case names/photos changed
-                    await updateDoc(roomRef, {
+                    // Mark read and keep member snapshot synced without blocking initial paint
+                    updateDoc(roomRef, {
                         [`membersData.${currentUser.uid}`]: {
                             name: userProfile?.name || currentUser.displayName || 'Student',
                             photo: currentUser.photoURL || userProfile?.photoURL || null
                         },
                         [`unreadCount.${currentUser.uid}`]: 0
-                    });
+                    }).catch((err) => console.warn("Room read update failed:", err));
                 }
             } catch (err) {
                 console.error("Room setup error:", err);
@@ -348,6 +363,7 @@ const ChatRoom = () => {
                 id: doc.id,
                 ...doc.data()
             }));
+            cacheService.set(`chat_msgs:${roomId}`, msgs, 5 * 60 * 1000);
             if (isMounted) {
                 setMessages(msgs);
                 setLoading(false);
@@ -389,7 +405,6 @@ const ChatRoom = () => {
 
         setSubmitting(true);
         const messageText = newMessage.trim();
-        clearMessageDraft();
 
         const roomRef = doc(db, 'chatRooms', roomId);
         const otherUserId = roomId.split('_').find(id => id !== currentUser.uid) || targetUid;
@@ -401,6 +416,7 @@ const ChatRoom = () => {
                 text: messageText,
                 createdAt: serverTimestamp()
             });
+            clearMessageDraft();
         } catch (error) {
             console.error("Error adding message:", error);
             setSubmitting(false);
@@ -513,10 +529,6 @@ const ChatRoom = () => {
             const batch = writeBatch(db);
             const roomRef = doc(db, 'chatRooms', roomId);
 
-            // Track if we are deleting the last message
-            const sortedSelected = [...selectedMsgs].sort((a, b) => b.createdAt?.toMillis() - a.createdAt?.toMillis());
-            // Use sortedSelected[0] to identify most recent deleted msg if needed in future
-
             for (const msg of selectedMsgs) {
                 const messageRef = doc(db, 'chatRooms', roomId, 'messages', msg.id);
                 const isMe = msg.senderId === currentUser.uid;
@@ -588,11 +600,11 @@ const ChatRoom = () => {
         const otherUserId = roomId.split('_').find(id => id !== currentUser.uid);
         if (!otherUserId) return;
 
-        return onSnapshot(doc(db, 'users', otherUserId), (snap) => {
+        return onSnapshot(doc(db, 'publicProfiles', otherUserId), (snap) => {
             if (snap.exists()) {
                 const data = snap.data();
                 setOtherUser(data);
-                if (data.lastSeen) {
+                if (data.lastSeen?.toDate) {
                     const lastSeenDate = data.lastSeen.toDate();
                     const now = new Date();
                     const diffMinutes = (now - lastSeenDate) / (1000 * 60);
@@ -610,7 +622,7 @@ const ChatRoom = () => {
 
     return (
         <div className="chat-room-container">
-            <SEO title={otherUser?.name ? `Chat with ${otherUser.name} – Noteground` : "Study Chat Room – Noteground"} description="Chat and share study resources, questions, and course materials with classmates in real-time on Noteground." />
+            <SEO title={otherUser?.name ? `Chat with ${otherUser.name}` : "Study Chat Room"} description="Chat and share study resources, questions, and course materials with classmates in real-time on Noteground." noindex={true} />
             <style>{`
                 .chat-room-container {
                     position: fixed;
@@ -629,9 +641,9 @@ const ChatRoom = () => {
                 }
 
                 .chat-room-sidebar {
-                    width: 340px;
-                    border-right: 1px solid rgba(0,0,0,0.06);
-                    background: white;
+                    width: 320px;
+                    border-right: 1px solid rgba(226, 232, 240, 0.85);
+                    background: #ffffff;
                     display: flex;
                     flex-direction: column;
                     flex-shrink: 0;
@@ -646,12 +658,12 @@ const ChatRoom = () => {
                     height: 100%;
                     overflow: hidden;
                     position: relative;
-                    background: #f1f5f9;
+                    background: linear-gradient(180deg, #f8fafc 0%, #f3f6fb 100%);
                 }
 
                 /* Sidebar Inner Styles */
                 .sidebar-header {
-                    padding: 1.25rem 1.25rem 0.5rem;
+                    padding: 0.9rem 1rem 0.5rem;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
@@ -661,97 +673,94 @@ const ChatRoom = () => {
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    width: 32px;
-                    height: 32px;
+                    width: 30px;
+                    height: 30px;
                     border-radius: 50%;
-                    background: #ffffff;
-                    border: 1px solid #cbd5e1;
+                    background: transparent;
+                    border: none;
                     cursor: pointer;
                     color: #475569;
-                    transition: all 0.2s ease;
+                    transition: background 0.16s ease, color 0.16s ease;
                     padding: 0;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.05), inset 0 1px 0 rgba(255,255,255,1);
+                    box-shadow: none;
                 }
 
                 .sidebar-back-btn:hover {
-                    background: #f8fafc;
+                    background: #f1f5f9;
                     color: #0f172a;
-                    border-color: #94a3b8;
-                    box-shadow: 0 2px 4px rgba(0,0,0,0.05), inset 0 1px 0 rgba(255,255,255,1);
                 }
 
                 .sidebar-title {
-                    font-size: 1.1rem;
-                    font-weight: 650;
+                    font-size: 0.96rem;
+                    font-weight: 600;
                     color: #0f172a;
                     margin: 0;
-                    letter-spacing: -0.01em;
+                    letter-spacing: -0.015em;
                 }
 
                 .sidebar-count-pill {
-                    font-size: 0.7rem;
-                    font-weight: 550;
-                    background: #f1f5f9;
-                    padding: 3px 10px;
-                    border-radius: 20px;
-                    color: #475569;
-                    border: 1px solid #e2e8f0;
+                    font-size: 0.66rem;
+                    font-weight: 500;
+                    background: #eef2ff;
+                    padding: 3px 9px;
+                    border-radius: 999px;
+                    color: #4f46e5;
+                    border: 1px solid rgba(99, 102, 241, 0.16);
                 }
 
                 .sidebar-search-container {
-                    padding: 0.5rem 1.25rem;
+                    padding: 0.35rem 1rem 0.45rem;
                     position: relative;
                 }
 
                 .sidebar-search-input {
                     width: 100%;
-                    padding: 0.55rem 1rem 0.55rem 2.2rem;
-                    border-radius: 10px;
-                    border: 1px solid #e2e8f0;
+                    padding: 0.48rem 0.9rem 0.48rem 2.1rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(226, 232, 240, 0.9);
                     background: #f8fafc;
-                    font-size: 0.85rem;
-                    font-weight: 450;
+                    font-size: 0.78rem;
+                    font-weight: 400;
                     outline: none;
                     transition: all 0.2s ease;
-                    box-shadow: inset 1px 1px 3px rgba(0, 0, 0, 0.04);
                     color: #0f172a;
                 }
 
                 .sidebar-search-input:focus {
-                    border-color: #6366f1;
-                    background: white;
-                    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1), inset 1px 1px 2px rgba(0, 0, 0, 0.02);
+                    border-color: rgba(99, 102, 241, 0.45);
+                    background: #ffffff;
+                    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.08);
                 }
 
                 .sidebar-search-icon {
                     position: absolute;
-                    left: 1.85rem;
+                    left: 1.68rem;
                     top: 50%;
                     transform: translateY(-50%);
                     color: #94a3b8;
+                    pointer-events: none;
                 }
 
                 .sidebar-filter-chips {
                     display: flex;
                     gap: 0.4rem;
-                    padding: 0.4rem 1.25rem 0.75rem;
-                    border-bottom: 1px solid rgba(0,0,0,0.05);
+                    padding: 0.2rem 1rem 0.55rem;
+                    border-bottom: 1px solid rgba(226, 232, 240, 0.7);
                 }
 
                 .sidebar-chip-btn {
-                    padding: 0.35rem 0.75rem;
-                    border-radius: 50px;
-                    border: 1px solid #e2e8f0;
+                    padding: 0.28rem 0.72rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(226, 232, 240, 0.9);
                     background: #ffffff;
-                    font-size: 0.72rem;
-                    font-weight: 550;
+                    font-size: 0.7rem;
+                    font-weight: 500;
                     color: #64748b;
                     cursor: pointer;
                     display: flex;
                     align-items: center;
                     gap: 4px;
-                    transition: all 0.2s ease;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.02);
+                    transition: all 0.18s ease;
                 }
 
                 .sidebar-chip-btn:hover {
@@ -761,42 +770,41 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-chip-btn-active {
-                    background: #0f172a !important;
-                    color: white !important;
-                    border-color: #0f172a !important;
-                    box-shadow: 0 1px 3px rgba(0,0,0,0.1) !important;
+                    background: #4f46e5 !important;
+                    color: #ffffff !important;
+                    border-color: #4f46e5 !important;
+                    box-shadow: 0 2px 6px rgba(79, 70, 229, 0.18) !important;
                 }
 
                 .sidebar-rooms-list {
                     flex: 1;
                     overflow-y: auto;
-                    padding: 0.5rem;
+                    padding: 0.45rem 0.5rem;
                     display: flex;
                     flex-direction: column;
-                    gap: 0.35rem;
+                    gap: 0.25rem;
                 }
 
                 .sidebar-room-item {
                     display: flex;
                     align-items: center;
-                    gap: 0.85rem;
-                    padding: 0.75rem 0.85rem;
+                    gap: 0.7rem;
+                    padding: 0.6rem 0.72rem;
                     border-radius: 12px;
                     cursor: pointer;
-                    transition: all 0.18s ease;
+                    transition: background 0.16s ease, border-color 0.16s ease;
                     background: transparent;
                     border: 1px solid transparent;
                 }
 
                 .sidebar-room-item:hover {
                     background: #f8fafc;
-                    border-color: #f1f5f9;
+                    border-color: rgba(226, 232, 240, 0.75);
                 }
 
                 .sidebar-room-item-active {
-                    background: #f1f5f9 !important;
-                    border-color: #e2e8f0 !important;
-                    box-shadow: 0 1px 3px rgba(0,0,0,0.03) !important;
+                    background: #eef2ff !important;
+                    border-color: rgba(99, 102, 241, 0.2) !important;
                 }
 
                 .sidebar-room-details {
@@ -808,12 +816,12 @@ const ChatRoom = () => {
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
-                    margin-bottom: 0.15rem;
+                    margin-bottom: 0.12rem;
                 }
 
                 .sidebar-room-name {
                     font-weight: 600;
-                    font-size: 0.86rem;
+                    font-size: 0.81rem;
                     color: #0f172a;
                     white-space: nowrap;
                     overflow: hidden;
@@ -821,9 +829,9 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-room-time {
-                    font-size: 0.65rem;
+                    font-size: 0.63rem;
                     color: #94a3b8;
-                    font-weight: 450;
+                    font-weight: 400;
                 }
 
                 .sidebar-room-sub {
@@ -833,7 +841,7 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-room-last {
-                    font-size: 0.72rem;
+                    font-size: 0.71rem;
                     color: #64748b;
                     font-weight: 400;
                     white-space: nowrap;
@@ -844,32 +852,32 @@ const ChatRoom = () => {
                 }
 
                 .sidebar-room-last-unread {
-                    font-weight: 550;
-                    color: #0f172a;
+                    font-weight: 500;
+                    color: #1e293b;
                 }
 
                 .sidebar-unread-badge {
-                    background: #0f172a;
+                    background: #4f46e5;
                     color: white;
-                    border-radius: 50px;
-                    padding: 2px 6px;
-                    font-size: 0.62rem;
-                    font-weight: 650;
+                    border-radius: 999px;
+                    padding: 1px 6px;
+                    font-size: 0.61rem;
+                    font-weight: 600;
                     min-width: 16px;
                     text-align: center;
                 }
 
                 /* Chat Right Main Header */
                 .chat-main-header {
-                    height: 62px;
-                    padding: 0 1.5rem;
+                    height: 54px;
+                    padding: 0 0.85rem;
                     display: flex;
                     align-items: center;
-                    gap: 0.85rem;
-                    border-bottom: 1px solid rgba(0,0,0,0.06);
-                    background: rgba(255, 255, 255, 0.9);
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
+                    gap: 0.65rem;
+                    border-bottom: 1px solid rgba(226, 232, 240, 0.85);
+                    background: rgba(255, 255, 255, 0.94);
+                    backdrop-filter: blur(14px);
+                    -webkit-backdrop-filter: blur(14px);
                     flex-shrink: 0;
                     width: 100%;
                     max-width: 100%;
@@ -880,23 +888,21 @@ const ChatRoom = () => {
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    width: 32px;
-                    height: 32px;
+                    width: 30px;
+                    height: 30px;
                     border-radius: 50%;
-                    border: 1px solid #cbd5e1;
-                    background: white;
+                    border: none;
+                    background: transparent;
                     cursor: pointer;
                     color: #475569;
-                    transition: all 0.2s ease;
+                    transition: background 0.16s ease, color 0.16s ease;
                     padding: 0;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+                    box-shadow: none;
                 }
 
                 .chat-header-btn:hover {
                     color: #0f172a;
-                    border-color: #94a3b8;
-                    background: #f8fafc;
-                    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+                    background: #f1f5f9;
                 }
 
                 .chat-header-user-info {
@@ -905,18 +911,22 @@ const ChatRoom = () => {
                 }
 
                 .chat-header-user-info h2 {
-                    font-size: 0.96rem;
+                    font-size: 0.86rem;
                     font-weight: 600;
                     color: #0f172a;
-                    margin: 0 0 0.1rem 0;
+                    margin: 0 0 0.05rem 0;
+                    line-height: 1.25;
+                    letter-spacing: -0.01em;
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
                 }
 
                 .chat-header-user-info span {
-                    font-size: 0.68rem;
+                    display: block;
+                    font-size: 0.64rem;
                     font-weight: 500;
+                    line-height: 1.2;
                 }
 
                 .chat-header-user-info span.online {
@@ -981,7 +991,7 @@ const ChatRoom = () => {
                 }
 
                 .btn-multi-delete:hover {
-                    background: #dc2626;
+                    background: #e11d48;
                 }
 
                 /* Messages Area */
@@ -997,36 +1007,16 @@ const ChatRoom = () => {
                     position: absolute;
                     inset: 0;
                     overflow-y: auto;
-                    padding: 1.25rem 1.5rem;
+                    padding: 0.9rem 1rem 1rem;
                     display: flex;
                     flex-direction: column;
-                    gap: 0.75rem;
+                    gap: 0.55rem;
                     touch-action: pan-y;
                     scroll-behavior: auto !important;
                 }
 
-                .chat-encryption-badge {
-                    text-align: center;
-                    padding: 0.5rem 0;
-                    opacity: 0.85;
-                }
-
-                .encryption-pill {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                    background: #ffffff;
-                    border: 1px solid #e2e8f0;
-                    padding: 0.35rem 0.85rem;
-                    border-radius: 50px;
-                    font-size: 0.72rem;
-                    color: #64748b;
-                    font-weight: 450;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.03);
-                }
-
                 .message-bubble-wrapper {
-                    max-width: 75%;
+                    max-width: 78%;
                     display: flex;
                     flex-direction: column;
                     position: relative;
@@ -1043,28 +1033,28 @@ const ChatRoom = () => {
                 }
 
                 .message-bubble {
-                    padding: 0.7rem 1rem;
-                    font-size: 0.88rem;
+                    padding: 0.56rem 0.86rem;
+                    font-size: 0.81rem;
                     font-weight: 400;
-                    line-height: 1.45;
+                    line-height: 1.42;
                     word-break: break-word;
                     transition: all 0.2s ease;
                     position: relative;
                 }
 
                 .message-bubble.me {
-                    border-radius: 18px 18px 4px 18px;
-                    background: #0f172a;
-                    color: white;
-                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+                    border-radius: 16px 16px 4px 16px;
+                    background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+                    color: #ffffff;
+                    box-shadow: 0 2px 8px rgba(79, 70, 229, 0.18);
                 }
 
                 .message-bubble.them {
-                    border-radius: 18px 18px 18px 4px;
+                    border-radius: 16px 16px 16px 4px;
                     background: #ffffff;
-                    color: #0f172a;
-                    border: 1px solid #e2e8f0;
-                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+                    color: #1e293b;
+                    border: 1px solid rgba(226, 232, 240, 0.9);
+                    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
                 }
 
                 .message-bubble.selected {
@@ -1092,40 +1082,41 @@ const ChatRoom = () => {
                 }
 
                 .message-time {
-                    font-size: 0.65rem;
+                    font-size: 0.6rem;
                     color: #94a3b8;
-                    margin-top: 4px;
-                    font-weight: 450;
+                    margin-top: 3px;
+                    font-weight: 400;
+                    padding: 0 2px;
                 }
 
                 /* Input footer */
                 .chat-input-footer {
-                    padding: 0.85rem 1.25rem;
-                    padding-bottom: calc(0.85rem + env(safe-area-inset-bottom));
-                    background: rgba(255, 255, 255, 0.9);
+                    padding: 0.62rem 0.9rem;
+                    padding-bottom: calc(0.62rem + env(safe-area-inset-bottom));
+                    background: rgba(255, 255, 255, 0.94);
                     backdrop-filter: blur(15px);
                     -webkit-backdrop-filter: blur(15px);
                     flex-shrink: 0;
-                    border-top: 1px solid rgba(0,0,0,0.06);
+                    border-top: 1px solid rgba(226, 232, 240, 0.85);
                     width: 100%;
                     max-width: 100%;
                     z-index: 20;
                 }
 
                 .chat-textarea {
-                    padding: 11px 1.25rem !important;
-                    min-height: 44px !important;
-                    max-height: 120px !important;
-                    font-size: 0.9rem !important;
+                    padding: 9px 1rem !important;
+                    min-height: 38px !important;
+                    max-height: 112px !important;
+                    font-size: 0.81rem !important;
                     font-weight: 400 !important;
                     width: 100% !important;
-                    border: 1px solid #e2e8f0 !important;
-                    border-radius: 22px !important;
+                    border: 1px solid rgba(226, 232, 240, 0.95) !important;
+                    border-radius: 20px !important;
                     outline: none !important;
                     resize: none !important;
                     overflow: hidden !important;
                     background: #f8fafc !important;
-                    box-shadow: inset 1px 1px 3px rgba(0, 0, 0, 0.04) !important;
+                    box-shadow: none !important;
                     color: #0f172a !important;
                     transition: all 0.2s ease !important;
                     display: block !important;
@@ -1133,31 +1124,31 @@ const ChatRoom = () => {
                 }
 
                 .chat-textarea:focus {
-                    background: white !important;
-                    border-color: #cbd5e1 !important;
-                    box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.02), 0 0 0 3px rgba(15, 23, 42, 0.05) !important;
+                    background: #ffffff !important;
+                    border-color: rgba(99, 102, 241, 0.45) !important;
+                    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.08) !important;
                 }
 
                 .btn-send-message {
-                    width: 42px;
-                    height: 42px;
+                    width: 36px;
+                    height: 36px;
                     border-radius: 50%;
-                    background: #0f172a;
+                    background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
                     color: #fff;
                     border: none;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
+                    box-shadow: 0 3px 8px rgba(79, 70, 229, 0.24);
                     transition: all 0.2s ease;
                     flex-shrink: 0;
                 }
 
                 .btn-send-message:hover:not(:disabled) {
-                    background: #1e293b;
+                    filter: brightness(1.06);
                     transform: translateY(-1px);
-                    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
+                    box-shadow: 0 5px 12px rgba(79, 70, 229, 0.28);
                 }
 
                 .btn-send-message:active:not(:disabled) {
@@ -1242,7 +1233,8 @@ const ChatRoom = () => {
                                 key={room.id}
                                 onClick={() => {
                                     if (room.id !== roomId) {
-                                        navigate(`/chat/${room.id}`, { replace: true });
+                                        cacheService.set(`chat_room_meta:${room.id}`, { otherUser: oUser, room }, 5 * 60 * 1000);
+                                        navigate(`/chat/${room.id}`, { replace: true, state: { otherUser: oUser, room } });
                                     }
                                 }}
                                 className={`sidebar-room-item ${isActive ? 'sidebar-room-item-active' : ''}`}
@@ -1252,8 +1244,9 @@ const ChatRoom = () => {
                                     name={oUser.name} 
                                     status={isUnread ? 'unread' : null}
                                     showBadge={isUnread}
-                                    size="36px"
-                                    borderSize="1px"
+                                    size="34px"
+                                    borderSize="0px"
+                                    flat={true}
                                 />
                                 <div className="sidebar-room-details">
                                     <div className="sidebar-room-header">
@@ -1316,8 +1309,9 @@ const ChatRoom = () => {
                             <Avatar
                                 src={otherUser?.photoURL || otherUser?.photo}
                                 name={otherUser?.name}
-                                size="38px"
-                                borderSize="1.5px"
+                                size="34px"
+                                borderSize="0px"
+                                flat={true}
                             />
                             <div className="chat-header-user-info">
                                 <h2>{otherUser?.name || 'Student'}</h2>
@@ -1332,14 +1326,9 @@ const ChatRoom = () => {
                 {/* Messages Area - Fills the middle and scrolls */}
                 <div className="chat-messages-container">
                     <div ref={messagesScrollRef} className="chat-messages-scroll custom-scrollbar" style={{ scrollBehavior: 'auto' }}>
-                        <div className="chat-encryption-badge">
-                            <div className="encryption-pill">
-                                <Info size={12} /> Messages are end-to-end encrypted
-                            </div>
-                        </div>
 
                         <AnimatePresence initial={false}>
-                            {messages.filter(msg => !msg.deletedBy?.includes(currentUser.uid)).map((msg, index) => {
+                            {messages.filter(msg => !msg.deletedBy?.includes(currentUser.uid)).map((msg) => {
                                 const isMe = msg.senderId === currentUser.uid;
                                 const isSelected = selectedMsgs.find(m => m.id === msg.id);
                                 return (
@@ -1379,7 +1368,9 @@ const ChatRoom = () => {
                                             )}
                                         </div>
                                         <span className="message-time">
-                                            {msg.createdAt?.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}
+                                            {msg.createdAt?.toDate
+                                                ? msg.createdAt.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })
+                                                : (msg.createdAt?.seconds ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }) : '')}
                                         </span>
                                     </motion.div>
                                 );

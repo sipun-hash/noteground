@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Mail, Lock, User, Chrome, AlertCircle, BookOpen } from 'lucide-react';
+import { Mail, Lock, User, Chrome, AlertCircle, BookOpen, CheckCircle2, RefreshCw } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useConfig } from '../context/ConfigContext';
 import { ButtonLoader } from '../components/Feedback';
@@ -14,10 +14,21 @@ const AuthPage = () => {
     const [password, setPassword] = useState('');
     const [name, setName, clearName] = usePersistentState('auth_name', '');
     const [error, setError] = useState('');
+    const [notice, setNotice] = useState('');
     const [loading, setLoading] = useState(false);
-    const { login, signup, loginWithGoogle } = useAuth();
+    const {
+        currentUser,
+        emailVerified,
+        login,
+        signup,
+        loginWithGoogle,
+        logout,
+        resendVerificationEmail,
+        refreshEmailVerification
+    } = useAuth();
     const { allowSignups } = useConfig();
     const navigate = useNavigate();
+    const needsEmailVerification = Boolean(currentUser && !emailVerified);
 
     // Layer 2: Force back to login mode if signups get disabled while on signup form
     useEffect(() => {
@@ -29,7 +40,9 @@ const AuthPage = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        setError(''); setLoading(true);
+        setError('');
+        setNotice('');
+        setLoading(true);
 
         // Layer 2 UI guard: block form submission if signups are disabled
         if (!isLogin && !allowSignups) {
@@ -39,10 +52,18 @@ const AuthPage = () => {
         }
 
         try {
-            isLogin ? await login(email, password) : await signup(email, password, name);
+            const res = isLogin ? await login(email, password) : await signup(email, password, name);
             clearEmail();
             clearName();
-            navigate('/');
+            if (res?.user?.emailVerified) {
+                navigate('/');
+            } else {
+                setNotice(
+                    isLogin
+                        ? 'Your email is not verified yet. Check your inbox or click Resend below.'
+                        : 'Verification email sent. Open the link in your inbox, then continue.'
+                );
+            }
         } catch (err) {
             const map = {
                 'auth/wrong-password': 'Incorrect password.',
@@ -51,9 +72,45 @@ const AuthPage = () => {
                 'auth/email-already-in-use': 'Email already registered.',
                 'auth/weak-password': 'Password must be 6+ characters.',
                 'auth/signups-disabled': 'Registrations are currently closed.',
+                'auth/too-many-requests': 'Too many attempts. Please wait a minute and try again.',
             };
             setError(map[err.code] || err.message?.replace('Firebase:', '').trim());
         } finally { setLoading(false); }
+    };
+
+    const handleCheckVerification = async () => {
+        setError('');
+        setNotice('');
+        setLoading(true);
+        try {
+            const verified = await refreshEmailVerification();
+            if (verified) {
+                navigate('/');
+            } else {
+                setError('Email is still unverified. Click the verification link in your inbox (check Spam too), then try again.');
+            }
+        } catch (err) {
+            setError(err?.message?.replace('Firebase:', '').trim() || 'Could not verify status right now.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleResendVerification = async () => {
+        setError('');
+        setNotice('');
+        setLoading(true);
+        try {
+            await resendVerificationEmail();
+            setNotice('A fresh verification link was sent to your email.');
+        } catch (err) {
+            const msg = err?.code === 'auth/too-many-requests'
+                ? 'Please wait a moment before requesting another verification email.'
+                : err?.message?.replace('Firebase:', '').trim() || 'Failed to resend verification email.';
+            setError(msg);
+        } finally {
+            setLoading(false);
+        }
     };
 
     const handleGoogle = async () => {
@@ -78,7 +135,7 @@ const AuthPage = () => {
             alignItems: 'center', justifyContent: 'center',
             padding: '1rem', paddingBottom: '5rem'
         }}>
-            <SEO title={isLogin ? "Sign In – Noteground" : "Register – Noteground"} description="Log in or register your account to share notes, earn credits, and download study guides on Noteground." />
+            <SEO title={isLogin ? "Sign In" : "Register"} description="Log in or register your account to share notes, earn credits, and download study guides on Noteground." noindex={true} />
             <motion.div
                 initial={{ opacity: 0, scale: 0.94 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -99,13 +156,24 @@ const AuthPage = () => {
                 </div>
 
                 <h1 style={{ fontSize: '1.5rem', fontWeight: '900', textAlign: 'center', marginBottom: '0.3rem' }}>
-                    {isLogin ? 'Welcome Back' : 'Create Account'}
+                    {needsEmailVerification ? 'Verify Your Email' : isLogin ? 'Welcome Back' : 'Create Account'}
                 </h1>
                 <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem', fontWeight: '500' }}>
-                    {isLogin ? 'Sign in to your library' : 'Join Noteground today'}
+                    {needsEmailVerification
+                        ? `We sent a confirmation link to ${currentUser?.email || 'your email'}`
+                        : isLogin ? 'Sign in to your library' : 'Join Noteground today'}
                 </p>
 
-
+                {notice && (
+                    <div style={{
+                        background: 'rgba(16,185,129,0.1)', color: '#047857',
+                        padding: '0.7rem 1rem', borderRadius: '14px',
+                        marginBottom: '1rem', fontSize: '0.825rem', fontWeight: '600',
+                        display: 'flex', alignItems: 'center', gap: '0.5rem'
+                    }}>
+                        <CheckCircle2 size={16} /> {notice}
+                    </div>
+                )}
 
                 {error && (
                     <div style={{
@@ -118,6 +186,56 @@ const AuthPage = () => {
                     </div>
                 )}
 
+                {needsEmailVerification ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                        <button
+                            type="button"
+                            onClick={handleCheckVerification}
+                            disabled={loading}
+                            className="btn-pill btn-dark"
+                            style={{ width: '100%', padding: '0.875rem', fontSize: '0.92rem' }}
+                        >
+                            {loading ? <ButtonLoader /> : "I've Verified — Continue"}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleResendVerification}
+                            disabled={loading}
+                            className="btn-pill"
+                            style={{
+                                width: '100%',
+                                padding: '0.8rem',
+                                background: 'var(--bg-main)',
+                                color: 'var(--text-main)',
+                                fontWeight: '700',
+                                fontSize: '0.86rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.45rem'
+                            }}
+                        >
+                            <RefreshCw size={15} /> Resend Verification Email
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => logout()}
+                            disabled={loading}
+                            style={{
+                                marginTop: '0.25rem',
+                                background: 'none',
+                                border: 'none',
+                                color: 'var(--text-muted)',
+                                fontSize: '0.8rem',
+                                fontWeight: '700',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            Sign out / Use another account
+                        </button>
+                    </div>
+                ) : (
+                <>
                 <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                     {!isLogin && allowSignups && (
                         <div style={{ position: 'relative' }}>
@@ -185,6 +303,8 @@ const AuthPage = () => {
                             Log In
                         </button>
                     </p>
+                )}
+                </>
                 )}
             </motion.div>
         </div>

@@ -7,15 +7,47 @@ import {
   buildFallbackBodyHtml,
   handleRewriter,
   buildCachedResponse
-} from '../_shared';
+} from '../_shared.js';
 
 export async function onRequest(context) {
   const { request, env, params } = context;
   const url = new URL('/', request.url);
   const response = await env.ASSETS.fetch(url);
 
-  const tool = params.tool ? (Array.isArray(params.tool) ? params.tool[0] : params.tool) : null;
+  const toolSegments = Array.isArray(params.tool)
+    ? params.tool.filter(Boolean)
+    : params.tool
+      ? [params.tool]
+      : [];
+  const tool = toolSegments.length === 1 ? toolSegments[0] : null;
   const toolInfo = tool ? WORKSPACE_TOOLS[tool] : null;
+
+  const isUnknownToolPath = toolSegments.length > 0 && !toolInfo;
+  if (isUnknownToolPath) {
+    const notFoundTitle = `Tool Not Found | ${SITE_NAME}`;
+    const notFoundDesc = 'The requested workspace tool does not exist. Explore all free PDF and academic tools on Noteground.';
+    const fallbackHtml = buildFallbackBodyHtml({
+      h1: 'Workspace Tool Not Found',
+      description: notFoundDesc,
+      links: [
+        { href: '/workspace', label: 'All PDF Tools' },
+        { href: '/', label: 'Noteground Home' }
+      ]
+    });
+    const rewrittenResponse = handleRewriter(
+      response,
+      {
+        title: notFoundTitle,
+        desc: notFoundDesc,
+        ogImage: DEFAULT_IMAGE,
+        noindex: true,
+        schemas: buildSiteSchemas(),
+        fallbackHtml
+      },
+      request.url
+    );
+    return buildCachedResponse(rewrittenResponse, 0, 404);
+  }
 
   const isSpecificTool = Boolean(toolInfo);
   const title = isSpecificTool

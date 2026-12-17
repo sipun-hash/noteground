@@ -1,12 +1,13 @@
 import SEO from '../../components/SEO';
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import {
-    ChevronLeft, ChevronRight, Upload, FileText, ZoomIn, ZoomOut,
+    ChevronLeft, ChevronRight, Upload, ZoomIn, ZoomOut,
     RotateCw, Download, Lock, AlertCircle, Maximize2, Minimize2,
     PanelLeft, Sun, Moon, BookOpen, ScrollText, Search, Printer,
     SlidersHorizontal, X, Contrast, Columns, Eye, Bookmark, AlignLeft,
     Copy, Check, HardDrive, Trash2, Highlighter, PenTool, StickyNote,
-    Undo2, Send
+    Undo2, Send, Sparkles
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -160,10 +161,21 @@ const buildReadablePageText = (textContent) => {
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 };
 
+// Sequential thumbnail queue (1 at a time) so heavy PDF pages never fight Page 1 on the PDF.js worker
+let thumbQueueTail = Promise.resolve();
+const enqueueThumbRender = (taskFn) => {
+    const run = thumbQueueTail.then(() => taskFn(), () => taskFn());
+    thumbQueueTail = run.catch(() => {});
+    return run;
+};
+
 const PdfThumbnail = ({ pdfDoc, pageNumber, rotation, isActive, isBookmarked, noteText, onSelect }) => {
     const itemRef = useRef(null);
     const canvasRef = useRef(null);
     const [shouldRender, setShouldRender] = useState(pageNumber <= 6);
+    const [renderedSig, setRenderedSig] = useState(null);
+    const currentSig = `${rotation}`;
+    const thumbReady = renderedSig?.doc === pdfDoc && renderedSig?.sig === currentSig;
 
     useEffect(() => {
         const node = itemRef.current;
@@ -192,41 +204,53 @@ const PdfThumbnail = ({ pdfDoc, pageNumber, rotation, isActive, isBookmarked, no
         let cancelled = false;
         let renderTask = null;
 
-        const renderThumb = async () => {
-            try {
-                const page = await pdfDoc.getPage(pageNumber);
+        const startDelay = pageNumber <= 4 ? 140 + (pageNumber - 1) * 75 : 40;
+        const timerId = setTimeout(() => {
+            if (cancelled) return;
+            enqueueThumbRender(async () => {
                 if (cancelled) return;
-                const canvas = canvasRef.current;
-                if (!canvas) return;
+                try {
+                    const page = await pdfDoc.getPage(pageNumber);
+                    if (cancelled) return;
+                    const canvas = canvasRef.current;
+                    if (!canvas) return;
 
-                const base = page.getViewport({ scale: 1, rotation });
-                const targetW = 128;
-                const scale = targetW / base.width;
-                const dpr = Math.min(window.devicePixelRatio || 1, 2);
-                const viewport = page.getViewport({ scale: scale * dpr, rotation });
-                const cssHeight = Math.round((base.height / base.width) * targetW);
+                    const base = page.getViewport({ scale: 1, rotation });
+                    const targetW = 122;
+                    const scale = targetW / base.width;
+                    const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+                    const viewport = page.getViewport({ scale: scale * dpr, rotation });
+                    const cssHeight = Math.round((base.height / base.width) * targetW);
 
-                canvas.width = Math.round(viewport.width);
-                canvas.height = Math.round(viewport.height);
-                canvas.style.width = `${targetW}px`;
-                canvas.style.height = `${cssHeight}px`;
+                    const offscreen = document.createElement('canvas');
+                    offscreen.width = Math.round(viewport.width);
+                    offscreen.height = Math.round(viewport.height);
+                    const offCtx = offscreen.getContext('2d');
+                    offCtx.fillStyle = '#ffffff';
+                    offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
 
-                const ctx = canvas.getContext('2d');
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    renderTask = page.render({ canvasContext: offCtx, viewport });
+                    await renderTask.promise;
+                    if (cancelled) return;
 
-                renderTask = page.render({ canvasContext: ctx, viewport });
-                await renderTask.promise;
-            } catch (err) {
-                if (err?.name !== 'RenderingCancelledException') {
-                    console.warn(`Thumbnail ${pageNumber} render warning:`, err);
+                    canvas.width = offscreen.width;
+                    canvas.height = offscreen.height;
+                    canvas.style.width = `${targetW}px`;
+                    canvas.style.height = `${cssHeight}px`;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(offscreen, 0, 0);
+                    setRenderedSig({ doc: pdfDoc, sig: currentSig });
+                } catch (err) {
+                    if (err?.name !== 'RenderingCancelledException') {
+                        console.warn(`Thumbnail ${pageNumber} render warning:`, err);
+                    }
                 }
-            }
-        };
+            });
+        }, startDelay);
 
-        renderThumb();
         return () => {
             cancelled = true;
+            clearTimeout(timerId);
             if (renderTask) {
                 try {
                     renderTask.cancel();
@@ -235,7 +259,7 @@ const PdfThumbnail = ({ pdfDoc, pageNumber, rotation, isActive, isBookmarked, no
                 }
             }
         };
-    }, [pdfDoc, pageNumber, rotation, shouldRender]);
+    }, [pdfDoc, pageNumber, rotation, currentSig, shouldRender]);
 
     return (
         <button
@@ -246,8 +270,9 @@ const PdfThumbnail = ({ pdfDoc, pageNumber, rotation, isActive, isBookmarked, no
             aria-label={`Jump to page ${pageNumber}`}
             aria-current={isActive ? 'page' : undefined}
         >
-            <div className="pv-thumb-frame">
+            <div className={`pv-thumb-frame ${thumbReady ? 'is-ready' : 'is-loading'}`}>
                 <canvas ref={canvasRef} className="pv-thumb-canvas" />
+                {!thumbReady && <span className="pv-thumb-skeleton" aria-hidden="true" />}
                 {isBookmarked && (
                     <span className="pv-thumb-bookmark" aria-label="Bookmarked page">
                         <Bookmark size={10} fill="currentColor" />
@@ -283,17 +308,35 @@ const PdfPageCanvas = ({
     const canvasRef = useRef(null);
     const annotLayerRef = useRef(null);
     const renderTaskRef = useRef(null);
+    const viewportInfoRef = useRef(null);
+    const textContentCacheRef = useRef(null);
     const [dimensions, setDimensions] = useState({
         width: Math.max(220, maxPageWidth),
         height: Math.round(Math.max(220, maxPageWidth) * 1.414)
     });
-    const [highlightRects, setHighlightRects] = useState([]);
-    const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 2 || viewMode !== 'scroll');
+    const [paintState, setPaintState] = useState({ doc: null, painted: false, error: false, version: 0 });
+    const [highlightState, setHighlightState] = useState({ doc: null, query: '', rects: [] });
+    const [seenNearViewport, setSeenNearViewport] = useState(false);
     const [draftStroke, setDraftStroke] = useState(null);
     const [draftRect, setDraftRect] = useState(null);
     const [pendingNote, setPendingNote] = useState(null);
     const [activeNoteId, setActiveNoteId] = useState(null);
     const drawStateRef = useRef(null);
+
+    const hasPainted = paintState.doc === pdfDoc && paintState.painted;
+    const pageRenderError = paintState.doc === pdfDoc && paintState.error;
+    const isRendering = !hasPainted && !pageRenderError;
+    const isNearViewport = seenNearViewport || pageNumber <= 2 || viewMode !== 'scroll';
+    const highlightRects = useMemo(
+        () => ((highlightState.doc === pdfDoc && searchQuery.trim() && highlightState.query === searchQuery)
+            ? highlightState.rects
+            : []),
+        [highlightState, pdfDoc, searchQuery]
+    );
+
+    useEffect(() => {
+        textContentCacheRef.current = null;
+    }, [pdfDoc, pageNumber]);
 
     useEffect(() => {
         if (viewMode !== 'scroll') return undefined;
@@ -306,7 +349,7 @@ const PdfPageCanvas = ({
             (entries) => {
                 entries.forEach((entry) => {
                     if (entry.isIntersecting) {
-                        setIsNearViewport(true);
+                        setSeenNearViewport(true);
                         if (entry.intersectionRatio >= 0.48) {
                             onBecomeVisible(pageNumber);
                         }
@@ -342,23 +385,23 @@ const PdfPageCanvas = ({
                 const cssWidth = Math.max(140, Math.round(viewport.width));
                 const cssHeight = Math.max(140, Math.round(viewport.height));
                 setDimensions({ width: cssWidth, height: cssHeight });
+                viewportInfoRef.current = { viewport, displayScale };
 
                 if (!isNearViewport && viewMode === 'scroll') return;
 
                 const canvas = canvasRef.current;
                 if (!canvas) return;
 
-                const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
                 const renderViewport = page.getViewport({ scale: displayScale * dpr, rotation });
 
-                canvas.width = Math.round(renderViewport.width);
-                canvas.height = Math.round(renderViewport.height);
-                canvas.style.width = `${cssWidth}px`;
-                canvas.style.height = `${cssHeight}px`;
+                const offscreen = document.createElement('canvas');
+                offscreen.width = Math.round(renderViewport.width);
+                offscreen.height = Math.round(renderViewport.height);
 
-                const ctx = canvas.getContext('2d');
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                const offCtx = offscreen.getContext('2d');
+                offCtx.fillStyle = '#ffffff';
+                offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
 
                 if (renderTaskRef.current) {
                     try {
@@ -368,21 +411,36 @@ const PdfPageCanvas = ({
                     }
                 }
 
-                const task = page.render({ canvasContext: ctx, viewport: renderViewport });
+                const task = page.render({ canvasContext: offCtx, viewport: renderViewport });
                 renderTaskRef.current = task;
                 await task.promise;
+                if (cancelled) return;
 
-                if (!cancelled && searchQuery.trim()) {
-                    const textContent = await page.getTextContent();
-                    if (!cancelled) {
-                        setHighlightRects(extractPageMatchRects(textContent, viewport, displayScale, searchQuery));
-                    }
-                } else if (!cancelled) {
-                    setHighlightRects([]);
-                }
+                // Synchronously blit completed render so zoom/resize never flashes white
+                canvas.width = offscreen.width;
+                canvas.height = offscreen.height;
+                canvas.style.width = `${cssWidth}px`;
+                canvas.style.height = `${cssHeight}px`;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(offscreen, 0, 0);
+
+                setPaintState((prev) => ({
+                    doc: pdfDoc,
+                    painted: true,
+                    error: false,
+                    version: prev.version + 1
+                }));
             } catch (err) {
                 if (err?.name !== 'RenderingCancelledException') {
                     console.warn(`Failed to render PDF page ${pageNumber}:`, err);
+                    if (!cancelled) {
+                        setPaintState((prev) => ({
+                            doc: pdfDoc,
+                            painted: prev.doc === pdfDoc ? prev.painted : false,
+                            error: true,
+                            version: prev.version
+                        }));
+                    }
                 }
             }
         };
@@ -399,7 +457,31 @@ const PdfPageCanvas = ({
                 }
             }
         };
-    }, [pdfDoc, pageNumber, zoom, rotation, fitMode, maxPageWidth, maxPageHeight, viewMode, isNearViewport, searchQuery]);
+    }, [pdfDoc, pageNumber, zoom, rotation, fitMode, maxPageWidth, maxPageHeight, viewMode, isNearViewport]);
+
+    // Separate lightweight search-highlight pass so searching never re-renders PDF canvases
+    useEffect(() => {
+        if (!pdfDoc || !isNearViewport || !searchQuery.trim()) return undefined;
+        let cancelled = false;
+        const computeMatches = async () => {
+            try {
+                const info = viewportInfoRef.current;
+                if (!info) return;
+                const page = await pdfDoc.getPage(pageNumber);
+                if (cancelled) return;
+                const textContent = textContentCacheRef.current || await page.getTextContent();
+                textContentCacheRef.current = textContent;
+                if (!cancelled) {
+                    const rects = extractPageMatchRects(textContent, info.viewport, info.displayScale, searchQuery);
+                    setHighlightState({ doc: pdfDoc, query: searchQuery, rects });
+                }
+            } catch {
+                // Non-critical search highlight failure
+            }
+        };
+        computeMatches();
+        return () => { cancelled = true; };
+    }, [pdfDoc, pageNumber, searchQuery, zoom, rotation, maxPageWidth, maxPageHeight, fitMode, isNearViewport, paintState.version]);
 
     const isMatchOnPage = highlightRects.length > 0;
     const activeMatchOnThisPage = activeMatch && activeMatch.pageNumber === pageNumber ? activeMatch.pageMatchIdx : null;
@@ -446,7 +528,7 @@ const PdfPageCanvas = ({
         e.currentTarget.setPointerCapture?.(e.pointerId);
 
         if (annotTool === 'rect') {
-            drawStateRef.current = { kind: 'rect', x1: nx, y1: ny };
+            drawStateRef.current = { kind: 'rect', x1: nx, y1: ny, x2: nx, y2: ny };
             setDraftRect({ x1: nx, y1: ny, x2: nx, y2: ny });
         } else if (annotTool === 'freehand') {
             const pdfPt = screenNormToPdfNorm(nx, ny, rotation);
@@ -461,6 +543,8 @@ const PdfPageCanvas = ({
         const { nx, ny } = getRelativeCoords(e.clientX, e.clientY);
 
         if (state.kind === 'rect') {
+            state.x2 = nx;
+            state.y2 = ny;
             setDraftRect({ x1: state.x1, y1: state.y1, x2: nx, y2: ny });
         } else if (state.kind === 'freehand') {
             const pdfPt = screenNormToPdfNorm(nx, ny, rotation);
@@ -477,11 +561,11 @@ const PdfPageCanvas = ({
         if (!state) return;
         drawStateRef.current = null;
 
-        if (state.kind === 'rect' && draftRect) {
-            const wScreen = Math.abs(draftRect.x2 - draftRect.x1);
-            const hScreen = Math.abs(draftRect.y2 - draftRect.y1);
+        if (state.kind === 'rect') {
+            const wScreen = Math.abs(state.x2 - state.x1);
+            const hScreen = Math.abs(state.y2 - state.y1);
             if (wScreen > 0.015 && hScreen > 0.008) {
-                const box = normalizeRectToPdf(draftRect.x1, draftRect.y1, draftRect.x2, draftRect.y2, rotation);
+                const box = normalizeRectToPdf(state.x1, state.y1, state.x2, state.y2, rotation);
                 onAddAnnotation?.(pageNumber, {
                     id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                     type: 'rect',
@@ -547,11 +631,25 @@ const PdfPageCanvas = ({
         <article
             ref={wrapperRef}
             id={`pv-page-${pageNumber}`}
-            className={`pv-page-frame ${isMatchOnPage ? 'is-search-match' : ''}`}
+            className={`pv-page-frame ${isMatchOnPage ? 'is-search-match' : ''} ${hasPainted ? 'is-painted' : ''}`}
             style={{ width: `${dimensions.width}px`, minHeight: `${dimensions.height}px` }}
             aria-label={`Page ${pageNumber}`}
         >
             <canvas ref={canvasRef} className="pv-page-canvas" />
+            {!hasPainted && isRendering && (
+                <div className="pv-page-loading" aria-hidden="true">
+                    <span className="pv-page-loading-pill">
+                        <RotateCw size={14} className="spin" />
+                        <span>Rendering page {pageNumber}...</span>
+                    </span>
+                </div>
+            )}
+            {pageRenderError && (
+                <div className="pv-page-error">
+                    <AlertCircle size={16} />
+                    <span>Could not render page {pageNumber}</span>
+                </div>
+            )}
             {highlightRects.length > 0 && (
                 <div className="pv-highlight-layer" aria-hidden="true">
                     {highlightRects.map((rect) => {
@@ -739,12 +837,15 @@ const PdfViewer = () => {
     const stageRef = useRef(null);
     const searchInputRef = useRef(null);
     const customMenuRef = useRef(null);
+    const customPopoverRef = useRef(null);
+    const chainPopoverRef = useRef(null);
 
     const touchSwipeRef = useRef(null);
     const pinchRef = useRef({ active: false, startDist: 0, startZoom: 1, liveScale: 1 });
     const lastTapRef = useRef(0);
     const programmaticScrollUntilRef = useRef(0);
     const searchRunIdRef = useRef(0);
+    const activePdfDocRef = useRef(null);
 
     const savedPrefs = useRef(readSavedPrefs());
 
@@ -848,18 +949,25 @@ const PdfViewer = () => {
         const containerW = stageEl?.clientWidth || window.innerWidth;
         const containerH = stageEl?.clientHeight || (window.innerHeight - 84);
         const padX = window.innerWidth <= 640 ? 18 : 48;
-        const padY = window.innerWidth <= 640 ? 22 : 36;
-        setStageSize({
-            width: Math.max(240, containerW - padX),
-            height: Math.max(280, containerH - padY)
+        const padY = window.innerWidth <= 640 ? 22 : 44;
+        const nextW = Math.max(240, Math.round(containerW - padX));
+        const nextH = Math.max(280, Math.round(containerH - padY));
+        setStageSize((prev) => {
+            if (Math.abs(prev.width - nextW) <= 3 && Math.abs(prev.height - nextH) <= 3) {
+                return prev;
+            }
+            return { width: nextW, height: nextH };
         });
     }, []);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         updateStageSize();
+    }, [updateStageSize, pdfDoc, file, showThumbnails]);
+
+    useEffect(() => {
         window.addEventListener('resize', updateStageSize);
         return () => window.removeEventListener('resize', updateStageSize);
-    }, [updateStageSize, file, showThumbnails, showSearchBar]);
+    }, [updateStageSize]);
 
     useEffect(() => {
         const onFsChange = () => {
@@ -872,10 +980,15 @@ const PdfViewer = () => {
     useEffect(() => {
         if (!showCustomizeMenu && !showChainMenu) return undefined;
         const handleOutside = (e) => {
-            if (showCustomizeMenu && customMenuRef.current && !customMenuRef.current.contains(e.target)) {
+            const clickedInsideTrigger = customMenuRef.current && customMenuRef.current.contains(e.target);
+            const clickedInsideCustomPop = customPopoverRef.current && customPopoverRef.current.contains(e.target);
+            const clickedInsideChainBtn = chainMenuRef.current && chainMenuRef.current.contains(e.target);
+            const clickedInsideChainPop = chainPopoverRef.current && chainPopoverRef.current.contains(e.target);
+
+            if (showCustomizeMenu && !clickedInsideTrigger && !clickedInsideCustomPop) {
                 setShowCustomizeMenu(false);
             }
-            if (showChainMenu && chainMenuRef.current && !chainMenuRef.current.contains(e.target)) {
+            if (showChainMenu && !clickedInsideChainBtn && !clickedInsideChainPop) {
                 setShowChainMenu(false);
             }
         };
@@ -938,6 +1051,7 @@ const PdfViewer = () => {
                 if (prev && typeof prev.destroy === 'function') {
                     prev.destroy().catch(() => {});
                 }
+                activePdfDocRef.current = doc;
                 return doc;
             });
             setNumPages(doc.numPages);
@@ -1012,8 +1126,16 @@ const PdfViewer = () => {
                 return;
             }
 
+            if (params.get('shared') === 'invalid') {
+                if (mounted) {
+                    setError('Only valid PDF files up to 100 MB can be opened via Share.');
+                }
+                navigate('/workspace/pdf-viewer', { replace: true });
+                return;
+            }
+
             if (params.get('shared')) {
-                const sharedFile = await consumeSharedPdfFromCache();
+                const sharedFile = await consumeSharedPdfFromCache(params.get('shareKey'));
                 if (mounted && sharedFile) {
                     loadPdfFile(sharedFile);
                 }
@@ -1041,6 +1163,13 @@ const PdfViewer = () => {
             unsubscribe();
         };
     }, [loadPdfFile, location.search, navigate]);
+
+    useEffect(() => () => {
+        if (activePdfDocRef.current && typeof activePdfDocRef.current.destroy === 'function') {
+            activePdfDocRef.current.destroy().catch(() => {});
+            activePdfDocRef.current = null;
+        }
+    }, []);
 
     const handleVisiblePageChange = useCallback((pageNumber) => {
         if (Date.now() < programmaticScrollUntilRef.current) return;
@@ -1363,16 +1492,26 @@ const PdfViewer = () => {
         }
 
         if (e.changedTouches.length === 1 && pdfDoc && !needsPassword) {
-            const now = Date.now();
-            if (now - lastTapRef.current < 260 && !touchSwipeRef.current) {
-                lastTapRef.current = 0;
-                setZoom((z) => (z > 1.15 ? 1 : 1.65));
-                return;
+            const swipeDx = touchSwipeRef.current ? Math.abs(e.changedTouches[0].clientX - touchSwipeRef.current.x) : 0;
+            const swipeDy = touchSwipeRef.current ? Math.abs(e.changedTouches[0].clientY - touchSwipeRef.current.y) : 0;
+            const movedSignificantly = swipeDx > 16 || swipeDy > 16;
+
+            if (!annotateMode && !movedSignificantly) {
+                const now = Date.now();
+                if (now - lastTapRef.current < 260) {
+                    lastTapRef.current = 0;
+                    touchSwipeRef.current = null;
+                    setZoom((z) => (z > 1.15 ? 1 : 1.65));
+                    return;
+                }
+                lastTapRef.current = now;
             }
-            lastTapRef.current = now;
         }
 
-        if (!touchSwipeRef.current || viewMode === 'scroll' || e.changedTouches.length !== 1) return;
+        if (!touchSwipeRef.current || viewMode === 'scroll' || e.changedTouches.length !== 1) {
+            touchSwipeRef.current = null;
+            return;
+        }
         const dx = e.changedTouches[0].clientX - touchSwipeRef.current.x;
         const dy = e.changedTouches[0].clientY - touchSwipeRef.current.y;
         touchSwipeRef.current = null;
@@ -1381,6 +1520,30 @@ const PdfViewer = () => {
             else jumpToPage(currentPage - pageStep);
         }
     };
+
+    const handleCloseDocument = useCallback(() => {
+        setPdfDoc((prev) => {
+            if (prev && typeof prev.destroy === 'function') {
+                prev.destroy().catch(() => {});
+            }
+            activePdfDocRef.current = null;
+            return null;
+        });
+        setFile(null);
+        setNumPages(0);
+        setCurrentPage(1);
+        setNeedsPassword(false);
+        setPasswordInput('');
+        setError(null);
+        setSearchMatches([]);
+        setSearchQuery('');
+        setActiveSearchQuery('');
+        setShowSearchBar(false);
+        setAnnotateMode(false);
+        setAnnotationsByPage({});
+        setResumePromptPage(null);
+        setShowTextModal(false);
+    }, []);
 
     const handleAddAnnotation = useCallback((pageNum, annotation) => {
         setAnnotationsByPage((prev) => ({
@@ -1431,13 +1594,15 @@ const PdfViewer = () => {
         if (total === 0) return file;
 
         const rawBytes = new Uint8Array(await file.arrayBuffer());
-        const flattenedBytes = await flattenAnnotationsToPdfBytes(rawBytes, annotationsByPage);
+        const flattenedBytes = await flattenAnnotationsToPdfBytes(rawBytes, annotationsByPage, {
+            password: passwordInput || ''
+        });
         const baseName = (file.name || 'document.pdf').replace(/\.pdf$/i, '');
         return new File([flattenedBytes], `${baseName}_annotated.pdf`, {
             type: 'application/pdf',
             lastModified: Date.now()
         });
-    }, [file, annotationsByPage]);
+    }, [file, annotationsByPage, passwordInput]);
 
     const handleDownloadCopy = async () => {
         if (!file || exporting) return;
@@ -1461,16 +1626,24 @@ const PdfViewer = () => {
         }
     };
 
-    const handlePrint = () => {
+    const handlePrint = async () => {
         if (!file) return;
-        const url = URL.createObjectURL(file);
-        const printWin = window.open(url, '_blank');
-        if (printWin) {
-            printWin.addEventListener('load', () => {
-                printWin.print();
-            });
+        try {
+            const targetFile = countTotalAnnotations(annotationsByPage) > 0
+                ? (await buildAnnotatedExportFile()) || file
+                : file;
+            const url = URL.createObjectURL(targetFile);
+            const printWin = window.open(url, '_blank');
+            if (printWin) {
+                printWin.addEventListener('load', () => {
+                    printWin.print();
+                });
+            }
+            setTimeout(() => URL.revokeObjectURL(url), 15000);
+        } catch (err) {
+            console.warn('Print preparation failed:', err);
+            setError('Could not prepare annotated PDF for printing.');
         }
-        setTimeout(() => URL.revokeObjectURL(url), 15000);
     };
 
     const handleBack = () => {
@@ -1543,19 +1716,28 @@ const PdfViewer = () => {
             onDrop={handleDrop}
         >
             <SEO
-                title={file ? `${file.name} – PDF Viewer` : 'PDF Viewer – Noteground'}
-                description="View local PDF documents directly inside Noteground with highlighted search, bookmarks, text mode, pinch-to-zoom, and reading themes."
+                title={file ? `${file.name} – PDF Viewer` : 'Free Online PDF Viewer – Read & Annotate PDFs'}
+                description="Open, read, highlight text, add sticky margin notes, and export annotated PDFs privately in your browser on Noteground."
+                canonicalPath="/workspace/pdf-viewer"
+                structuredData={buildToolStructuredData({
+                    name: 'Free Online PDF Viewer – Read & Annotate PDFs',
+                    description: 'Open, read, highlight text, add sticky margin notes, and export annotated PDFs privately in your browser on Noteground.',
+                    path: '/workspace/pdf-viewer'
+                })}
             />
 
             <style>{`
                 .pv-root {
-                    --pv-bg: #eef2f6;
+                    --pv-bg: #f8fafc;
                     --pv-surface: #ffffff;
                     --pv-surface-soft: #f8fafc;
-                    --pv-border: #e2e8f0;
+                    --pv-border: rgba(15, 23, 42, 0.08);
                     --pv-text: #0f172a;
                     --pv-muted: #64748b;
                     --pv-accent: #4f46e5;
+                    --pv-accent-grad: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+                    --pv-depth-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 4px 12px -6px rgba(79, 70, 229, 0.16), inset 0 1px 0 #ffffff;
+                    --pv-depth-inset-lg: inset 0 4px 10px rgba(79, 70, 229, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
                     --pv-hl-bg: rgba(250, 204, 21, 0.42);
                     --pv-hl-active-bg: rgba(249, 115, 22, 0.5);
                     --pv-hl-blend: multiply;
@@ -1596,6 +1778,8 @@ const PdfViewer = () => {
                     --pv-border: #263452;
                     --pv-text: #f1f5f9;
                     --pv-muted: #94a3b8;
+                    --pv-depth-card: 0 12px 28px -14px rgba(2, 6, 23, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+                    --pv-depth-inset-lg: inset 0 4px 12px rgba(2, 6, 23, 0.45);
                     --pv-hl-bg: rgba(250, 204, 21, 0.34);
                     --pv-hl-active-bg: rgba(249, 115, 22, 0.52);
                     --pv-hl-blend: screen;
@@ -1634,19 +1818,29 @@ const PdfViewer = () => {
                     outline-offset: 2px;
                 }
 
-                /* ── Unified Sleek Top Header ── */
+                /* ── Unified Translucent Top Header ── */
                 .pv-header {
                     z-index: 40;
                     background: var(--pv-surface);
                     border-bottom: 1px solid var(--pv-border);
-                    padding: 0.52rem 0.9rem;
+                    padding: calc(env(safe-area-inset-top, 0px) + 0.5rem) 0.9rem 0.52rem;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
                     gap: 0.65rem;
-                    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+                    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
                     flex-shrink: 0;
                     position: relative;
+                }
+
+                .pv-header.pv-header--bare {
+                    background: transparent;
+                    border-bottom: none;
+                    box-shadow: none;
+                    max-width: 1260px;
+                    width: 100%;
+                    margin: 0 auto;
+                    padding: calc(env(safe-area-inset-top, 0px) + 0.8rem) 1rem 0.5rem;
                 }
 
                 .pv-progress-line {
@@ -1654,7 +1848,7 @@ const PdfViewer = () => {
                     left: 0;
                     bottom: 0;
                     height: 2.5px;
-                    background: linear-gradient(90deg, #6366f1, #4f46e5);
+                    background: var(--pv-accent-grad);
                     transition: width 0.2s ease;
                     pointer-events: none;
                 }
@@ -1662,26 +1856,35 @@ const PdfViewer = () => {
                 .pv-header-left {
                     display: flex;
                     align-items: center;
-                    gap: 0.5rem;
+                    gap: 0.48rem;
                     min-width: 0;
-                    flex: 1 1 0;
+                    flex: 1 1 auto;
                 }
 
-                .pv-back-btn {
-                    background: transparent;
+                .pv-bare-back-btn {
+                    width: 30px;
+                    height: 30px;
+                    padding: 0;
                     border: none;
-                    padding: 4px;
+                    border-radius: 999px;
+                    background: transparent;
                     color: var(--pv-text);
-                    display: flex;
+                    display: inline-flex;
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    border-radius: 6px;
                     flex-shrink: 0;
+                    transition: transform 0.16s ease, color 0.16s ease;
                 }
 
-                .pv-back-btn:hover {
+                .pv-bare-back-btn:hover {
                     color: var(--pv-accent);
+                    transform: translateX(-1px);
+                }
+
+                .pv-brand-icon {
+                    color: var(--pv-accent);
+                    flex-shrink: 0;
                 }
 
                 .pv-doc-meta {
@@ -1692,25 +1895,42 @@ const PdfViewer = () => {
 
                 .pv-doc-title {
                     margin: 0;
-                    font-size: 0.88rem;
-                    font-weight: 700;
+                    font-size: 0.96rem;
+                    font-weight: 550;
                     color: var(--pv-text);
+                    letter-spacing: -0.015em;
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
                 }
 
                 .pv-doc-sub {
-                    font-size: 0.69rem;
+                    font-size: 0.68rem;
                     color: var(--pv-muted);
-                    font-weight: 600;
+                    font-weight: 500;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
                 }
 
-                .pv-center-controls {
-                    display: flex;
+                .pv-bare-clear-btn {
+                    display: inline-flex;
                     align-items: center;
-                    gap: 0.35rem;
+                    gap: 0.24rem;
+                    padding: 0.25rem 0.35rem;
+                    border: none;
+                    background: transparent;
+                    color: var(--pv-accent);
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    cursor: pointer;
                     flex-shrink: 0;
+                    transition: opacity 0.16s ease, transform 0.16s ease;
+                }
+
+                .pv-bare-clear-btn:hover {
+                    opacity: 0.8;
+                    transform: translateY(-1px);
                 }
 
                 .pv-tool-group {
@@ -1719,9 +1939,43 @@ const PdfViewer = () => {
                     gap: 2px;
                     background: var(--pv-surface-soft);
                     border: 1px solid var(--pv-border);
-                    border-radius: 9px;
+                    border-radius: 999px;
                     padding: 2px 4px;
-                    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+                }
+
+                .pv-header-cluster {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 2px;
+                    background: var(--pv-surface-soft);
+                    border: 1px solid var(--pv-border);
+                    border-radius: 12px;
+                    padding: 2px;
+                }
+
+                .pv-cluster-btn {
+                    background: transparent;
+                    border: none;
+                    height: 28px;
+                    padding: 0 0.5rem;
+                    border-radius: 9px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.32rem;
+                    color: var(--pv-text);
+                    font-size: 0.73rem;
+                    font-weight: 550;
+                    cursor: pointer;
+                    transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+                    flex-shrink: 0;
+                }
+
+                .pv-cluster-btn:hover:not(:disabled),
+                .pv-cluster-btn.is-active {
+                    background: var(--pv-surface);
+                    color: var(--pv-accent);
+                    box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.1);
                 }
 
                 .pv-tool-btn {
@@ -1729,7 +1983,7 @@ const PdfViewer = () => {
                     border: none;
                     width: 28px;
                     height: 28px;
-                    border-radius: 6px;
+                    border-radius: 999px;
                     display: flex;
                     align-items: center;
                     justify-content: center;
@@ -1754,7 +2008,7 @@ const PdfViewer = () => {
                     align-items: center;
                     gap: 0.25rem;
                     font-size: 0.74rem;
-                    font-weight: 700;
+                    font-weight: 550;
                     color: var(--pv-text);
                     padding: 0 0.25rem;
                 }
@@ -1763,11 +2017,11 @@ const PdfViewer = () => {
                     width: 34px;
                     height: 22px;
                     border: 1px solid var(--pv-border);
-                    border-radius: 5px;
+                    border-radius: 6px;
                     background: var(--pv-surface);
                     color: var(--pv-text);
                     font-size: 0.74rem;
-                    font-weight: 700;
+                    font-weight: 550;
                     text-align: center;
                     padding: 0;
                 }
@@ -1777,11 +2031,11 @@ const PdfViewer = () => {
                     border: none;
                     color: var(--pv-text);
                     font-size: 0.73rem;
-                    font-weight: 700;
+                    font-weight: 550;
                     min-width: 42px;
                     height: 28px;
                     cursor: pointer;
-                    border-radius: 6px;
+                    border-radius: 999px;
                 }
 
                 .pv-zoom-btn:hover {
@@ -1793,8 +2047,8 @@ const PdfViewer = () => {
                     display: flex;
                     align-items: center;
                     justify-content: flex-end;
-                    gap: 0.35rem;
-                    flex: 1 1 0;
+                    gap: 0.42rem;
+                    flex: 0 0 auto;
                     position: relative;
                 }
 
@@ -1821,17 +2075,23 @@ const PdfViewer = () => {
                     justify-content: center;
                 }
 
+                .pv-icon-btn.bare {
+                    border-color: transparent;
+                    background: transparent;
+                }
+
                 .pv-icon-btn:hover:not(:disabled),
                 .pv-icon-btn.is-active {
-                    border-color: var(--pv-accent);
+                    border-color: rgba(79, 70, 229, 0.45);
                     color: var(--pv-accent);
                     background: var(--pv-surface);
                 }
 
                 .pv-icon-btn.primary {
-                    background: var(--pv-accent);
-                    border-color: var(--pv-accent);
+                    background: var(--pv-accent-grad);
+                    border-color: transparent;
                     color: #ffffff;
+                    box-shadow: 0 6px 16px -6px rgba(79, 70, 229, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.24);
                 }
 
                 .pv-icon-btn.primary:hover:not(:disabled) {
@@ -1845,21 +2105,27 @@ const PdfViewer = () => {
                 }
 
                 .pv-customize-popover {
-                    position: absolute;
-                    top: calc(100% + 8px);
-                    right: 0;
-                    width: 298px;
+                    position: fixed;
+                    top: calc(env(safe-area-inset-top, 0px) + 56px);
+                    right: 16px;
+                    width: min(304px, calc(100vw - 24px));
+                    box-sizing: border-box;
                     background: var(--pv-surface);
                     border: 1px solid var(--pv-border);
-                    border-radius: 15px;
-                    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.22);
+                    border-radius: 16px;
+                    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
                     padding: 0.9rem;
-                    z-index: 80;
+                    z-index: 95;
                     display: flex;
                     flex-direction: column;
                     gap: 0.85rem;
                     max-height: calc(100vh - 80px);
                     overflow-y: auto;
+                    overflow-x: hidden;
+                }
+
+                .pv-mobile-actions-grid {
+                    display: none;
                 }
 
                 .pv-pop-header {
@@ -2141,7 +2407,7 @@ const PdfViewer = () => {
                 .pv-annot-note-del {
                     background: transparent;
                     border: none;
-                    color: #b91c1c;
+                    color: #e11d48;
                     padding: 1px;
                     cursor: pointer;
                     flex-shrink: 0;
@@ -2183,7 +2449,7 @@ const PdfViewer = () => {
                     line-height: 1.35;
                 }
 
-                /* ── Workspace Body ── */
+                /* ── Workspace Body & Stage Column ── */
                 .pv-workspace {
                     flex: 1;
                     min-height: 0;
@@ -2192,8 +2458,77 @@ const PdfViewer = () => {
                     overflow: hidden;
                 }
 
+                .pv-stage-col {
+                    flex: 1;
+                    min-width: 0;
+                    min-height: 0;
+                    position: relative;
+                    display: flex;
+                    flex-direction: column;
+                    overflow: hidden;
+                }
+
+                /* Floating Translucent Annotation & Search Docks (No stage reflow) */
+                .pv-floating-dock-top {
+                    position: absolute;
+                    top: 12px;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    z-index: 38;
+                    max-width: calc(100% - 24px);
+                    background: rgba(255, 255, 255, 0.92);
+                    backdrop-filter: blur(16px);
+                    -webkit-backdrop-filter: blur(16px);
+                    border: 1px solid var(--pv-border);
+                    border-radius: 16px;
+                    padding: 0.4rem 0.65rem;
+                    box-shadow: 0 14px 32px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -4px rgba(79, 70, 229, 0.14);
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    flex-wrap: wrap;
+                    justify-content: center;
+                }
+
+                .pv-root.pv-theme-night .pv-floating-dock-top,
+                .pv-root.pv-theme-night .pv-reader-dock {
+                    background: rgba(19, 28, 49, 0.92);
+                }
+
+                /* Floating Bottom Glass Reader Dock */
+                .pv-reader-dock {
+                    position: absolute;
+                    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+                    left: 50%;
+                    transform: translateX(-50%);
+                    z-index: 38;
+                    max-width: calc(100% - 20px);
+                    background: rgba(255, 255, 255, 0.92);
+                    backdrop-filter: blur(16px);
+                    -webkit-backdrop-filter: blur(16px);
+                    border: 1px solid rgba(79, 70, 229, 0.16);
+                    border-radius: 999px;
+                    padding: 0.34rem 0.55rem;
+                    box-shadow: 0 16px 36px -12px rgba(15, 23, 42, 0.2), 0 6px 16px -6px rgba(79, 70, 229, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.32rem;
+                    overflow-x: auto;
+                    scrollbar-width: none;
+                }
+
+                .pv-reader-dock::-webkit-scrollbar { display: none; }
+
+                .pv-dock-divider {
+                    width: 1px;
+                    height: 18px;
+                    background: var(--pv-border);
+                    flex-shrink: 0;
+                    margin: 0 0.1rem;
+                }
+
                 .pv-thumb-sidebar {
-                    width: 184px;
+                    width: 168px;
                     background: var(--pv-surface);
                     border-right: 1px solid var(--pv-border);
                     display: flex;
@@ -2204,9 +2539,12 @@ const PdfViewer = () => {
                 .pv-sidebar-tabs {
                     display: grid;
                     grid-template-columns: 1fr 1fr;
-                    gap: 0.25rem;
-                    padding: 0.5rem 0.5rem 0.35rem;
-                    border-bottom: 1px solid var(--pv-border);
+                    gap: 3px;
+                    margin: 0.55rem 0.5rem 0.4rem;
+                    padding: 3px;
+                    background: var(--pv-surface-soft);
+                    border: 1px solid var(--pv-border);
+                    border-radius: 10px;
                     flex-shrink: 0;
                 }
 
@@ -2214,22 +2552,24 @@ const PdfViewer = () => {
                     background: transparent;
                     border: none;
                     border-radius: 7px;
-                    padding: 0.35rem 0.3rem;
+                    padding: 0.32rem 0.3rem;
                     font-size: 0.7rem;
-                    font-weight: 700;
+                    font-weight: 550;
                     color: var(--pv-muted);
                     cursor: pointer;
+                    transition: all 0.14s ease;
                 }
 
                 .pv-sidebar-tab.is-active {
-                    background: var(--pv-surface-soft);
+                    background: var(--pv-surface);
                     color: var(--pv-accent);
+                    box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.12);
                 }
 
                 .pv-sidebar-list {
                     flex: 1;
                     overflow-y: auto;
-                    padding: 0.6rem 0.55rem;
+                    padding: 0.5rem 0.5rem 1.25rem;
                     display: flex;
                     flex-direction: column;
                     align-items: center;
@@ -2237,7 +2577,7 @@ const PdfViewer = () => {
                 }
 
                 .pv-bookmark-note-box {
-                    padding: 0.5rem;
+                    padding: 0.55rem;
                     border-top: 1px solid var(--pv-border);
                     background: var(--pv-surface-soft);
                     display: flex;
@@ -2249,7 +2589,7 @@ const PdfViewer = () => {
                 .pv-bookmark-note-input {
                     width: 100%;
                     border: 1px solid var(--pv-border);
-                    border-radius: 7px;
+                    border-radius: 8px;
                     background: var(--pv-surface);
                     color: var(--pv-text);
                     padding: 0.35rem 0.45rem;
@@ -2260,14 +2600,14 @@ const PdfViewer = () => {
                     background: transparent;
                     border: 2px solid transparent;
                     border-radius: 10px;
-                    padding: 0.32rem;
+                    padding: 0.3rem;
                     display: flex;
                     flex-direction: column;
                     align-items: center;
                     gap: 0.24rem;
                     cursor: pointer;
                     transition: all 0.14s ease;
-                    max-width: 152px;
+                    max-width: 144px;
                 }
 
                 .pv-thumb-btn:hover {
@@ -2276,15 +2616,39 @@ const PdfViewer = () => {
 
                 .pv-thumb-btn.is-active {
                     border-color: var(--pv-accent);
-                    background: var(--pv-surface-soft);
+                    background: rgba(79, 70, 229, 0.06);
                 }
 
                 .pv-thumb-frame {
                     position: relative;
-                    border-radius: 4px;
+                    border-radius: 0;
                     overflow: hidden;
-                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+                    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
                     background: #ffffff;
+                    width: 122px;
+                    max-width: 100%;
+                    min-height: 78px;
+                }
+
+                .pv-thumb-frame.is-loading {
+                    height: 88px;
+                }
+
+                .pv-sidebar-backdrop {
+                    display: none;
+                }
+
+                .pv-thumb-skeleton {
+                    position: absolute;
+                    inset: 0;
+                    background: linear-gradient(110deg, #f1f5f9 25%, #e2e8f0 45%, #f1f5f9 65%);
+                    background-size: 200% 100%;
+                    animation: pvShimmer 1.3s ease-in-out infinite;
+                }
+
+                @keyframes pvShimmer {
+                    0% { background-position: 180% 0; }
+                    100% { background-position: -20% 0; }
                 }
 
                 .pv-thumb-bookmark {
@@ -2304,19 +2668,28 @@ const PdfViewer = () => {
 
                 .pv-thumb-canvas {
                     display: block;
+                    width: 100%;
+                    max-width: 100%;
+                    height: auto;
+                    opacity: 0;
                     filter: var(--pv-canvas-filter);
+                    transition: opacity 0.18s ease;
+                }
+
+                .pv-thumb-frame.is-ready .pv-thumb-canvas {
+                    opacity: 1;
                 }
 
                 .pv-thumb-num {
                     font-size: 0.68rem;
-                    font-weight: 700;
+                    font-weight: 550;
                     color: var(--pv-muted);
                 }
 
                 .pv-thumb-note {
                     font-size: 0.66rem;
                     color: var(--pv-text);
-                    max-width: 132px;
+                    max-width: 126px;
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
@@ -2330,10 +2703,65 @@ const PdfViewer = () => {
                     flex: 1;
                     min-width: 0;
                     position: relative;
+                    display: flex;
+                    flex-direction: column;
                     overflow: auto;
-                    padding: 1.15rem 0.85rem 3.5rem;
+                    padding: 1.25rem 0.85rem 5.4rem;
                     touch-action: pan-x pan-y;
                     -webkit-overflow-scrolling: touch;
+                }
+
+                .pv-stage.has-top-dock {
+                    padding-top: 4.1rem;
+                }
+
+                .pv-stage.has-two-docks {
+                    padding-top: 7.1rem;
+                }
+
+                .pv-stage.is-empty {
+                    padding: 0.75rem 0.85rem 1.75rem;
+                }
+
+                .pv-page-loading {
+                    position: absolute;
+                    inset: 0;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    background: linear-gradient(110deg, #f8fafc 20%, #eef2ff 48%, #f8fafc 76%);
+                    background-size: 200% 100%;
+                    animation: pvShimmer 1.35s ease-in-out infinite;
+                    z-index: 2;
+                    pointer-events: none;
+                }
+
+                .pv-page-loading-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    padding: 0.48rem 0.85rem;
+                    border-radius: 999px;
+                    background: rgba(255, 255, 255, 0.94);
+                    border: 1px solid rgba(79, 70, 229, 0.18);
+                    color: var(--pv-accent);
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    box-shadow: 0 6px 18px -6px rgba(79, 70, 229, 0.25);
+                }
+
+                .pv-page-error {
+                    position: absolute;
+                    inset: 0;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.4rem;
+                    color: #e11d48;
+                    font-size: 0.8rem;
+                    font-weight: 550;
+                    z-index: 2;
                 }
 
                 .pv-pages-inner {
@@ -2408,20 +2836,21 @@ const PdfViewer = () => {
 
                 /* Floating Resume Pill */
                 .pv-resume-pill {
-                    position: fixed;
-                    bottom: 20px;
+                    position: absolute;
+                    bottom: 68px;
                     left: 50%;
                     transform: translateX(-50%);
-                    z-index: 60;
+                    z-index: 42;
                     background: #0f172a;
                     color: #ffffff;
-                    padding: 0.45rem 0.55rem 0.45rem 0.9rem;
+                    padding: 0.42rem 0.55rem 0.42rem 0.9rem;
                     border-radius: 999px;
                     display: inline-flex;
                     align-items: center;
-                    gap: 0.6rem;
-                    font-size: 0.78rem;
-                    font-weight: 600;
+                    gap: 0.55rem;
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    white-space: nowrap;
                     box-shadow: 0 12px 28px rgba(15, 23, 42, 0.35);
                 }
 
@@ -2509,30 +2938,184 @@ const PdfViewer = () => {
                     z-index: 25;
                 }
 
-                /* Dropzone & Password Card */
+                /* Empty Dropzone, Indigo Depth UI & Password Card */
                 .pv-dropzone-wrap {
-                    flex: 1;
+                    flex: 0 0 auto;
                     width: 100%;
-                    min-height: 100%;
-                    padding: 1.5rem 1rem;
+                    max-width: 680px;
+                    margin: auto;
+                    padding: 1rem 0.5rem 2.25rem;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: stretch;
+                    justify-content: center;
+                    justify-content: safe center;
+                    gap: 1rem;
+                }
+
+                .pv-dropzone {
+                    position: relative;
+                    width: 100%;
+                    height: 164px;
+                    border: 1.5px dashed rgba(79, 70, 229, 0.34);
+                    border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(238, 242, 255) 0%, rgb(224, 231, 255) 52%, rgb(233, 238, 255) 100%);
                     display: flex;
                     flex-direction: column;
                     align-items: center;
                     justify-content: center;
-                    gap: 1.25rem;
+                    text-align: center;
+                    padding: 1.15rem 1.25rem;
+                    cursor: pointer;
+                    box-shadow: var(--pv-depth-inset-lg), 0 12px 26px -16px rgba(79, 70, 229, 0.24);
+                    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+                    overflow: hidden;
+                }
+
+                .pv-root.pv-theme-night .pv-dropzone {
+                    background: linear-gradient(135deg, rgba(30, 41, 74, 0.92) 0%, rgba(23, 32, 60, 0.96) 100%);
+                    border-color: rgba(129, 140, 248, 0.38);
+                }
+
+                .pv-dropzone::before {
+                    content: '';
+                    position: absolute;
+                    inset: 8px;
+                    border-radius: 16px;
+                    border: 1px dashed rgba(79, 70, 229, 0.16);
+                    pointer-events: none;
+                }
+
+                .pv-dropzone.dragging,
+                .pv-dropzone:hover {
+                    transform: translateY(-2px);
+                    border-color: var(--pv-accent);
+                    box-shadow: var(--pv-depth-inset-lg), 0 18px 34px -14px rgba(79, 70, 229, 0.32);
+                }
+
+                .pv-hero-emblem {
+                    position: relative;
+                    width: 82px;
+                    height: 50px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    margin-bottom: 0.65rem;
+                }
+
+                .pv-paper-card {
+                    position: absolute;
+                    width: 32px;
+                    height: 38px;
+                    border-radius: 6px;
+                    background: var(--pv-surface);
+                    border: 1px solid rgba(79, 70, 229, 0.22);
+                    box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+                    padding: 6px 4px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 4px;
+                    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+
+                .pv-paper-back { transform: translate(-18px, 3px) rotate(-13deg); opacity: 0.9; }
+                .pv-paper-front { transform: translate(18px, 3px) rotate(13deg); opacity: 0.94; }
+                .pv-mini-line { display: block; height: 3px; width: 100%; border-radius: 2px; background: rgba(79, 70, 229, 0.22); }
+                .pv-mini-line.short { width: 65%; }
+                .pv-dropzone:hover .pv-paper-back, .pv-dropzone.dragging .pv-paper-back { transform: translate(-22px, 0) rotate(-17deg); }
+                .pv-dropzone:hover .pv-paper-front, .pv-dropzone.dragging .pv-paper-front { transform: translate(22px, 0) rotate(17deg); }
+
+                .pv-dropzone-icon {
+                    position: relative;
+                    z-index: 2;
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 13px;
+                    background: var(--pv-accent-grad);
+                    color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(79, 70, 229, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                }
+
+                .pv-dropzone-title {
+                    font-size: 1rem;
+                    font-weight: 550;
+                    color: var(--pv-text);
+                    margin: 0 0 0.2rem;
+                    line-height: 1.3;
+                    position: relative;
+                    z-index: 2;
+                }
+
+                .pv-dropzone-title span { color: var(--pv-accent); }
+                .pv-dropzone-sub {
+                    font-size: 0.78rem;
+                    font-weight: 450;
+                    color: var(--pv-muted);
+                    margin: 0;
+                    line-height: 1.4;
+                    position: relative;
+                    z-index: 2;
+                }
+
+                .pv-capabilities {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.5rem;
+                    width: 100%;
+                }
+
+                .pv-cap-item {
+                    background: var(--pv-surface);
+                    border: 1px solid var(--pv-border);
+                    border-radius: 12px;
+                    padding: 0.55rem 0.65rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    box-shadow: var(--pv-depth-card);
+                }
+
+                .pv-cap-icon {
+                    color: var(--pv-accent);
+                    display: inline-flex;
+                    flex-shrink: 0;
+                }
+
+                .pv-cap-text { min-width: 0; }
+                .pv-cap-text h3 {
+                    margin: 0;
+                    font-size: 0.74rem;
+                    font-weight: 550;
+                    color: var(--pv-text);
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+
+                .pv-cap-text p {
+                    margin: 0.08rem 0 0;
+                    font-size: 0.65rem;
+                    font-weight: 450;
+                    color: var(--pv-muted);
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
                 }
 
                 .pv-offline-shelf {
                     width: 100%;
-                    max-width: 520px;
                     background: var(--pv-surface);
                     border: 1px solid var(--pv-border);
-                    border-radius: 16px;
-                    padding: 0.9rem;
+                    border-radius: 18px;
+                    padding: 0.85rem;
                     display: flex;
                     flex-direction: column;
-                    gap: 0.65rem;
-                    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+                    gap: 0.55rem;
+                    box-shadow: var(--pv-depth-card);
                 }
 
                 .pv-offline-item {
@@ -2540,8 +3123,8 @@ const PdfViewer = () => {
                     align-items: center;
                     justify-content: space-between;
                     gap: 0.65rem;
-                    padding: 0.55rem 0.7rem;
-                    border-radius: 11px;
+                    padding: 0.55rem 0.72rem;
+                    border-radius: 12px;
                     background: var(--pv-surface-soft);
                     border: 1px solid var(--pv-border);
                 }
@@ -2560,37 +3143,65 @@ const PdfViewer = () => {
                     color: var(--pv-text);
                 }
 
-                .pv-dropzone {
-                    width: 100%;
-                    max-width: 520px;
+                .pv-loading-card {
+                    width: min(360px, 100%);
+                    margin: auto;
                     background: var(--pv-surface);
-                    border-radius: 18px;
-                    border: 2px dashed var(--pv-border);
-                    padding: 2.75rem 1.5rem;
-                    text-align: center;
-                    cursor: pointer;
-                    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-                    transition: all 0.18s ease;
+                    border: 1px solid var(--pv-border);
+                    border-radius: 20px;
+                    padding: 1.5rem 1.25rem;
+                    box-shadow: var(--pv-depth-card);
                     display: flex;
                     flex-direction: column;
                     align-items: center;
                     gap: 0.75rem;
+                    text-align: center;
                 }
 
-                .pv-dropzone.dragging,
-                .pv-dropzone:hover {
-                    border-color: var(--pv-accent);
-                    transform: translateY(-2px);
+                .pv-loading-badge {
+                    width: 46px;
+                    height: 46px;
+                    border-radius: 14px;
+                    background: var(--pv-accent-grad);
+                    color: #ffffff;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    box-shadow: 0 8px 18px -6px rgba(79, 70, 229, 0.42);
                 }
+
+                .pv-loading-bar {
+                    width: 100%;
+                    height: 6px;
+                    border-radius: 999px;
+                    background: rgba(79, 70, 229, 0.14);
+                    overflow: hidden;
+                }
+
+                .pv-loading-bar-fill {
+                    width: 48%;
+                    height: 100%;
+                    border-radius: 999px;
+                    background: var(--pv-accent-grad);
+                    animation: pvLoadSlide 1.15s ease-in-out infinite alternate;
+                }
+
+                @keyframes pvLoadSlide {
+                    0% { transform: translateX(-15%); }
+                    100% { transform: translateX(125%); }
+                }
+
+                .spin { animation: pvSpin 1s linear infinite; }
+                @keyframes pvSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
                 .pv-password-card {
-                    max-width: 380px;
+                    max-width: 400px;
                     width: 100%;
                     background: var(--pv-surface);
-                    border-radius: 14px;
+                    border-radius: 20px;
                     border: 1px solid var(--pv-border);
                     padding: 1.5rem;
-                    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+                    box-shadow: var(--pv-depth-card);
                     display: flex;
                     flex-direction: column;
                     gap: 0.85rem;
@@ -2610,53 +3221,163 @@ const PdfViewer = () => {
 
                 @media (max-width: 1024px) {
                     .pv-header {
-                        flex-wrap: wrap;
-                        row-gap: 0.45rem;
-                        padding: 0.5rem 0.65rem;
+                        padding: calc(env(safe-area-inset-top, 0px) + 0.48rem) 0.65rem 0.48rem;
                     }
-
-                    .pv-header-left {
-                        flex: 1 1 56%;
-                    }
-
-                    .pv-header-actions {
-                        flex: 0 0 auto;
-                    }
-
-                    .pv-center-controls {
-                        order: 3;
-                        width: 100%;
-                        justify-content: center;
-                        padding-top: 0.3rem;
-                        border-top: 1px solid var(--pv-border);
-                        flex-wrap: wrap;
+                    .pv-hide-md {
+                        display: none;
                     }
                 }
 
+                @media (max-width: 768px) {
+                    .pv-dropzone { height: 148px; }
+                    .pv-cap-item { padding: 0.38rem 0.42rem; gap: 0.3rem; }
+                    .pv-cap-text h3 { font-size: 0.66rem; }
+                    .pv-cap-text p { display: none; }
+                }
+
                 @media (max-width: 640px) {
+                    .pv-header:not(.pv-header--bare) .pv-brand-icon {
+                        display: none;
+                    }
+
+                    .pv-header {
+                        gap: 0.35rem;
+                        padding: calc(env(safe-area-inset-top, 0px) + 0.44rem) 0.55rem 0.44rem;
+                    }
+
+                    .pv-header-left {
+                        gap: 0.32rem;
+                    }
+
+                    .pv-header-actions {
+                        gap: 0.28rem;
+                    }
+
+                    .pv-doc-title {
+                        font-size: 0.86rem;
+                    }
+
+                    .pv-doc-sub {
+                        font-size: 0.62rem;
+                    }
+
+                    .pv-header-cluster {
+                        border-radius: 10px;
+                    }
+
+                    .pv-sidebar-backdrop {
+                        display: block;
+                        position: absolute;
+                        inset: 0;
+                        background: rgba(15, 23, 42, 0.32);
+                        backdrop-filter: blur(2px);
+                        z-index: 42;
+                    }
+
                     .pv-thumb-sidebar {
                         position: absolute;
                         top: 0;
                         bottom: 0;
                         left: 0;
-                        z-index: 35;
+                        width: 162px;
+                        z-index: 44;
                         box-shadow: 8px 0 24px rgba(15, 23, 42, 0.18);
                     }
 
                     .pv-hide-sm {
-                        display: none;
+                        display: none !important;
+                    }
+
+                    .pv-cluster-btn {
+                        height: 26px;
+                        padding: 0 0.38rem;
+                    }
+
+                    .pv-icon-btn.primary {
+                        height: 28px;
+                        width: 30px;
+                        padding: 0;
+                        justify-content: center;
+                    }
+
+                    .pv-icon-btn.compact {
+                        width: 28px;
+                        height: 28px;
+                    }
+
+                    .pv-bare-clear-btn {
+                        font-size: 0.72rem;
+                        padding: 0.2rem;
                     }
 
                     .pv-stage {
-                        padding: 0.7rem 0.45rem 2.5rem;
+                        padding: 0.7rem 0.45rem 4.9rem;
+                    }
+
+                    .pv-floating-dock-top {
+                        left: 8px;
+                        right: 8px;
+                        transform: none;
+                        width: calc(100% - 16px);
+                        max-width: none;
+                        padding: 0.36rem 0.48rem;
+                        gap: 0.32rem;
+                    }
+
+                    .pv-search-input {
+                        flex: 1 1 110px;
+                        width: auto;
+                        min-width: 0;
+                    }
+
+                    .pv-reader-dock {
+                        bottom: max(10px, env(safe-area-inset-bottom, 0px));
+                        max-width: calc(100% - 16px);
+                        padding: 0.25rem 0.38rem;
+                        gap: 0.12rem;
+                    }
+
+                    .pv-reader-dock .pv-tool-btn {
+                        width: 25px;
+                        height: 25px;
+                    }
+
+                    .pv-reader-dock .pv-zoom-btn {
+                        min-width: 34px;
+                        height: 25px;
+                        font-size: 0.67rem;
+                        padding: 0 0.15rem;
+                    }
+
+                    .pv-reader-dock .pv-page-jump {
+                        font-size: 0.68rem;
+                        padding: 0 0.1rem;
+                        gap: 0.18rem;
+                    }
+
+                    .pv-reader-dock .pv-page-input {
+                        width: 27px;
+                        height: 20px;
+                        font-size: 0.68rem;
+                    }
+
+                    .pv-dock-divider {
+                        height: 15px;
+                        margin: 0 0.04rem;
+                    }
+
+                    .pv-resume-pill {
+                        bottom: 58px;
+                        font-size: 0.72rem;
+                        padding: 0.34rem 0.5rem 0.34rem 0.75rem;
                     }
 
                     .pv-customize-backdrop {
                         display: block;
                         position: fixed;
                         inset: 0;
-                        background: rgba(15, 23, 42, 0.4);
-                        z-index: 75;
+                        background: rgba(15, 23, 42, 0.44);
+                        z-index: 90;
                     }
 
                     .pv-customize-popover {
@@ -2666,9 +3387,17 @@ const PdfViewer = () => {
                         left: 0;
                         right: 0;
                         width: 100%;
+                        max-width: 100vw;
                         border-radius: 18px 18px 0 0;
-                        padding: 1rem 1rem 1.35rem;
-                        max-height: 78vh;
+                        padding: 1rem 1rem calc(env(safe-area-inset-bottom, 0px) + 1.25rem);
+                        max-height: 82vh;
+                        z-index: 95;
+                    }
+
+                    .pv-mobile-actions-grid {
+                        display: grid;
+                        grid-template-columns: repeat(3, minmax(0, 1fr));
+                        gap: 0.45rem;
                     }
                 }
 
@@ -2697,15 +3426,15 @@ const PdfViewer = () => {
                 }}
             />
 
-            <header className="pv-header" role="banner">
+            <header className={`pv-header ${!file && !loading ? 'pv-header--bare' : ''}`} role="banner">
                 <div className="pv-header-left">
                     <button
                         type="button"
-                        className="pv-back-btn"
+                        className="pv-bare-back-btn"
                         onClick={handleBack}
                         aria-label="Go back"
                     >
-                        <ChevronLeft size={20} strokeWidth={2.4} />
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
 
                     {pdfDoc && !needsPassword && (
@@ -2721,234 +3450,108 @@ const PdfViewer = () => {
                         </button>
                     )}
 
-                    <FileText size={18} style={{ color: 'var(--pv-accent)', flexShrink: 0 }} aria-hidden="true" />
+                    <BookOpen size={18} strokeWidth={2} className="pv-brand-icon" aria-hidden="true" />
                     <div className="pv-doc-meta">
-                        <h1 className="pv-doc-title">{file ? file.name : 'PDF Viewer'}</h1>
-                        <span className="pv-doc-sub">
-                            {file
-                                ? `${numPages || '...'} ${numPages === 1 ? 'page' : 'pages'} · ${formatFileSize(file.size)}`
-                                : 'Open any local PDF offline'}
-                        </span>
+                        <h1 className="pv-doc-title">{file ? file.name : 'PDF Viewer & Annotator'}</h1>
+                        {file && (
+                            <span className="pv-doc-sub">
+                                {`${numPages || '...'} ${numPages === 1 ? 'page' : 'pages'} · ${formatFileSize(file.size)}`}
+                            </span>
+                        )}
                     </div>
                 </div>
 
-                {pdfDoc && !needsPassword && (
-                    <nav className="pv-center-controls" aria-label="Document controls">
-                        <div className="pv-tool-group">
-                            <button
-                                type="button"
-                                className="pv-tool-btn"
-                                onClick={() => jumpToPage(currentPage - pageStep)}
-                                disabled={currentPage <= 1}
-                                aria-label="Previous page"
-                            >
-                                <ChevronLeft size={16} />
-                            </button>
-
-                            <form
-                                className="pv-page-jump"
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    const parsed = parseInt(pageInput, 10);
-                                    if (!Number.isNaN(parsed)) jumpToPage(parsed);
-                                }}
-                            >
-                                <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    className="pv-page-input"
-                                    value={pageInput}
-                                    onChange={(e) => setPageInput(e.target.value)}
-                                    onBlur={() => {
-                                        const parsed = parseInt(pageInput, 10);
-                                        if (!Number.isNaN(parsed)) jumpToPage(parsed);
-                                        else setPageInput(String(currentPage));
-                                    }}
-                                    aria-label="Current page number"
-                                />
-                                <span>/ {numPages}</span>
-                            </form>
-
-                            <button
-                                type="button"
-                                className="pv-tool-btn"
-                                onClick={() => jumpToPage(currentPage + pageStep)}
-                                disabled={currentPage + (isTwoUpDesktop ? 1 : 0) >= numPages}
-                                aria-label="Next page"
-                            >
-                                <ChevronRight size={16} />
-                            </button>
-                        </div>
-
-                        <div className="pv-tool-group">
-                            <button
-                                type="button"
-                                className="pv-tool-btn"
-                                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
-                                disabled={zoom <= 0.5}
-                                aria-label="Zoom out"
-                            >
-                                <ZoomOut size={15} />
-                            </button>
-                            <button
-                                type="button"
-                                className="pv-zoom-btn"
-                                onClick={() => setZoom(1)}
-                                aria-label="Reset zoom to 100%"
-                                title="Reset zoom"
-                            >
-                                {Math.round(zoom * pinchRatio * 100)}%
-                            </button>
-                            <button
-                                type="button"
-                                className="pv-tool-btn"
-                                onClick={() => setZoom((z) => Math.min(3.0, Number((z + 0.15).toFixed(2))))}
-                                disabled={zoom >= 3.0}
-                                aria-label="Zoom in"
-                            >
-                                <ZoomIn size={15} />
-                            </button>
-                        </div>
-
-                        <div className="pv-tool-group">
-                            <button
-                                type="button"
-                                className={`pv-tool-btn ${isCurrentBookmarked ? 'is-active' : ''}`}
-                                onClick={() => toggleBookmark(currentPage)}
-                                aria-label={isCurrentBookmarked ? 'Remove bookmark' : 'Bookmark page'}
-                                title={isCurrentBookmarked ? 'Bookmarked (B)' : 'Bookmark page (B)'}
-                            >
-                                <Bookmark size={14} fill={isCurrentBookmarked ? 'currentColor' : 'none'} />
-                            </button>
-                            <button
-                                type="button"
-                                className="pv-tool-btn"
-                                onClick={openTextView}
-                                aria-label="Read clean extracted text"
-                                title="Readable Text & Copy"
-                            >
-                                <AlignLeft size={15} />
-                            </button>
-                            <button
-                                type="button"
-                                className="pv-tool-btn"
-                                onClick={() => setRotation((r) => (r + 90) % 360)}
-                                aria-label="Rotate clockwise 90 degrees"
-                                title="Rotate (R)"
-                            >
-                                <RotateCw size={14} />
-                            </button>
-                            <button
-                                type="button"
-                                className={`pv-tool-btn ${annotateMode ? 'is-active' : ''}`}
-                                onClick={() => setAnnotateMode((a) => !a)}
-                                aria-label="Annotate & highlight PDF"
-                                aria-expanded={annotateMode}
-                                title="Highlight & Margin Notes"
-                            >
-                                <Highlighter size={14} />
-                                {totalAnnotations > 0 && <span className="pv-annot-badge">{totalAnnotations}</span>}
-                            </button>
-                            <button
-                                type="button"
-                                className={`pv-tool-btn ${showSearchBar ? 'is-active' : ''}`}
-                                onClick={() => {
-                                    setShowSearchBar((s) => {
-                                        const next = !s;
-                                        if (next) setTimeout(() => searchInputRef.current?.focus(), 40);
-                                        return next;
-                                    });
-                                }}
-                                aria-label="Find text in PDF"
-                                aria-expanded={showSearchBar}
-                                title="Search (Ctrl+F)"
-                            >
-                                <Search size={14} />
-                            </button>
-                            <button
-                                type="button"
-                                className="pv-tool-btn pv-hide-sm"
-                                onClick={toggleFullscreen}
-                                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                                title="Fullscreen (F)"
-                            >
-                                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                            </button>
-                        </div>
-                    </nav>
-                )}
-
                 <div className="pv-header-actions" ref={customMenuRef}>
-                    <button
-                        type="button"
-                        className={`pv-icon-btn compact ${showCustomizeMenu ? 'is-active' : ''}`}
-                        onClick={() => setShowCustomizeMenu((s) => !s)}
-                        aria-label="Customize reading view"
-                        aria-expanded={showCustomizeMenu}
-                        title="Customize view"
-                    >
-                        <SlidersHorizontal size={15} />
-                    </button>
-
-                    {file && (
-                        <button
-                            type="button"
-                            className="pv-icon-btn compact pv-hide-sm"
-                            onClick={handlePrint}
-                            aria-label="Print PDF"
-                            title="Print"
-                        >
-                            <Printer size={15} />
-                        </button>
-                    )}
-
-                    <button
-                        type="button"
-                        className="pv-icon-btn"
-                        onClick={() => fileInputRef.current?.click()}
-                    >
-                        <Upload size={14} />
-                        <span className="pv-hide-sm">Open</span>
-                    </button>
-
-                    {file && (
+                    {file ? (
                         <>
-                            <div ref={chainMenuRef} style={{ position: 'relative' }}>
+                            <div className="pv-header-cluster">
                                 <button
                                     type="button"
-                                    className={`pv-icon-btn compact ${showChainMenu ? 'is-active' : ''}`}
-                                    onClick={() => setShowChainMenu((s) => !s)}
-                                    aria-label="Send PDF to another workspace tool"
-                                    aria-expanded={showChainMenu}
-                                    title="Send to another tool"
+                                    className={`pv-cluster-btn ${annotateMode ? 'is-active' : ''}`}
+                                    onClick={() => setAnnotateMode((a) => !a)}
+                                    aria-label="Annotate & highlight PDF"
+                                    aria-expanded={annotateMode}
+                                    title="Highlight & Margin Notes"
                                 >
-                                    <Send size={14} />
-                                    <span className="pv-hide-sm">Send To</span>
+                                    <Highlighter size={14} />
+                                    <span className="pv-hide-md">Annotate</span>
+                                    {totalAnnotations > 0 && <span className="pv-annot-badge">{totalAnnotations}</span>}
                                 </button>
-                                {showChainMenu && (
-                                    <div className="pv-customize-popover" role="dialog" aria-label="Send to tool">
-                                        <div className="pv-pop-header">
-                                            <span>Send {totalAnnotations > 0 ? 'Annotated ' : ''}PDF To</span>
-                                            <button
-                                                type="button"
-                                                className="pv-tool-btn"
-                                                onClick={() => setShowChainMenu(false)}
-                                                aria-label="Close send menu"
-                                            >
-                                                <X size={15} />
-                                            </button>
-                                        </div>
-                                        <ToolChainActions
-                                            currentToolId="pdf-viewer"
-                                            fileCount={1}
-                                            title="Next workflow step"
-                                            onPrepareFiles={async () => {
-                                                const f = await buildAnnotatedExportFile();
-                                                return f ? [f] : [];
-                                            }}
-                                        />
-                                    </div>
-                                )}
+
+                                <button
+                                    type="button"
+                                    className={`pv-cluster-btn ${showSearchBar ? 'is-active' : ''}`}
+                                    onClick={() => {
+                                        setShowSearchBar((s) => {
+                                            const next = !s;
+                                            if (next) setTimeout(() => searchInputRef.current?.focus(), 40);
+                                            return next;
+                                        });
+                                    }}
+                                    aria-label="Find text in PDF"
+                                    aria-expanded={showSearchBar}
+                                    title="Search (Ctrl+F)"
+                                >
+                                    <Search size={14} />
+                                </button>
+
+                                <button
+                                    type="button"
+                                    className={`pv-cluster-btn ${showCustomizeMenu ? 'is-active' : ''}`}
+                                    onClick={() => {
+                                        if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                                            setShowThumbnails(false);
+                                        }
+                                        setShowChainMenu(false);
+                                        setShowCustomizeMenu((s) => !s);
+                                    }}
+                                    aria-label="Customize reading view"
+                                    aria-expanded={showCustomizeMenu}
+                                    title="Customize view"
+                                >
+                                    <SlidersHorizontal size={14} />
+                                </button>
+
+                                <button
+                                    type="button"
+                                    className="pv-cluster-btn pv-hide-sm"
+                                    onClick={handlePrint}
+                                    aria-label="Print PDF"
+                                    title="Print"
+                                >
+                                    <Printer size={14} />
+                                </button>
+
+                                <button
+                                    type="button"
+                                    className="pv-cluster-btn pv-hide-sm"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    aria-label="Open another PDF"
+                                    title="Open another PDF"
+                                >
+                                    <Upload size={14} />
+                                    <span className="pv-hide-md">Open</span>
+                                </button>
+
+                                <div ref={chainMenuRef} className="pv-hide-sm" style={{ position: 'relative' }}>
+                                    <button
+                                        type="button"
+                                        className={`pv-cluster-btn ${showChainMenu ? 'is-active' : ''}`}
+                                        onClick={() => {
+                                            if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                                                setShowThumbnails(false);
+                                            }
+                                            setShowCustomizeMenu(false);
+                                            setShowChainMenu((s) => !s);
+                                        }}
+                                        aria-label="Send PDF to another workspace tool"
+                                        aria-expanded={showChainMenu}
+                                        title="Send to another tool"
+                                    >
+                                        <Send size={14} />
+                                        <span className="pv-hide-md">Send</span>
+                                    </button>
+                                </div>
                             </div>
 
                             <button
@@ -2956,181 +3559,34 @@ const PdfViewer = () => {
                                 className="pv-icon-btn primary"
                                 onClick={handleDownloadCopy}
                                 disabled={exporting}
+                                aria-label="Save PDF"
                             >
                                 <Download size={14} />
                                 <span className="pv-hide-sm">
                                     {exporting ? 'Saving...' : totalAnnotations > 0 ? 'Save Annotated' : 'Save'}
                                 </span>
                             </button>
+
+                            <button
+                                type="button"
+                                className="pv-bare-clear-btn"
+                                onClick={handleCloseDocument}
+                                title="Close current PDF"
+                            >
+                                Clear
+                            </button>
                         </>
-                    )}
-
-                    {showCustomizeMenu && (
-                        <>
-                            <div
-                                className="pv-customize-backdrop"
-                                onClick={() => setShowCustomizeMenu(false)}
-                                aria-hidden="true"
-                            />
-                            <div className="pv-customize-popover" role="dialog" aria-label="Reader customization">
-                                <div className="pv-pop-header">
-                                    <span>Customize Reader</span>
-                                    <button
-                                        type="button"
-                                        className="pv-tool-btn"
-                                        onClick={() => setShowCustomizeMenu(false)}
-                                        aria-label="Close customization menu"
-                                    >
-                                        <X size={15} />
-                                    </button>
-                                </div>
-
-                                <div className="pv-pref-section">
-                                    <span className="pv-pref-label">Reading Theme</span>
-                                    <div className="pv-segmented">
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${theme === 'light' ? 'is-active' : ''}`}
-                                            onClick={() => setTheme('light')}
-                                        >
-                                            <Sun size={12} />
-                                            <span>Light</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${theme === 'sepia' ? 'is-active' : ''}`}
-                                            onClick={() => setTheme('sepia')}
-                                        >
-                                            <BookOpen size={12} />
-                                            <span>Sepia</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${theme === 'contrast' ? 'is-active' : ''}`}
-                                            onClick={() => setTheme('contrast')}
-                                            title="Sharpen faded scans"
-                                        >
-                                            <Contrast size={12} />
-                                            <span>Crisp</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${theme === 'night' ? 'is-active' : ''}`}
-                                            onClick={() => setTheme('night')}
-                                        >
-                                            <Moon size={12} />
-                                            <span>Night</span>
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="pv-pref-section">
-                                    <span className="pv-pref-label">Page Layout</span>
-                                    <div className="pv-segmented three">
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${viewMode === 'scroll' ? 'is-active' : ''}`}
-                                            onClick={() => setViewMode('scroll')}
-                                        >
-                                            <ScrollText size={12} />
-                                            <span>Scroll</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${viewMode === 'single' ? 'is-active' : ''}`}
-                                            onClick={() => setViewMode('single')}
-                                        >
-                                            <BookOpen size={12} />
-                                            <span>Single</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${viewMode === 'double' ? 'is-active' : ''}`}
-                                            onClick={() => setViewMode('double')}
-                                            title="2-page spread on wide screens"
-                                        >
-                                            <Columns size={12} />
-                                            <span>2-Page</span>
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="pv-pref-section">
-                                    <span className="pv-pref-label">Fit Mode</span>
-                                    <div className="pv-segmented two">
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${fitMode === 'width' ? 'is-active' : ''}`}
-                                            onClick={() => { setFitMode('width'); setZoom(1); }}
-                                        >
-                                            <span>Fit Width</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`pv-seg-btn ${fitMode === 'page' ? 'is-active' : ''}`}
-                                            onClick={() => { setFitMode('page'); setZoom(1); }}
-                                        >
-                                            <span>Fit Page</span>
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="pv-pref-section">
-                                    <div className="pv-pref-row">
-                                        <span className="pv-pref-label">Zoom Level</span>
-                                        <span>{Math.round(zoom * 100)}%</span>
-                                    </div>
-                                    <input
-                                        type="range"
-                                        min="0.5"
-                                        max="3"
-                                        step="0.05"
-                                        className="pv-range"
-                                        value={zoom}
-                                        onChange={(e) => setZoom(parseFloat(e.target.value))}
-                                        aria-label="Zoom percentage"
-                                    />
-                                </div>
-
-                                <div className="pv-pref-section">
-                                    <div className="pv-pref-row">
-                                        <span className="pv-pref-label">Page Brightness</span>
-                                        <span>{brightness}%</span>
-                                    </div>
-                                    <input
-                                        type="range"
-                                        min="65"
-                                        max="115"
-                                        step="1"
-                                        className="pv-range"
-                                        value={brightness}
-                                        onChange={(e) => setBrightness(parseInt(e.target.value, 10))}
-                                        aria-label="Page brightness"
-                                    />
-                                </div>
-
-                                <div className="pv-pref-row">
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                                        <Eye size={13} />
-                                        Reading Ruler Guide
-                                    </span>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={readingGuide}
-                                        className={`pv-toggle-btn ${readingGuide ? 'on' : ''}`}
-                                        onClick={() => setReadingGuide((v) => !v)}
-                                        aria-label="Toggle reading ruler guide"
-                                    >
-                                        <span className="pv-toggle-knob" />
-                                    </button>
-                                </div>
-
-                                <div className="pv-shortcuts-hint">
-                                    Pinch or <strong>double-tap</strong> to zoom · <strong>B</strong> bookmark · <strong>Ctrl+F</strong> highlight search
-                                </div>
-                            </div>
-                        </>
+                    ) : (
+                        <button
+                            type="button"
+                            className={`pv-icon-btn compact bare ${showCustomizeMenu ? 'is-active' : ''}`}
+                            onClick={() => setShowCustomizeMenu((s) => !s)}
+                            aria-label="Customize reading view"
+                            aria-expanded={showCustomizeMenu}
+                            title="Customize view"
+                        >
+                            <SlidersHorizontal size={15} />
+                        </button>
                     )}
                 </div>
 
@@ -3139,150 +3595,8 @@ const PdfViewer = () => {
                 )}
             </header>
 
-            {annotateMode && pdfDoc && !needsPassword && (
-                <div className="pv-annot-strip" role="toolbar" aria-label="PDF annotation tools">
-                    <div className="pv-tool-group">
-                        <button
-                            type="button"
-                            className={`pv-tool-btn ${annotTool === 'rect' ? 'is-active' : ''}`}
-                            onClick={() => setAnnotTool('rect')}
-                            aria-label="Highlight rectangle tool"
-                            title="Drag to highlight text area"
-                        >
-                            <Highlighter size={14} />
-                        </button>
-                        <button
-                            type="button"
-                            className={`pv-tool-btn ${annotTool === 'freehand' ? 'is-active' : ''}`}
-                            onClick={() => setAnnotTool('freehand')}
-                            aria-label="Freehand pen tool"
-                            title="Draw freehand underline or mark"
-                        >
-                            <PenTool size={14} />
-                        </button>
-                        <button
-                            type="button"
-                            className={`pv-tool-btn ${annotTool === 'note' ? 'is-active' : ''}`}
-                            onClick={() => setAnnotTool('note')}
-                            aria-label="Margin note tool"
-                            title="Tap page to drop a margin note"
-                        >
-                            <StickyNote size={14} />
-                        </button>
-                    </div>
-
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }} aria-label="Annotation color">
-                        {HIGHLIGHT_COLORS.map((swatch) => (
-                            <button
-                                key={swatch.id}
-                                type="button"
-                                className={`pv-color-swatch ${annotColor === swatch.hex ? 'is-active' : ''}`}
-                                style={{ background: swatch.hex }}
-                                onClick={() => setAnnotColor(swatch.hex)}
-                                aria-label={`Use ${swatch.label} color`}
-                                title={swatch.label}
-                            />
-                        ))}
-                    </div>
-
-                    <div className="pv-tool-group">
-                        <button
-                            type="button"
-                            className="pv-tool-btn"
-                            onClick={handleUndoPageAnnotation}
-                            disabled={currentPageAnnotCount === 0}
-                            aria-label="Undo last annotation on current page"
-                            title="Undo last mark on page"
-                        >
-                            <Undo2 size={14} />
-                        </button>
-                        <button
-                            type="button"
-                            className="pv-tool-btn"
-                            onClick={handleClearPageAnnotations}
-                            disabled={currentPageAnnotCount === 0}
-                            aria-label="Clear annotations on current page"
-                            title="Clear current page marks"
-                        >
-                            <Trash2 size={14} />
-                        </button>
-                    </div>
-
-                    <span className="pv-search-meta">
-                        {annotTool === 'rect'
-                            ? 'Drag to highlight'
-                            : annotTool === 'freehand'
-                                ? 'Draw on page'
-                                : 'Tap anywhere to pin note'}
-                        {totalAnnotations > 0 ? ` · ${totalAnnotations} saved cleanly on Save` : ''}
-                    </span>
-
-                    <button
-                        type="button"
-                        className="pv-tool-btn"
-                        onClick={() => setAnnotateMode(false)}
-                        aria-label="Done annotating"
-                    >
-                        <X size={15} />
-                    </button>
-                </div>
-            )}
-
-            {showSearchBar && pdfDoc && !needsPassword && (
-                <form
-                    className="pv-search-strip"
-                    role="search"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        runSearch(searchQuery);
-                    }}
-                >
-                    <input
-                        ref={searchInputRef}
-                        type="search"
-                        className="pv-search-input"
-                        placeholder="Find & highlight in PDF..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        aria-label="Find and highlight text in PDF"
-                    />
-                    <button type="submit" className="pv-icon-btn" disabled={searching || !searchQuery.trim()}>
-                        {searching ? '...' : 'Find'}
-                    </button>
-                    {activeSearchQuery && !searching && (
-                        searchMatches.length > 0 ? (
-                            <>
-                                <span className="pv-search-meta">
-                                    {activeMatchIdx + 1} of {searchMatches.length}
-                                </span>
-                                <button type="button" className="pv-tool-btn" onClick={() => cycleMatch(-1)} aria-label="Previous match">
-                                    <ChevronLeft size={15} />
-                                </button>
-                                <button type="button" className="pv-tool-btn" onClick={() => cycleMatch(1)} aria-label="Next match">
-                                    <ChevronRight size={15} />
-                                </button>
-                            </>
-                        ) : (
-                            <span className="pv-search-meta">0 matches</span>
-                        )
-                    )}
-                    <button
-                        type="button"
-                        className="pv-tool-btn"
-                        onClick={() => {
-                            setShowSearchBar(false);
-                            setActiveSearchQuery('');
-                            setSearchMatches([]);
-                        }}
-                        aria-label="Close search"
-                    >
-                        <X size={15} />
-                    </button>
-                </form>
-            )}
-
             {error && !needsPassword && (
-                <div role="alert" style={{ margin: '0.75rem auto 0', padding: '0.55rem 0.9rem', borderRadius: '10px', background: '#fef2f2', color: '#dc2626', fontSize: '0.8rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                <div role="alert" style={{ margin: '0.75rem auto 0', padding: '0.55rem 0.9rem', borderRadius: '10px', background: '#fff1f2', color: '#e11d48', fontSize: '0.8rem', fontWeight: 550, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
                     <AlertCircle size={15} />
                     <span>{error}</span>
                 </div>
@@ -3290,7 +3604,13 @@ const PdfViewer = () => {
 
             <div className="pv-workspace">
                 {showThumbnails && pdfDoc && !needsPassword && (
-                    <aside className="pv-thumb-sidebar" aria-label="Page thumbnails and bookmarks">
+                    <>
+                        <div
+                            className="pv-sidebar-backdrop"
+                            onClick={() => setShowThumbnails(false)}
+                            aria-hidden="true"
+                        />
+                        <aside className="pv-thumb-sidebar" aria-label="Page thumbnails and bookmarks">
                         <div className="pv-sidebar-tabs">
                             <button
                                 type="button"
@@ -3345,22 +3665,167 @@ const PdfViewer = () => {
                                 />
                             </div>
                         )}
-                    </aside>
+                        </aside>
+                    </>
                 )}
 
-                <main
-                    id="pv-main-stage"
-                    ref={stageRef}
-                    className="pv-stage"
-                    role="main"
-                    aria-label="PDF document pages"
-                    onMouseMove={(e) => {
-                        if (readingGuide) setGuideY(e.clientY);
-                    }}
-                    onTouchStart={handleTouchStart}
-                    onTouchMove={handleTouchMove}
-                    onTouchEnd={handleTouchEnd}
-                >
+                <div className="pv-stage-col">
+                    {annotateMode && pdfDoc && !needsPassword && (
+                        <div className="pv-floating-dock-top" role="toolbar" aria-label="PDF annotation tools">
+                            <div className="pv-tool-group">
+                                <button
+                                    type="button"
+                                    className={`pv-tool-btn ${annotTool === 'rect' ? 'is-active' : ''}`}
+                                    onClick={() => setAnnotTool('rect')}
+                                    aria-label="Highlight rectangle tool"
+                                    title="Drag to highlight text area"
+                                >
+                                    <Highlighter size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-tool-btn ${annotTool === 'freehand' ? 'is-active' : ''}`}
+                                    onClick={() => setAnnotTool('freehand')}
+                                    aria-label="Freehand pen tool"
+                                    title="Draw freehand underline or mark"
+                                >
+                                    <PenTool size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-tool-btn ${annotTool === 'note' ? 'is-active' : ''}`}
+                                    onClick={() => setAnnotTool('note')}
+                                    aria-label="Margin note tool"
+                                    title="Tap page to drop a margin note"
+                                >
+                                    <StickyNote size={14} />
+                                </button>
+                            </div>
+
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }} aria-label="Annotation color">
+                                {HIGHLIGHT_COLORS.map((swatch) => (
+                                    <button
+                                        key={swatch.id}
+                                        type="button"
+                                        className={`pv-color-swatch ${annotColor === swatch.hex ? 'is-active' : ''}`}
+                                        style={{ background: swatch.hex }}
+                                        onClick={() => setAnnotColor(swatch.hex)}
+                                        aria-label={`Use ${swatch.label} color`}
+                                        title={swatch.label}
+                                    />
+                                ))}
+                            </div>
+
+                            <div className="pv-tool-group">
+                                <button
+                                    type="button"
+                                    className="pv-tool-btn"
+                                    onClick={handleUndoPageAnnotation}
+                                    disabled={currentPageAnnotCount === 0}
+                                    aria-label="Undo last annotation on current page"
+                                    title="Undo last mark on page"
+                                >
+                                    <Undo2 size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="pv-tool-btn"
+                                    onClick={handleClearPageAnnotations}
+                                    disabled={currentPageAnnotCount === 0}
+                                    aria-label="Clear annotations on current page"
+                                    title="Clear current page marks"
+                                >
+                                    <Trash2 size={14} />
+                                </button>
+                            </div>
+
+                            <span className="pv-search-meta pv-hide-sm">
+                                {annotTool === 'rect'
+                                    ? 'Drag to highlight'
+                                    : annotTool === 'freehand'
+                                        ? 'Draw on page'
+                                        : 'Tap page to pin note'}
+                            </span>
+
+                            <button
+                                type="button"
+                                className="pv-tool-btn"
+                                onClick={() => setAnnotateMode(false)}
+                                aria-label="Done annotating"
+                            >
+                                <X size={15} />
+                            </button>
+                        </div>
+                    )}
+
+                    {showSearchBar && pdfDoc && !needsPassword && (
+                        <form
+                            className="pv-floating-dock-top"
+                            style={{ top: annotateMode ? '64px' : '12px' }}
+                            role="search"
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                runSearch(searchQuery);
+                            }}
+                        >
+                            <input
+                                ref={searchInputRef}
+                                type="search"
+                                className="pv-search-input"
+                                placeholder="Find & highlight in PDF..."
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                aria-label="Find and highlight text in PDF"
+                            />
+                            <button type="submit" className="pv-icon-btn" style={{ height: '28px' }} disabled={searching || !searchQuery.trim()}>
+                                {searching ? '...' : 'Find'}
+                            </button>
+                            {activeSearchQuery && !searching && (
+                                searchMatches.length > 0 ? (
+                                    <>
+                                        <span className="pv-search-meta">
+                                            {activeMatchIdx + 1} / {searchMatches.length}
+                                        </span>
+                                        <button type="button" className="pv-tool-btn" onClick={() => cycleMatch(-1)} aria-label="Previous match">
+                                            <ChevronLeft size={15} />
+                                        </button>
+                                        <button type="button" className="pv-tool-btn" onClick={() => cycleMatch(1)} aria-label="Next match">
+                                            <ChevronRight size={15} />
+                                        </button>
+                                    </>
+                                ) : (
+                                    <span className="pv-search-meta">0 matches</span>
+                                )
+                            )}
+                            <button
+                                type="button"
+                                className="pv-tool-btn"
+                                onClick={() => {
+                                    setShowSearchBar(false);
+                                    setActiveSearchQuery('');
+                                    setSearchMatches([]);
+                                }}
+                                aria-label="Close search"
+                            >
+                                <X size={15} />
+                            </button>
+                        </form>
+                    )}
+
+                    <main
+                        id="pv-main-stage"
+                        ref={stageRef}
+                        className={`pv-stage ${!file && !loading ? 'is-empty' : ''} ${(annotateMode && showSearchBar) ? 'has-two-docks' : (annotateMode || showSearchBar) ? 'has-top-dock' : ''}`}
+                        data-allow-pinch="true"
+                        role="main"
+                        aria-label="PDF document pages"
+                        onMouseMove={(e) => {
+                            if (readingGuide) setGuideY(e.clientY);
+                        }}
+                        onTouchStart={handleTouchStart}
+                        onTouchMove={handleTouchMove}
+                        onTouchEnd={handleTouchEnd}
+                    >
                     {readingGuide && pdfDoc && !needsPassword && (
                         <div className="pv-reading-guide" style={{ top: `${Math.max(48, guideY - 18)}px` }} aria-hidden="true" />
                     )}
@@ -3381,7 +3846,7 @@ const PdfViewer = () => {
                                 This PDF is encrypted. Enter its password to view it locally.
                             </p>
                             {error && (
-                                <span style={{ fontSize: '0.76rem', color: '#dc2626', fontWeight: 600 }}>{error}</span>
+                                <span style={{ fontSize: '0.76rem', color: '#e11d48', fontWeight: 550 }}>{error}</span>
                             )}
                             <input
                                 type="password"
@@ -3397,28 +3862,71 @@ const PdfViewer = () => {
                         </form>
                     ) : !file && !loading ? (
                         <div className="pv-dropzone-wrap">
-                            <button
-                                type="button"
+                            <div
+                                role="button"
+                                tabIndex={0}
                                 className={`pv-dropzone ${isDraggingOver ? 'dragging' : ''}`}
                                 onClick={() => fileInputRef.current?.click()}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        fileInputRef.current?.click();
+                                    }
+                                }}
                             >
-                                <Upload size={34} style={{ color: 'var(--pv-accent)' }} />
-                                <span style={{ fontSize: '1.08rem', fontWeight: 700, color: 'var(--pv-text)' }}>
-                                    Drop PDF Here or Browse
-                                </span>
-                                <span style={{ fontSize: '0.82rem', color: 'var(--pv-muted)' }}>
-                                    View device PDFs with highlighted search, bookmarks &amp; reading themes
-                                </span>
-                            </button>
+                                <div className="pv-hero-emblem" aria-hidden="true">
+                                    <span className="pv-paper-card pv-paper-back">
+                                        <span className="pv-mini-line" />
+                                        <span className="pv-mini-line short" />
+                                    </span>
+                                    <span className="pv-paper-card pv-paper-front">
+                                        <span className="pv-mini-line" />
+                                        <span className="pv-mini-line short" />
+                                    </span>
+                                    <span className="pv-dropzone-icon">
+                                        <BookOpen size={20} strokeWidth={2.1} />
+                                    </span>
+                                </div>
+                                <p className="pv-dropzone-title">
+                                    Drop PDF here or <span>browse</span>
+                                </p>
+                                <p className="pv-dropzone-sub">
+                                    Read, highlight text, pin margin notes &amp; save locally
+                                </p>
+                            </div>
+
+                            <div className="pv-capabilities">
+                                <div className="pv-cap-item">
+                                    <span className="pv-cap-icon"><Highlighter size={14} strokeWidth={2} /></span>
+                                    <div className="pv-cap-text">
+                                        <h3>Highlight &amp; Ink</h3>
+                                        <p>Mark passages cleanly</p>
+                                    </div>
+                                </div>
+                                <div className="pv-cap-item">
+                                    <span className="pv-cap-icon"><StickyNote size={14} strokeWidth={2} /></span>
+                                    <div className="pv-cap-text">
+                                        <h3>Margin Notes</h3>
+                                        <p>Pin page reminders</p>
+                                    </div>
+                                </div>
+                                <div className="pv-cap-item">
+                                    <span className="pv-cap-icon"><Sparkles size={14} strokeWidth={2} /></span>
+                                    <div className="pv-cap-text">
+                                        <h3>Reading Themes</h3>
+                                        <p>Light, Sepia &amp; Night</p>
+                                    </div>
+                                </div>
+                            </div>
 
                             {offlineShelf.length > 0 && (
                                 <section className="pv-offline-shelf" aria-label="Saved Offline Notes">
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.76rem', fontWeight: 800, color: 'var(--pv-text)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.76rem', fontWeight: 550, color: 'var(--pv-text)' }}>
                                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
                                             <HardDrive size={14} style={{ color: 'var(--pv-accent)' }} />
                                             Offline Library ({offlineShelf.length})
                                         </span>
-                                        <span style={{ fontSize: '0.68rem', color: 'var(--pv-muted)', fontWeight: 600 }}>Available without internet</span>
+                                        <span style={{ fontSize: '0.68rem', color: 'var(--pv-muted)', fontWeight: 500 }}>Available offline</span>
                                     </div>
 
                                     {offlineShelf.map((item) => (
@@ -3431,10 +3939,10 @@ const PdfViewer = () => {
                                                     if (f) loadPdfFile(f);
                                                 }}
                                             >
-                                                <span style={{ fontSize: '0.82rem', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                <span style={{ fontSize: '0.82rem', fontWeight: 550, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                                     {item.title}
                                                 </span>
-                                                <span style={{ fontSize: '0.68rem', color: 'var(--pv-muted)', fontWeight: 600 }}>
+                                                <span style={{ fontSize: '0.68rem', color: 'var(--pv-muted)', fontWeight: 450 }}>
                                                     {item.subject} · {item.pages || 1} pages · {formatFileSize(item.sizeBytes)}
                                                 </span>
                                             </button>
@@ -3456,8 +3964,16 @@ const PdfViewer = () => {
                             )}
                         </div>
                     ) : loading && !pdfDoc ? (
-                        <div className="pv-dropzone-wrap" style={{ color: 'var(--pv-muted)', fontSize: '0.88rem', fontWeight: 600 }}>
-                            Loading PDF...
+                        <div className="pv-loading-card" role="status" aria-live="polite">
+                            <span className="pv-loading-badge">
+                                <RotateCw size={20} className="spin" />
+                            </span>
+                            <div style={{ fontSize: '0.92rem', fontWeight: 550, color: 'var(--pv-text)' }}>
+                                Opening PDF locally...
+                            </div>
+                            <div className="pv-loading-bar" aria-hidden="true">
+                                <div className="pv-loading-bar-fill" />
+                            </div>
                         </div>
                     ) : (
                         <div
@@ -3489,19 +4005,137 @@ const PdfViewer = () => {
                         </div>
                     )}
                 </main>
-            </div>
 
-            {resumePromptPage && pdfDoc && !needsPassword && (
-                <div className="pv-resume-pill" role="status">
-                    <span>Last viewed Page {resumePromptPage}</span>
-                    <button type="button" className="pv-resume-go" onClick={() => jumpToPage(resumePromptPage)}>
-                        Resume
-                    </button>
-                    <button type="button" className="pv-resume-dismiss" onClick={() => setResumePromptPage(null)} aria-label="Dismiss resume prompt">
-                        <X size={14} />
-                    </button>
-                </div>
-            )}
+                {pdfDoc && !needsPassword && (
+                    <nav className="pv-reader-dock" aria-label="Document controls">
+                        <button
+                            type="button"
+                            className="pv-tool-btn"
+                            onClick={() => jumpToPage(currentPage - pageStep)}
+                            disabled={currentPage <= 1}
+                            aria-label="Previous page"
+                        >
+                            <ChevronLeft size={15} />
+                        </button>
+
+                        <form
+                            className="pv-page-jump"
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                const parsed = parseInt(pageInput, 10);
+                                if (!Number.isNaN(parsed)) jumpToPage(parsed);
+                            }}
+                        >
+                            <input
+                                type="text"
+                                inputMode="numeric"
+                                className="pv-page-input"
+                                value={pageInput}
+                                onChange={(e) => setPageInput(e.target.value)}
+                                onBlur={() => {
+                                    const parsed = parseInt(pageInput, 10);
+                                    if (!Number.isNaN(parsed)) jumpToPage(parsed);
+                                    else setPageInput(String(currentPage));
+                                }}
+                                aria-label="Current page number"
+                            />
+                            <span>/ {numPages}</span>
+                        </form>
+
+                        <button
+                            type="button"
+                            className="pv-tool-btn"
+                            onClick={() => jumpToPage(currentPage + pageStep)}
+                            disabled={currentPage + (isTwoUpDesktop ? 1 : 0) >= numPages}
+                            aria-label="Next page"
+                        >
+                            <ChevronRight size={15} />
+                        </button>
+
+                        <span className="pv-dock-divider" aria-hidden="true" />
+
+                        <button
+                            type="button"
+                            className="pv-tool-btn"
+                            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+                            disabled={zoom <= 0.5}
+                            aria-label="Zoom out"
+                        >
+                            <ZoomOut size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            className="pv-zoom-btn"
+                            onClick={() => setZoom(1)}
+                            aria-label="Reset zoom to 100%"
+                            title="Reset zoom"
+                        >
+                            {Math.round(zoom * pinchRatio * 100)}%
+                        </button>
+                        <button
+                            type="button"
+                            className="pv-tool-btn"
+                            onClick={() => setZoom((z) => Math.min(3.0, Number((z + 0.15).toFixed(2))))}
+                            disabled={zoom >= 3.0}
+                            aria-label="Zoom in"
+                        >
+                            <ZoomIn size={14} />
+                        </button>
+
+                        <span className="pv-dock-divider" aria-hidden="true" />
+
+                        <button
+                            type="button"
+                            className={`pv-tool-btn ${isCurrentBookmarked ? 'is-active' : ''}`}
+                            onClick={() => toggleBookmark(currentPage)}
+                            aria-label={isCurrentBookmarked ? 'Remove bookmark' : 'Bookmark page'}
+                            title={isCurrentBookmarked ? 'Bookmarked (B)' : 'Bookmark page (B)'}
+                        >
+                            <Bookmark size={14} fill={isCurrentBookmarked ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                            type="button"
+                            className="pv-tool-btn"
+                            onClick={openTextView}
+                            aria-label="Read clean extracted text"
+                            title="Readable Text & Copy"
+                        >
+                            <AlignLeft size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            className="pv-tool-btn"
+                            onClick={() => setRotation((r) => (r + 90) % 360)}
+                            aria-label="Rotate clockwise 90 degrees"
+                            title="Rotate (R)"
+                        >
+                            <RotateCw size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            className="pv-tool-btn pv-hide-sm"
+                            onClick={toggleFullscreen}
+                            aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                            title="Fullscreen (F)"
+                        >
+                            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                        </button>
+                    </nav>
+                )}
+
+                {resumePromptPage && pdfDoc && !needsPassword && (
+                    <div className="pv-resume-pill" role="status">
+                        <span>Last viewed Page {resumePromptPage}</span>
+                        <button type="button" className="pv-resume-go" onClick={() => jumpToPage(resumePromptPage)}>
+                            Resume
+                        </button>
+                        <button type="button" className="pv-resume-dismiss" onClick={() => setResumePromptPage(null)} aria-label="Dismiss resume prompt">
+                            <X size={14} />
+                        </button>
+                    </div>
+                )}
+            </div>
+            </div>
 
             {showTextModal && (
                 <div className="pv-text-overlay" onClick={() => setShowTextModal(false)}>
@@ -3563,6 +4197,247 @@ const PdfViewer = () => {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {showCustomizeMenu && (
+                <>
+                    <div
+                        className="pv-customize-backdrop"
+                        onClick={() => setShowCustomizeMenu(false)}
+                        aria-hidden="true"
+                    />
+                    <div ref={customPopoverRef} className="pv-customize-popover" role="dialog" aria-label="Reader customization">
+                        <div className="pv-pop-header">
+                            <span>Customize Reader</span>
+                            <button
+                                type="button"
+                                className="pv-tool-btn"
+                                onClick={() => setShowCustomizeMenu(false)}
+                                aria-label="Close customization menu"
+                            >
+                                <X size={15} />
+                            </button>
+                        </div>
+
+                        {file && (
+                            <div className="pv-mobile-actions-grid">
+                                <button
+                                    type="button"
+                                    className="pv-icon-btn"
+                                    style={{ justifyContent: 'center' }}
+                                    onClick={() => {
+                                        setShowCustomizeMenu(false);
+                                        fileInputRef.current?.click();
+                                    }}
+                                >
+                                    <Upload size={13} />
+                                    <span>Open</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="pv-icon-btn"
+                                    style={{ justifyContent: 'center' }}
+                                    onClick={() => {
+                                        setShowCustomizeMenu(false);
+                                        handlePrint();
+                                    }}
+                                >
+                                    <Printer size={13} />
+                                    <span>Print</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="pv-icon-btn"
+                                    style={{ justifyContent: 'center' }}
+                                    onClick={() => {
+                                        setShowCustomizeMenu(false);
+                                        setShowChainMenu(true);
+                                    }}
+                                >
+                                    <Send size={13} />
+                                    <span>Send To</span>
+                                </button>
+                            </div>
+                        )}
+
+                        <div className="pv-pref-section">
+                            <span className="pv-pref-label">Reading Theme</span>
+                            <div className="pv-segmented">
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${theme === 'light' ? 'is-active' : ''}`}
+                                    onClick={() => setTheme('light')}
+                                >
+                                    <Sun size={12} />
+                                    <span>Light</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${theme === 'sepia' ? 'is-active' : ''}`}
+                                    onClick={() => setTheme('sepia')}
+                                >
+                                    <BookOpen size={12} />
+                                    <span>Sepia</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${theme === 'contrast' ? 'is-active' : ''}`}
+                                    onClick={() => setTheme('contrast')}
+                                    title="Sharpen faded scans"
+                                >
+                                    <Contrast size={12} />
+                                    <span>Crisp</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${theme === 'night' ? 'is-active' : ''}`}
+                                    onClick={() => setTheme('night')}
+                                >
+                                    <Moon size={12} />
+                                    <span>Night</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="pv-pref-section">
+                            <span className="pv-pref-label">Page Layout</span>
+                            <div className="pv-segmented three">
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${viewMode === 'scroll' ? 'is-active' : ''}`}
+                                    onClick={() => setViewMode('scroll')}
+                                >
+                                    <ScrollText size={12} />
+                                    <span>Scroll</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${viewMode === 'single' ? 'is-active' : ''}`}
+                                    onClick={() => setViewMode('single')}
+                                >
+                                    <BookOpen size={12} />
+                                    <span>Single</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${viewMode === 'double' ? 'is-active' : ''}`}
+                                    onClick={() => setViewMode('double')}
+                                    title="2-page spread on wide screens"
+                                >
+                                    <Columns size={12} />
+                                    <span>2-Page</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="pv-pref-section">
+                            <span className="pv-pref-label">Fit Mode</span>
+                            <div className="pv-segmented two">
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${fitMode === 'width' ? 'is-active' : ''}`}
+                                    onClick={() => { setFitMode('width'); setZoom(1); }}
+                                >
+                                    <span>Fit Width</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`pv-seg-btn ${fitMode === 'page' ? 'is-active' : ''}`}
+                                    onClick={() => { setFitMode('page'); setZoom(1); }}
+                                >
+                                    <span>Fit Page</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="pv-pref-section">
+                            <div className="pv-pref-row">
+                                <span className="pv-pref-label">Zoom Level</span>
+                                <span>{Math.round(zoom * 100)}%</span>
+                            </div>
+                            <input
+                                type="range"
+                                min="0.5"
+                                max="3"
+                                step="0.05"
+                                className="pv-range"
+                                value={zoom}
+                                onChange={(e) => setZoom(parseFloat(e.target.value))}
+                                aria-label="Zoom percentage"
+                            />
+                        </div>
+
+                        <div className="pv-pref-section">
+                            <div className="pv-pref-row">
+                                <span className="pv-pref-label">Page Brightness</span>
+                                <span>{brightness}%</span>
+                            </div>
+                            <input
+                                type="range"
+                                min="65"
+                                max="115"
+                                step="1"
+                                className="pv-range"
+                                value={brightness}
+                                onChange={(e) => setBrightness(parseInt(e.target.value, 10))}
+                                aria-label="Page brightness"
+                            />
+                        </div>
+
+                        <div className="pv-pref-row">
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                <Eye size={13} />
+                                Reading Ruler Guide
+                            </span>
+                            <button
+                                type="button"
+                                role="switch"
+                                aria-checked={readingGuide}
+                                className={`pv-toggle-btn ${readingGuide ? 'on' : ''}`}
+                                onClick={() => setReadingGuide((v) => !v)}
+                                aria-label="Toggle reading ruler guide"
+                            >
+                                <span className="pv-toggle-knob" />
+                            </button>
+                        </div>
+
+                        <div className="pv-shortcuts-hint">
+                            Pinch or <strong>double-tap</strong> to zoom · <strong>B</strong> bookmark · <strong>Ctrl+F</strong> highlight search
+                        </div>
+                    </div>
+                </>
+            )}
+
+            {showChainMenu && file && (
+                <>
+                    <div
+                        className="pv-customize-backdrop"
+                        onClick={() => setShowChainMenu(false)}
+                        aria-hidden="true"
+                    />
+                    <div ref={chainPopoverRef} className="pv-customize-popover" role="dialog" aria-label="Send to tool">
+                        <div className="pv-pop-header">
+                            <span>Send {totalAnnotations > 0 ? 'Annotated ' : ''}PDF To</span>
+                            <button
+                                type="button"
+                                className="pv-tool-btn"
+                                onClick={() => setShowChainMenu(false)}
+                                aria-label="Close send menu"
+                            >
+                                <X size={15} />
+                            </button>
+                        </div>
+                        <ToolChainActions
+                            currentToolId="pdf-viewer"
+                            fileCount={1}
+                            title="Next workflow step"
+                            onPrepareFiles={async () => {
+                                const f = await buildAnnotatedExportFile();
+                                return f ? [f] : [];
+                            }}
+                        />
+                    </div>
+                </>
             )}
         </div>
     );

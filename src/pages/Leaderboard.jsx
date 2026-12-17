@@ -1,16 +1,69 @@
 import SEO from '../components/SEO';
-import React, { useEffect, useState, useMemo } from 'react';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 
 import ReactDOM from 'react-dom';
 import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Trophy, Medal, Star, ShieldCheck, Upload, ChevronRight, Award, Zap, TrendingUp, CheckCircle2, User, Lock, Navigation, Crown, BookOpen } from 'lucide-react';
+import { Trophy, Medal, Star, ShieldCheck, Upload, ChevronRight, Award, Zap, TrendingUp, CheckCircle2, User, Lock, Navigation, Crown, BookOpen, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { UniqueLoader } from '../components/Feedback';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { cacheService } from '../services/cacheService';
+import { resolveAvatarSrc } from '../utils/profileAvatars';
+
+const CAREER_TIERS = [
+    {
+        id: 'newbie',
+        label: 'Newbie',
+        req: 0,
+        theme: '#334155',
+        bgGrad: 'linear-gradient(135deg, #475569, #1e293b)',
+        softGrad: 'linear-gradient(135deg, #f8fafc 0%, #eef2f6 52%, #e2e8f0 100%)',
+        accent: '#475569',
+        pulseColor: 'rgba(30,41,59,0.28)',
+        benefit: '5 Starter Credits',
+        Icon: User
+    },
+    {
+        id: 'contributor',
+        label: 'Contributor',
+        req: 5,
+        theme: '#d97706',
+        bgGrad: 'linear-gradient(135deg, #f59e0b, #b45309)',
+        softGrad: 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 52%, #fde68a 100%)',
+        accent: '#d97706',
+        pulseColor: 'rgba(245,158,11,0.25)',
+        benefit: 'Bronze Badge + 1:5 Ratio',
+        Icon: Medal
+    },
+    {
+        id: 'scholar',
+        label: 'Scholar',
+        req: 15,
+        theme: '#4f46e5',
+        bgGrad: 'linear-gradient(135deg, #6366f1, #4338ca)',
+        softGrad: 'linear-gradient(135deg, #eef2ff 0%, #e0e7ff 52%, #ede9fe 100%)',
+        accent: '#4f46e5',
+        pulseColor: 'rgba(99,102,241,0.25)',
+        benefit: 'Silver Badge + 1:10 Ratio',
+        Icon: BookOpen
+    },
+    {
+        id: 'legend',
+        label: 'Legend',
+        req: 50,
+        theme: '#d97706',
+        bgGrad: 'linear-gradient(135deg, #fbbf24, #d97706)',
+        softGrad: 'linear-gradient(135deg, #fefce8 0%, #fef3c7 52%, #fde68a 100%)',
+        accent: '#b45309',
+        pulseColor: 'rgba(245,158,11,0.28)',
+        benefit: 'Gold Badge + Unlimited DLs',
+        Icon: Crown
+    }
+];
 
 const DropdownItem = ({ label, isActive, onClick }) => (
     <motion.div
@@ -18,10 +71,11 @@ const DropdownItem = ({ label, isActive, onClick }) => (
         whileHover={{ x: 5, backgroundColor: isActive ? 'var(--primary)' : 'rgba(0,0,0,0.05)' }}
         whileTap={{ scale: 0.98 }}
         style={{
-            padding: '0.8rem 1rem',
+            padding: '0.42rem 0.75rem',
             borderRadius: 0,
-            fontSize: '0.75rem',
-            fontWeight: '800',
+            fontSize: '0.72rem',
+            fontWeight: '600',
+            lineHeight: 1.25,
             cursor: 'pointer',
             background: isActive ? 'var(--primary)' : 'transparent',
             color: isActive ? '#fff' : 'var(--text-main)',
@@ -73,13 +127,43 @@ const Leaderboard = () => {
     const [subjectFilter, setSubjectFilter] = useState('all');
     const [isSubjectDropdownOpen, setIsSubjectDropdownOpen] = useState(false);
     const [activeTierIdx, setActiveTierIdx] = useState(null);
+    const subjectDropdownRef = useRef(null);
 
     useEffect(() => {
-        const uSub = onSnapshot(collection(db, 'users'), snap => {
+        if (!isSubjectDropdownOpen) return undefined;
+        const handleOutsidePress = (e) => {
+            if (subjectDropdownRef.current && !subjectDropdownRef.current.contains(e.target)) {
+                setIsSubjectDropdownOpen(false);
+            }
+        };
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') setIsSubjectDropdownOpen(false);
+        };
+        document.addEventListener('pointerdown', handleOutsidePress, true);
+        document.addEventListener('mousedown', handleOutsidePress, true);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('pointerdown', handleOutsidePress, true);
+            document.removeEventListener('mousedown', handleOutsidePress, true);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isSubjectDropdownOpen]);
+
+    useEffect(() => {
+        if (activeTierIdx === null) return undefined;
+        const handleEsc = (e) => {
+            if (e.key === 'Escape') setActiveTierIdx(null);
+        };
+        document.addEventListener('keydown', handleEsc);
+        return () => document.removeEventListener('keydown', handleEsc);
+    }, [activeTierIdx]);
+
+    useEffect(() => {
+        const uSub = onSnapshot(collection(db, 'publicProfiles'), snap => {
             const users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
             setRawUsers(users);
             cacheService.set('leaderboard:users', users, 3 * 60 * 1000);
-        }, (err) => console.warn("Leaderboard users fetch failed:", err));
+        }, (err) => console.warn("Leaderboard publicProfiles fetch failed:", err));
 
         const nSub = onSnapshot(collection(db, 'notes'), snap => {
             const notes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -115,15 +199,29 @@ const Leaderboard = () => {
             if (timeFilter === 'month') {
                 const oneMonthAgo = new Date();
                 oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
-                const nDate = n.createdAt?.toDate();
-                if (!nDate || nDate < oneMonthAgo) return false;
+                const nDate = n.createdAt?.toDate ? n.createdAt.toDate() : (n.createdAt ? new Date(n.createdAt) : null);
+                if (!nDate || Number.isNaN(nDate.getTime()) || nDate < oneMonthAgo) return false;
             }
             if (subjectFilter !== 'all' && n.subject?.toLowerCase() !== subjectFilter.toLowerCase()) return false;
             return true;
         });
 
-        // Anti-spam rule: Exclude users with 5+ reports completely
-        const activeUsers = rawUsers.filter(u => u.reports === undefined || u.reports < 5);
+        // Merge publicProfiles with non-PII note uploader metadata so legacy contributors remain visible during migration
+        const profilesById = new Map(rawUsers.map(u => [u.id, u]));
+        for (const n of filteredNotes) {
+            if (n.uploadedBy && !profilesById.has(n.uploadedBy)) {
+                profilesById.set(n.uploadedBy, {
+                    id: n.uploadedBy,
+                    name: n.userName || 'Student',
+                    photoURL: n.userPhoto || ''
+                });
+            }
+        }
+
+        // Anti-spam rule: Exclude suspended contributors completely
+        const activeUsers = Array.from(profilesById.values()).filter(
+            u => u.suspended !== true && (u.reports === undefined || u.reports < 5)
+        );
 
         const mapped = activeUsers.map(u => {
             const uNotes = filteredNotes.filter(n => n.uploadedBy === u.id);
@@ -178,7 +276,19 @@ const Leaderboard = () => {
             paddingBottom: '2rem',
             minHeight: '100%'
         }}>
-            <SEO title="Leaderboard – Top Note Contributors" description="See who tops the Noteground leaderboard. Discover the most prolific and highest-rated academic note contributors ranked by uploads, downloads, and community ratings." />
+            <SEO
+                title="Leaderboard – Top Note Contributors"
+                description="See who tops the Noteground leaderboard. Discover top student note contributors ranked by uploads, downloads, and community ratings."
+                canonicalPath="/rank"
+                structuredData={[
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'WebPage',
+                        name: 'Leaderboard – Top Note Contributors | Noteground',
+                        url: 'https://noteground.in/rank'
+                    }
+                ]}
+            />
             <style>
                 {`
                 .skeleton { 
@@ -202,25 +312,15 @@ const Leaderboard = () => {
             </style>
 
             {/* Header Section */}
-            <section style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.1rem', marginTop: '0.5rem' }}>
-                <div style={{ width: '42px', height: '42px', flexShrink: 0, background: '#fffbeb', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 14px rgba(245,158,11,0.2)' }}>
-                    <Trophy size={20} color="#f59e0b" />
-                </div>
-                <div>
-                    <h1 style={{ fontSize: '1.4rem', fontWeight: '900', letterSpacing: '-0.5px', margin: 0 }}>Hall of Fame</h1>
-                    <p style={{ color: 'var(--text-muted)', fontSize: '0.78rem', margin: 0, fontWeight: '500' }}>Top contributors who fuel the community.</p>
-                </div>
+            <section className="hall-of-fame-header" style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginBottom: '0.95rem', marginTop: '0.5rem' }}>
+                <Trophy size={18} strokeWidth={2.2} color="#f59e0b" style={{ flexShrink: 0 }} />
+                <h1 style={{ fontSize: '1.12rem', fontWeight: '650', letterSpacing: '-0.3px', margin: 0 }}>Hall of Fame</h1>
             </section>
 
             {/* The Linear Quest: Medal Roadmap UI */}
             {currentUser && (() => {
                 const uploads = currentUserStats?.totalUploads || 0;
-                const tiers = [
-                    { id: 'newbie', label: 'Newbie', req: 0, theme: '#334155', bgGrad: 'linear-gradient(135deg, #475569, #1e293b)', pulseColor: 'rgba(30,41,59,0.5)', benefit: '5 Starter Credits', Icon: User },
-                    { id: 'contributor', label: 'Contributor', req: 5, theme: '#d97706', bgGrad: 'linear-gradient(135deg, #f59e0b, #b45309)', pulseColor: 'rgba(245,158,11,0.2)', benefit: 'Bronze Badge + 1:5 Ratio', Icon: Medal },
-                    { id: 'scholar', label: 'Scholar', req: 15, theme: '#94a3b8', bgGrad: 'linear-gradient(135deg, #cbd5e1, #94a3b8)', pulseColor: 'rgba(148,163,184,0.3)', benefit: 'Silver Badge + 1:10 Ratio', Icon: BookOpen },
-                    { id: 'legend', label: 'Legend', req: 50, theme: '#fbbf24', bgGrad: 'linear-gradient(135deg, #fbbf24, #d97706)', pulseColor: 'rgba(251,191,36,0.2)', benefit: 'Gold Badge + Unlimited DLs', Icon: Crown }
-                ];
+                const tiers = CAREER_TIERS;
 
                 let currentTierIndex = 0;
                 if (uploads >= 50) currentTierIndex = 3;
@@ -248,16 +348,14 @@ const Leaderboard = () => {
                         </div>
 
                         {/* Header row: icon + text + button inline */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.85rem', position: 'relative', zIndex: 11 }}>
-                            <div style={{ minWidth: '32px', height: '32px', borderRadius: '50%', background: '#eef2f6', boxShadow: '5px 5px 10px #d1d5d9, -5px -5px 10px #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                <Navigation size={15} color="#f59e0b" />
-                            </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.8rem', position: 'relative', zIndex: 11 }}>
+                            <Navigation size={15} strokeWidth={2.2} color="#f59e0b" style={{ flexShrink: 0 }} />
                             <div style={{ flex: 1 }}>
-                                <h2 style={{ fontSize: '1rem', fontWeight: '900', color: '#1e293b', letterSpacing: '-0.3px', lineHeight: 1.2, margin: 0 }}>The Path to Legend</h2>
-                                <p style={{ color: '#64748b', fontSize: '0.68rem', fontWeight: '600', margin: 0, lineHeight: 1.3 }}>Complete your career path to unlock ultimate features.</p>
+                                <h2 style={{ fontSize: '0.88rem', fontWeight: '650', color: '#1e293b', letterSpacing: '-0.2px', lineHeight: 1.2, margin: 0 }}>The Path to Legend</h2>
+                                <p style={{ color: '#64748b', fontSize: '0.64rem', fontWeight: '450', margin: '1px 0 0', lineHeight: 1.3 }}>Complete your career path to unlock ultimate features.</p>
                             </div>
-                            <button onClick={() => navigate('/upload')} style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#eef2f6', padding: '0.5rem 1rem', fontSize: '0.68rem', borderRadius: '50px', cursor: 'pointer', border: 'none', color: '#f59e0b', fontWeight: '800', boxShadow: 'inset 4px 4px 8px #d1d5d9, inset -4px -4px 8px #ffffff', transition: 'all 0.2s', textTransform: 'uppercase', letterSpacing: '0.5px', flexShrink: 0 }}>
-                                <Upload size={13} /> Boost Rank
+                            <button onClick={() => navigate('/upload')} style={{ display: 'flex', alignItems: 'center', gap: '5px', background: '#eef2f6', padding: '0.42rem 0.85rem', fontSize: '0.64rem', borderRadius: '50px', cursor: 'pointer', border: 'none', color: '#d97706', fontWeight: '600', boxShadow: 'inset 3px 3px 6px #d1d5d9, inset -3px -3px 6px #ffffff', transition: 'all 0.2s', textTransform: 'uppercase', letterSpacing: '0.4px', flexShrink: 0 }}>
+                                <Upload size={12} /> Boost Rank
                             </button>
                         </div>
 
@@ -293,7 +391,19 @@ const Leaderboard = () => {
                                     const xPos = `${12.5 + idx * 25}%`;
 
                                     return (
-                                        <div key={tier.id} onClick={() => setActiveTierIdx(activeTierIdx === idx ? null : idx)} style={{ position: 'absolute', left: xPos, top: yPos, transform: 'translate(-50%, -50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', zIndex: activeTierIdx === idx ? 50 : 10 }}>
+                                        <div
+                                            key={tier.id}
+                                            role="button"
+                                            tabIndex={0}
+                                            onClick={() => setActiveTierIdx(activeTierIdx === idx ? null : idx)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    setActiveTierIdx(activeTierIdx === idx ? null : idx);
+                                                }
+                                            }}
+                                            style={{ position: 'absolute', left: xPos, top: yPos, transform: 'translate(-50%, -50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', zIndex: activeTierIdx === idx ? 50 : 10, touchAction: 'manipulation' }}
+                                        >
                                             {/* Neumorphic Node */}
                                             <div style={{
                                                 width: '42px', height: '42px',
@@ -321,10 +431,10 @@ const Leaderboard = () => {
 
                                             {/* Floating Label */}
                                             <div style={{ position: 'absolute', top: '100%', textAlign: 'center', marginTop: '0.05rem', width: '80px' }}>
-                                                <h4 style={{ fontSize: '0.62rem', fontWeight: '900', color: isCompleted ? '#1e293b' : '#64748b', transition: 'all 0.3s', margin: 0 }}>
+                                                <h4 style={{ fontSize: '0.6rem', fontWeight: '600', color: isCompleted ? '#1e293b' : '#64748b', transition: 'all 0.3s', margin: 0 }}>
                                                     {tier.label}
                                                 </h4>
-                                                <p style={{ fontSize: '0.55rem', fontWeight: '800', color: '#94a3b8', margin: 0 }}>
+                                                <p style={{ fontSize: '0.52rem', fontWeight: '500', color: '#94a3b8', margin: 0 }}>
                                                     {isLocked ? `${uploads}/${tier.req}` : `${tier.req} ups`}
                                                 </p>
                                             </div>
@@ -346,20 +456,30 @@ const Leaderboard = () => {
                     {/* Filters Toolbar */}
                     <div className="soft-card filters-toolbar" style={{ padding: '0.75rem', display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', position: 'relative', zIndex: 1000, overflow: 'visible', borderRadius: 0 }}>
                         <div className="time-filters" style={{ display: 'flex', gap: '0.4rem', background: 'var(--bg-main)', padding: '0.35rem', borderRadius: 0, boxShadow: 'var(--shadow-inset)', flexShrink: 0 }}>
-                            <button onClick={() => setTimeFilter('all')} style={{ padding: '0.5rem 1.1rem', borderRadius: 0, fontSize: '0.75rem', fontWeight: '800', background: timeFilter === 'all' ? 'var(--primary)' : 'transparent', color: timeFilter === 'all' ? '#fff' : 'var(--text-muted)', border: 'none', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)' }}>All Time</button>
-                            <button onClick={() => setTimeFilter('month')} style={{ padding: '0.5rem 1.1rem', borderRadius: 0, fontSize: '0.75rem', fontWeight: '800', background: timeFilter === 'month' ? 'var(--primary)' : 'transparent', color: timeFilter === 'month' ? '#fff' : 'var(--text-muted)', border: 'none', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)' }}>This Month</button>
+                            <button onClick={() => setTimeFilter('all')} style={{ padding: '0.46rem 1rem', borderRadius: 0, fontSize: '0.72rem', fontWeight: '600', background: timeFilter === 'all' ? 'var(--primary)' : 'transparent', color: timeFilter === 'all' ? '#fff' : 'var(--text-muted)', border: 'none', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)' }}>All Time</button>
+                            <button onClick={() => setTimeFilter('month')} style={{ padding: '0.46rem 1rem', borderRadius: 0, fontSize: '0.72rem', fontWeight: '600', background: timeFilter === 'month' ? 'var(--primary)' : 'transparent', color: timeFilter === 'month' ? '#fff' : 'var(--text-muted)', border: 'none', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)' }}>This Month</button>
                         </div>
 
-                        <div className="subject-dropdown-container" style={{ position: 'relative', flex: 1, minWidth: '160px' }}>
+                        <div ref={subjectDropdownRef} className="subject-dropdown-container" style={{ position: 'relative', flex: 1, minWidth: '160px' }}>
                             <div
                                 className="subject-button"
-                                onClick={() => setIsSubjectDropdownOpen(!isSubjectDropdownOpen)}
+                                role="button"
+                                tabIndex={0}
+                                aria-haspopup="listbox"
+                                aria-expanded={isSubjectDropdownOpen}
+                                onClick={() => setIsSubjectDropdownOpen(prev => !prev)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        setIsSubjectDropdownOpen(prev => !prev);
+                                    }
+                                }}
                                 style={{
                                     width: '100%',
-                                    padding: '0.75rem 1.25rem',
+                                    padding: '0.7rem 1.15rem',
                                     borderRadius: 0,
-                                    fontSize: '0.75rem',
-                                    fontWeight: '800',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '600',
                                     background: 'var(--bg-main)',
                                     color: 'var(--text-main)',
                                     boxShadow: 'var(--shadow-dark), var(--shadow-light)',
@@ -392,12 +512,9 @@ const Leaderboard = () => {
 
                             <AnimatePresence>
                                 {isSubjectDropdownOpen && (
-                                    <>
-                                        <div
-                                            style={{ position: 'fixed', inset: 0, zIndex: 998 }}
-                                            onClick={() => setIsSubjectDropdownOpen(false)}
-                                        />
-                                        <motion.div
+                                    <motion.div
+                                            role="listbox"
+                                            aria-label="Subject Filter Options"
                                             initial={{ opacity: 0, y: 10, scale: 0.95 }}
                                             animate={{ opacity: 1, y: 0, scale: 1 }}
                                             exit={{ opacity: 0, y: 10, scale: 0.95 }}
@@ -415,10 +532,10 @@ const Leaderboard = () => {
                                                 zIndex: 999,
                                                 maxHeight: '320px',
                                                 overflowY: 'auto',
-                                                padding: '0.6rem',
+                                                padding: '0.35rem',
                                                 display: 'flex',
                                                 flexDirection: 'column',
-                                                gap: '4px'
+                                                gap: '1px'
                                             }}
                                         >
                                             <DropdownItem
@@ -435,7 +552,6 @@ const Leaderboard = () => {
                                                 />
                                             ))}
                                         </motion.div>
-                                    </>
                                 )}
                             </AnimatePresence>
                         </div>
@@ -445,7 +561,7 @@ const Leaderboard = () => {
                     <div className="soft-card" style={{ overflow: 'hidden', borderRadius: 0, minHeight: '400px' }}>
                         {loading ? (
                             <div>
-                                <div className="rank-table-row" style={{ display: 'grid', gridTemplateColumns: '50px 2.5fr 1fr 1fr', padding: '1rem 1.25rem', borderBottom: '2px solid rgba(0,0,0,0.03)', fontSize: '0.65rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                <div className="rank-table-row" style={{ display: 'grid', gridTemplateColumns: '50px 2.5fr 1fr 1fr', padding: '0.85rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.04)', fontSize: '0.62rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                                     <div>Rank</div>
                                     <div>Contributor</div>
                                     <div style={{ textAlign: 'center' }}>Uploads</div>
@@ -455,12 +571,12 @@ const Leaderboard = () => {
                             </div>
                         ) : globalStats.length === 0 ? (
                             <div style={{ padding: '4rem 1rem', textAlign: 'center' }}>
-                                <h3 style={{ fontWeight: '900', fontSize: '1.25rem' }}>No data available</h3>
-                                <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem' }}>Be the first to upload and claim the #1 spot!</p>
+                                <h3 style={{ fontWeight: '650', fontSize: '1.05rem' }}>No data available</h3>
+                                <p style={{ color: 'var(--text-muted)', marginTop: '0.4rem', fontSize: '0.8rem' }}>Be the first to upload and claim the #1 spot!</p>
                             </div>
                         ) : (
                             <div>                                 {/* Data Columns Header Row */}
-                                <div className="rank-table-row" style={{ display: 'grid', gridTemplateColumns: '50px 2.5fr 1fr 1fr', padding: '1rem 1.25rem', borderBottom: '2px solid rgba(0,0,0,0.03)', fontSize: '0.65rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                <div className="rank-table-row" style={{ display: 'grid', gridTemplateColumns: '50px 2.5fr 1fr 1fr', padding: '0.85rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.04)', fontSize: '0.62rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                                     <div>Rank</div>
                                     <div>Contributor</div>
                                     <div style={{ textAlign: 'center' }}>Uploads</div>
@@ -502,51 +618,57 @@ const Leaderboard = () => {
                                                         <BIcon size={16} strokeWidth={2.5} />
                                                     </div>
                                                 ) : (
-                                                    <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '900', fontSize: '0.8rem' }}>
+                                                    <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '650', fontSize: '0.74rem' }}>
                                                         {i + 1}
                                                     </div>
                                                 )}
                                             </div>
                                             {/* Contributor Identity */}
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
-                                                <div style={{ width: '34px', height: '34px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '900', color: 'var(--primary)', flexShrink: 0, overflow: 'hidden' }}>
+                                                <div style={{ width: '34px', height: '34px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-dark), var(--shadow-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '650', color: 'var(--primary)', flexShrink: 0, overflow: 'hidden' }}>
                                                     {u.photoURL ? (
-                                                        <img src={u.photoURL} alt={`${u.name || 'User'}'s profile picture`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                        <img src={resolveAvatarSrc(u.photoURL)} alt={`${u.name || 'User'}'s profile picture`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                                     ) : (
-                                                        u.name?.[0].toUpperCase() || '?'
+                                                        u.name?.[0]?.toUpperCase() || '?'
                                                     )}
                                                 </div>
                                                 <div style={{ minWidth: 0 }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                                                        <p style={{ fontWeight: '800', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{u.name}</p>
-                                                        {currentUser?.uid === u.id && <span style={{ background: 'linear-gradient(135deg, var(--primary), #444)', color: '#fff', fontSize: '0.5rem', padding: '1px 6px', borderRadius: '50px', fontWeight: '900', letterSpacing: '0.5px' }}>YOU</span>}
+                                                        <p style={{ fontWeight: '600', fontSize: '0.76rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', margin: 0 }}>{u.name}</p>
+                                                        {currentUser?.uid === u.id && <span style={{ background: 'linear-gradient(135deg, var(--primary), #444)', color: '#fff', fontSize: '0.5rem', padding: '1px 6px', borderRadius: '50px', fontWeight: '650', letterSpacing: '0.4px' }}>YOU</span>}
                                                     </div>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '1px' }}>
                                                         {u.isVerifiedContrib && (
-                                                            <>
-                                                                <VerifiedBadge size={10} />
-                                                                <span style={{ fontSize: '0.65rem', fontWeight: '800', color: '#10b981' }}>Verified</span>
-                                                            </>
+                                                            <span
+                                                                title="Verified Contributor: 90%+ of this contributor's uploaded notes have passed moderator readability and guideline checks."
+                                                                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                                                            >
+                                                                <VerifiedBadge
+                                                                    size={10}
+                                                                    title="Verified Contributor: 90%+ of uploads passed moderator checks."
+                                                                />
+                                                                <span style={{ fontSize: '0.62rem', fontWeight: '550', color: '#10b981' }}>Verified Contributor</span>
+                                                            </span>
                                                         )}
                                                         {u.totalDownloads > 20 && (
                                                             <span style={{
                                                                 display: 'flex', alignItems: 'center', gap: '3px',
-                                                                color: '#fff', fontSize: '0.55rem', fontWeight: '900',
+                                                                color: '#fff', fontSize: '0.54rem', fontWeight: '650',
                                                                 background: 'linear-gradient(135deg, #f59e0b, #d97706)',
                                                                 padding: '1px 6px', borderRadius: '50px'
                                                             }}>
-                                                                <TrendingUp size={8} strokeWidth={3} /> Impact
+                                                                <TrendingUp size={8} strokeWidth={2.5} /> Impact
                                                             </span>
                                                         )}
                                                     </div>
                                                 </div>
                                             </div>
                                             {/* Verified/Total Uploads */}
-                                            <div style={{ textAlign: 'center', fontWeight: '900', fontSize: '1rem', color: 'var(--primary)' }}>
+                                            <div style={{ textAlign: 'center', fontWeight: '650', fontSize: '0.88rem', color: 'var(--primary)' }}>
                                                 {u.totalUploads}
                                             </div>
                                             {/* Average Aggregated Rating */}
-                                            <div style={{ textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', color: '#f59e0b', fontWeight: '800', fontSize: '0.8rem' }}>
+                                            <div style={{ textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', color: '#f59e0b', fontWeight: '600', fontSize: '0.74rem' }}>
                                                 <Star size={12} fill={u.avgRating > 0 ? "currentColor" : "none"} /> {u.avgRating > 0 ? u.avgRating : '-'}
                                             </div>
                                         </div>
@@ -564,235 +686,245 @@ const Leaderboard = () => {
                     {!currentUser && (
                         <div className="soft-card" style={{ padding: '1.5rem', textAlign: 'center' }}>
                             <User size={32} color="var(--primary)" style={{ margin: '0 auto 1rem' }} />
-                            <h3 style={{ fontSize: '1.1rem', fontWeight: '900' }}>Guest Explorer</h3>
-                            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: '0.5rem 0 1rem', fontWeight: '500' }}>Login to see your rank and start compiling community impact.</p>
-                            <button onClick={() => navigate('/login')} className="btn-pill btn-dark" style={{ width: '100%', justifyContent: 'center', padding: '0.75rem' }}>Login to Compete</button>
+                            <h3 style={{ fontSize: '0.96rem', fontWeight: '650' }}>Guest Explorer</h3>
+                            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '0.5rem 0 1rem', fontWeight: '450' }}>Login to see your rank and start compiling community impact.</p>
+                            <button onClick={() => navigate('/login')} className="btn-pill btn-dark" style={{ width: '100%', justifyContent: 'center', padding: '0.7rem', fontSize: '0.8rem', fontWeight: '600' }}>Login to Compete</button>
                         </div>
                     )}
 
 
                     {/* Global Community Impact Stats Widget */}
-                    <div className="soft-card" style={{ padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                        <div style={{ width: '46px', height: '46px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981', flexShrink: 0 }}>
-                            <ShieldCheck size={22} />
+                    <div className="soft-card" style={{ padding: '1.15rem', display: 'flex', alignItems: 'center', gap: '0.9rem' }}>
+                        <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981', flexShrink: 0 }}>
+                            <ShieldCheck size={19} />
                         </div>
                         <div>
-                            <span style={{ display: 'block', fontSize: '1.5rem', fontWeight: '900', lineHeight: 1 }}>{totalCommunityUploads.toLocaleString()}+</span>
-                            <span style={{ fontSize: '0.7rem', fontWeight: '800', textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.5px' }}>Notes Shared Globally</span>
+                            <span style={{ display: 'block', fontSize: '1.25rem', fontWeight: '700', lineHeight: 1.1 }}>{totalCommunityUploads.toLocaleString()}+</span>
+                            <span style={{ fontSize: '0.64rem', fontWeight: '600', textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.5px' }}>Notes Shared Globally</span>
                         </div>
                     </div>
                 </motion.aside>
             </div>
-            {/* ── Tier Detail Modal — portalled into document.body, always centered in true viewport ── */}
+            {/* ── Tier Detail Modal — portalled into document.body, GPU-smooth transition & modern light UI ── */}
             {typeof document !== 'undefined' && ReactDOM.createPortal(
                 <AnimatePresence>
                     {activeTierIdx !== null && (() => {
-                        const tiers = [
-                            { id: 'newbie', label: 'Newbie', req: 0, theme: '#334155', bgGrad: 'linear-gradient(135deg, #475569, #1e293b)', pulseColor: 'rgba(30,41,59,0.5)', benefit: '5 Starter Credits', Icon: User },
-                            { id: 'contributor', label: 'Contributor', req: 5, theme: '#d97706', bgGrad: 'linear-gradient(135deg, #f59e0b, #b45309)', pulseColor: 'rgba(245,158,11,0.2)', benefit: 'Bronze Badge + 1:5 Ratio', Icon: Medal },
-                            { id: 'scholar', label: 'Scholar', req: 15, theme: '#94a3b8', bgGrad: 'linear-gradient(135deg, #cbd5e1, #94a3b8)', pulseColor: 'rgba(148,163,184,0.3)', benefit: 'Silver Badge + 1:10 Ratio', Icon: BookOpen },
-                            { id: 'legend', label: 'Legend', req: 50, theme: '#fbbf24', bgGrad: 'linear-gradient(135deg, #fbbf24, #d97706)', pulseColor: 'rgba(251,191,36,0.2)', benefit: 'Gold Badge + Unlimited DLs', Icon: Crown }
-                        ];
-                        const tier = tiers[activeTierIdx];
+                        const tier = CAREER_TIERS[activeTierIdx];
                         const uploads = currentUserStats?.totalUploads || 0;
                         const isCompleted = uploads >= tier.req;
                         const TierIcon = tier.Icon;
-                        const progressPct = tier.req === 0 ? 100 : Math.min(100, Math.round((uploads / tier.req) * 100));
+                        const progressRatio = tier.req === 0 ? 1 : Math.min(1, uploads / tier.req);
 
                         return (
-                            <>
-                                {/* Scrim */}
+                            <motion.div
+                                key="tier-modal-backdrop"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.18, ease: 'easeOut' }}
+                                onClick={() => setActiveTierIdx(null)}
+                                style={{
+                                    position: 'fixed',
+                                    inset: 0,
+                                    zIndex: 9999,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    padding: '1rem',
+                                    background: 'rgba(15, 23, 42, 0.42)',
+                                    willChange: 'opacity'
+                                }}
+                            >
                                 <motion.div
-                                    key="scrim"
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    onClick={() => setActiveTierIdx(null)}
+                                    key="tier-modal-card"
+                                    role="dialog"
+                                    aria-modal="true"
+                                    aria-label={`${tier.label} Tier Details`}
+                                    initial={{ opacity: 0, scale: 0.94, y: 12 }}
+                                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                                    exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                                    onClick={(e) => e.stopPropagation()}
                                     style={{
-                                        position: 'fixed', inset: 0, zIndex: 9998,
-                                        background: 'rgba(15, 23, 42, 0.55)',
-                                        backdropFilter: 'blur(4px)'
-                                    }}
-                                />
-
-                                {/* Modal — flex wrapper owns centering, motion.div owns animation only */}
-                                <div
-                                    key="modal-shell"
-                                    style={{
-                                        position: 'fixed',
-                                        inset: 0,
-                                        zIndex: 9999,
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        pointerEvents: 'none'
+                                        width: 'min(350px, 100%)',
+                                        maxHeight: '90dvh',
+                                        overflowY: 'auto',
+                                        background: '#ffffff',
+                                        borderRadius: '22px',
+                                        border: '1px solid rgba(15, 23, 42, 0.08)',
+                                        boxShadow: '0 24px 56px -14px rgba(15, 23, 42, 0.24)',
+                                        willChange: 'transform, opacity'
                                     }}
                                 >
-                                    <motion.div
-                                        key="modal"
-                                        initial={{ opacity: 0, scale: 0.88, y: 20 }}
-                                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                                        exit={{ opacity: 0, scale: 0.88, y: 20 }}
-                                        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-                                        style={{
-                                            pointerEvents: 'all',
-                                            width: 'min(340px, calc(100vw - 2.5rem))',
-                                            maxHeight: '90dvh',
-                                            overflowY: 'auto',
-                                            borderRadius: '28px',
-                                            overflow: 'hidden',
-                                            boxShadow: '0 32px 80px -12px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.08)'
-                                        }}
-                                    >
-                                        {/* Coloured header band */}
-                                        <div style={{
-                                            background: tier.bgGrad,
-                                            padding: '1.4rem 1.4rem 2.2rem',
-                                            position: 'relative',
-                                            overflow: 'hidden'
-                                        }}>
-                                            {/* Ambient glow blob */}
-                                            <div style={{
-                                                position: 'absolute', top: '-40%', right: '-20%',
-                                                width: '180px', height: '180px',
-                                                background: 'rgba(255,255,255,0.12)',
-                                                borderRadius: '50%', pointerEvents: 'none'
-                                            }} />
+                                    {/* Tier Header Band */}
+                                    <div style={{
+                                        background: tier.softGrad,
+                                        padding: '1.15rem 1.25rem 1.1rem',
+                                        borderBottom: '1px solid rgba(15, 23, 42, 0.06)',
+                                        position: 'relative'
+                                    }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setActiveTierIdx(null)}
+                                            aria-label="Close tier details"
+                                            style={{
+                                                position: 'absolute',
+                                                top: '12px',
+                                                right: '12px',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                color: '#475569',
+                                                padding: '4px',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                touchAction: 'manipulation'
+                                            }}
+                                        >
+                                            <X size={16} strokeWidth={2.2} />
+                                        </button>
 
-                                            {/* Close button */}
-                                            <button
-                                                onClick={() => setActiveTierIdx(null)}
-                                                style={{
-                                                    position: 'absolute', top: '12px', right: '12px',
-                                                    background: 'rgba(255,255,255,0.2)', border: 'none',
-                                                    color: '#fff', borderRadius: '50%',
-                                                    width: '28px', height: '28px',
-                                                    cursor: 'pointer', fontSize: '12px', fontWeight: '900',
-                                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                    backdropFilter: 'blur(4px)'
-                                                }}
-                                            >✕</button>
-
-                                            {/* Icon + title */}
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                                                <div style={{
-                                                    width: '48px', height: '48px', borderRadius: '14px',
-                                                    background: 'rgba(255,255,255,0.22)',
-                                                    backdropFilter: 'blur(8px)',
-                                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                    boxShadow: '0 4px 16px rgba(0,0,0,0.2), inset 0 1px 2px rgba(255,255,255,0.3)'
-                                                }}>
-                                                    <TierIcon size={24} color="#fff" />
-                                                </div>
-                                                <div>
-                                                    <span style={{ fontSize: '0.62rem', fontWeight: '800', letterSpacing: '1.2px', textTransform: 'uppercase', color: 'rgba(255,255,255,0.7)', display: 'block' }}>
-                                                        {isCompleted ? '✦ Tier Reached' : 'Tier Preview'}
-                                                    </span>
-                                                    <strong style={{ fontSize: '1.5rem', fontWeight: '900', color: '#fff', letterSpacing: '-0.5px', lineHeight: 1.1, display: 'block' }}>
-                                                        {tier.label}
-                                                    </strong>
-                                                </div>
-                                            </div>
-
-                                            {/* Progress bar */}
-                                            <div style={{ marginTop: '1.1rem' }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
-                                                    <span style={{ fontSize: '0.65rem', fontWeight: '800', color: 'rgba(255,255,255,0.7)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Progress</span>
-                                                    <span style={{ fontSize: '0.65rem', fontWeight: '900', color: '#fff' }}>
-                                                        {tier.req === 0 ? 'Starting Tier' : `${uploads} / ${tier.req} uploads`}
-                                                    </span>
-                                                </div>
-                                                <div style={{ height: '6px', borderRadius: '99px', background: 'rgba(255,255,255,0.2)', overflow: 'hidden' }}>
-                                                    <motion.div
-                                                        initial={{ width: 0 }}
-                                                        animate={{ width: `${progressPct}%` }}
-                                                        transition={{ duration: 0.7, ease: 'easeOut', delay: 0.15 }}
-                                                        style={{ height: '100%', borderRadius: '99px', background: 'rgba(255,255,255,0.9)' }}
-                                                    />
-                                                </div>
+                                        {/* Icon + title */}
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', paddingRight: '1.5rem' }}>
+                                            <TierIcon size={20} strokeWidth={2.2} color={tier.accent} style={{ flexShrink: 0 }} />
+                                            <div>
+                                                <span style={{ fontSize: '0.58rem', fontWeight: '650', letterSpacing: '0.8px', textTransform: 'uppercase', color: tier.accent, display: 'block' }}>
+                                                    {isCompleted ? 'Tier Reached' : 'Next Milestone'}
+                                                </span>
+                                                <strong style={{ fontSize: '1.1rem', fontWeight: '650', color: '#0f172a', letterSpacing: '-0.2px', lineHeight: 1.15, display: 'block' }}>
+                                                    {tier.label}
+                                                </strong>
                                             </div>
                                         </div>
 
-                                        {/* Body */}
-                                        <div style={{
-                                            background: '#1e293b',
-                                            padding: '1.25rem 1.4rem',
-                                            marginTop: '-1rem',
-                                            borderRadius: '20px 20px 0 0',
-                                            display: 'flex', flexDirection: 'column', gap: '0.85rem'
-                                        }}>
-                                            {/* Status row */}
-                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                                <span style={{ fontSize: '0.68rem', fontWeight: '800', color: 'rgba(255,255,255,0.45)', textTransform: 'uppercase', letterSpacing: '0.8px' }}>Status</span>
-                                                {isCompleted ? (
-                                                    <span style={{
-                                                        display: 'inline-flex', alignItems: 'center', gap: '5px',
-                                                        background: 'rgba(16,185,129,0.15)', color: '#10b981',
-                                                        padding: '0.3rem 0.75rem', borderRadius: '50px',
-                                                        fontSize: '0.72rem', fontWeight: '900',
-                                                        border: '1px solid rgba(16,185,129,0.3)'
-                                                    }}>
-                                                        <CheckCircle2 size={12} /> Unlocked
-                                                    </span>
-                                                ) : (
-                                                    <span style={{
-                                                        display: 'inline-flex', alignItems: 'center', gap: '5px',
-                                                        background: 'rgba(248,113,113,0.12)', color: '#f87171',
-                                                        padding: '0.3rem 0.75rem', borderRadius: '50px',
-                                                        fontSize: '0.72rem', fontWeight: '900',
-                                                        border: '1px solid rgba(248,113,113,0.25)'
-                                                    }}>
-                                                        <Lock size={11} /> {tier.req - uploads} uploads to go
-                                                    </span>
-                                                )}
+                                        {/* Quick tier selector pills */}
+                                        <div style={{ display: 'flex', gap: '4px', marginTop: '0.85rem', flexWrap: 'wrap' }}>
+                                            {CAREER_TIERS.map((t, idx) => {
+                                                const active = idx === activeTierIdx;
+                                                return (
+                                                    <button
+                                                        key={t.id}
+                                                        type="button"
+                                                        onClick={() => setActiveTierIdx(idx)}
+                                                        style={{
+                                                            flex: 1,
+                                                            padding: '0.3rem 0.45rem',
+                                                            borderRadius: '999px',
+                                                            border: active ? '1px solid rgba(15, 23, 42, 0.14)' : '1px solid transparent',
+                                                            background: active ? '#ffffff' : 'rgba(255, 255, 255, 0.45)',
+                                                            color: active ? '#0f172a' : '#64748b',
+                                                            fontSize: '0.62rem',
+                                                            fontWeight: active ? '650' : '500',
+                                                            cursor: 'pointer',
+                                                            boxShadow: active ? '0 2px 6px rgba(15, 23, 42, 0.08)' : 'none',
+                                                            transition: 'background 0.15s ease, color 0.15s ease',
+                                                            touchAction: 'manipulation'
+                                                        }}
+                                                    >
+                                                        {t.label}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+
+                                        {/* GPU-accelerated Progress bar */}
+                                        <div style={{ marginTop: '0.9rem' }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.32rem' }}>
+                                                <span style={{ fontSize: '0.6rem', fontWeight: '600', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Progress</span>
+                                                <span style={{ fontSize: '0.62rem', fontWeight: '600', color: '#0f172a' }}>
+                                                    {tier.req === 0 ? 'Starting Tier' : `${uploads} / ${tier.req} uploads`}
+                                                </span>
                                             </div>
-
-                                            <div style={{ height: '1px', background: 'rgba(255,255,255,0.07)' }} />
-
-                                            {/* Rewards row */}
-                                            <div>
-                                                <span style={{ fontSize: '0.68rem', fontWeight: '800', color: 'rgba(255,255,255,0.45)', textTransform: 'uppercase', letterSpacing: '0.8px', display: 'block', marginBottom: '0.55rem' }}>Rewards</span>
-                                                <div style={{
-                                                    display: 'flex', alignItems: 'center', gap: '0.75rem',
-                                                    background: 'rgba(255,255,255,0.05)', padding: '0.85rem 1rem',
-                                                    borderRadius: '14px', border: '1px solid rgba(255,255,255,0.08)'
-                                                }}>
-                                                    <div style={{
-                                                        width: '34px', height: '34px', borderRadius: '10px', flexShrink: 0,
-                                                        background: tier.bgGrad,
-                                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                        boxShadow: `0 4px 12px ${tier.pulseColor}`
-                                                    }}>
-                                                        <Zap size={16} color="#fff" fill="#fff" />
-                                                    </div>
-                                                    <span style={{ fontSize: '0.88rem', fontWeight: '700', color: '#e2e8f0', lineHeight: 1.3 }}>
-                                                        {tier.benefit}
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            {/* CTA button */}
-                                            {!isCompleted && (
-                                                <button
-                                                    onClick={() => { setActiveTierIdx(null); navigate('/upload'); }}
+                                            <div style={{ height: '6px', borderRadius: '99px', background: 'rgba(15, 23, 42, 0.09)', overflow: 'hidden' }}>
+                                                <motion.div
+                                                    key={tier.id}
+                                                    initial={{ scaleX: 0 }}
+                                                    animate={{ scaleX: progressRatio }}
+                                                    transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
                                                     style={{
-                                                        width: '100%', padding: '0.8rem',
+                                                        width: '100%',
+                                                        height: '100%',
+                                                        transformOrigin: 'left center',
+                                                        borderRadius: '99px',
                                                         background: tier.bgGrad,
-                                                        border: 'none', borderRadius: '14px',
-                                                        color: '#fff', fontWeight: '900', fontSize: '0.82rem',
-                                                        cursor: 'pointer', letterSpacing: '0.5px',
-                                                        boxShadow: `0 6px 20px ${tier.pulseColor}`,
-                                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px',
-                                                        transition: 'opacity 0.2s'
+                                                        willChange: 'transform'
                                                     }}
-                                                >
-                                                    <Upload size={14} /> Upload Notes to Progress
-                                                </button>
+                                                />
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Clean White Body */}
+                                    <div style={{
+                                        background: '#ffffff',
+                                        padding: '1.05rem 1.25rem 1.2rem',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.8rem'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                            <span style={{ fontSize: '0.62rem', fontWeight: '600', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Status</span>
+                                            {isCompleted ? (
+                                                <span style={{
+                                                    display: 'inline-flex', alignItems: 'center', gap: '5px',
+                                                    background: '#ecfdf5', color: '#059669',
+                                                    padding: '0.24rem 0.65rem', borderRadius: '999px',
+                                                    fontSize: '0.66rem', fontWeight: '600',
+                                                    border: '1px solid rgba(5, 150, 105, 0.2)'
+                                                }}>
+                                                    <CheckCircle2 size={12} /> Unlocked
+                                                </span>
+                                            ) : (
+                                                <span style={{
+                                                    display: 'inline-flex', alignItems: 'center', gap: '5px',
+                                                    background: '#fef2f2', color: '#dc2626',
+                                                    padding: '0.24rem 0.65rem', borderRadius: '999px',
+                                                    fontSize: '0.66rem', fontWeight: '600',
+                                                    border: '1px solid rgba(220, 38, 38, 0.18)'
+                                                }}>
+                                                    <Lock size={11} /> {tier.req - uploads} uploads to go
+                                                </span>
                                             )}
                                         </div>
-                                    </motion.div>
-                                </div>
-                            </>
+
+                                        <div style={{ height: '1px', background: 'rgba(15, 23, 42, 0.06)' }} />
+
+                                        <div>
+                                            <span style={{ fontSize: '0.62rem', fontWeight: '600', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block', marginBottom: '0.45rem' }}>Rewards</span>
+                                            <div style={{
+                                                display: 'flex', alignItems: 'center', gap: '0.6rem',
+                                                background: '#f8fafc', padding: '0.7rem 0.85rem',
+                                                borderRadius: '12px', border: '1px solid rgba(15, 23, 42, 0.06)'
+                                            }}>
+                                                <Zap size={15} strokeWidth={2.2} color={tier.accent} style={{ flexShrink: 0 }} />
+                                                <span style={{ fontSize: '0.78rem', fontWeight: '550', color: '#0f172a', lineHeight: 1.3 }}>
+                                                    {tier.benefit}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        {!isCompleted && (
+                                            <button
+                                                type="button"
+                                                onClick={() => { setActiveTierIdx(null); navigate('/upload'); }}
+                                                style={{
+                                                    width: '100%', padding: '0.68rem',
+                                                    background: tier.bgGrad,
+                                                    border: 'none', borderRadius: '12px',
+                                                    color: '#fff', fontWeight: '600', fontSize: '0.76rem',
+                                                    cursor: 'pointer', letterSpacing: '0.3px',
+                                                    boxShadow: `0 6px 16px ${tier.pulseColor}`,
+                                                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
+                                                    touchAction: 'manipulation'
+                                                }}
+                                            >
+                                                <Upload size={13} /> Upload Notes to Unlock
+                                            </button>
+                                        )}
+                                    </div>
+                                </motion.div>
+                            </motion.div>
                         );
                     })()}
                 </AnimatePresence>,

@@ -1,54 +1,71 @@
 import SEO from '../../components/SEO';
-import React, { useState, useRef, useEffect } from 'react';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
-    Upload, X, AlertCircle, Check, RotateCw,
-    ChevronLeft, Unlock, Lock, Key, ShieldAlert, Eye, EyeOff, Plus
+    X, AlertCircle, Check, RotateCw, ChevronLeft, Unlock, Lock, Key,
+    ShieldAlert, Eye, EyeOff, Plus, Download, ArrowRight, FileText,
+    Minimize2, Droplets
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { decryptPDF, isEncrypted } from '@pdfsmaller/pdf-decrypt';
 import JSZip from 'jszip';
-import { consumeHandoffFiles } from '../../services/toolHandoffStore';
-import ToolChainActions from '../../components/ToolChainActions';
+import { isPdfFile, formatBytesCompact } from '../../utils/pdfMergeHelpers';
+import { sanitizeOutputFilename } from '../../utils/pdfSplitHelpers';
+import { consumeHandoffFiles, getChainTargets, setHandoffFiles } from '../../services/toolHandoffStore';
+
+const TOOL_CARD_META = {
+    'pdf-viewer': { icon: Eye, desc: 'Read & annotate' },
+    'pdf-compressor': { icon: Minimize2, desc: 'Reduce file size' },
+    'pdf-watermark': { icon: Droplets, desc: 'Add text or stamp' },
+    'pdf-protect': { icon: Lock, desc: 'Set password lock' }
+};
 
 const PdfUnlock = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const fileInputRef = useRef(null);
+    const resultUrlRef = useRef(null);
 
     const [files, setFiles] = useState([]);
     const [uploading, setUploading] = useState(false);
     const [uploadProgress, setUploadProgress] = useState(0);
     const [uploadStatus, setUploadStatus] = useState('');
-    const [uploadStep, setUploadStep] = useState('read'); // 'read' | 'check' | 'ready' | 'done'
-    const [uploadMeta, setUploadMeta] = useState({ current: 0, total: 0, fileName: '', fileSize: 0 });
+    const [verifyingIds, setVerifyingIds] = useState({});
 
     const [processing, setProcessing] = useState(false);
     const [processProgress, setProcessProgress] = useState(0);
     const [processStatus, setProcessStatus] = useState('');
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(null);
-    const [outputName, setOutputName] = useState('unlocked_documents');
+    const [outputName, setOutputName] = useState('unlocked_document');
     const [isDraggingOver, setIsDraggingOver] = useState(false);
     const [visiblePasswords, setVisiblePasswords] = useState({});
 
-    const formatBytes = (bytes) => {
-        if (!bytes) return '0 B';
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-        return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+    const [completeResult, setCompleteResult] = useState(null);
+    const [handoffBusyId, setHandoffBusyId] = useState(null);
+
+    const revokeResultUrl = () => {
+        if (resultUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(resultUrlRef.current);
+            resultUrlRef.current = null;
+        }
     };
+
+    useEffect(() => {
+        return () => revokeResultUrl();
+    }, []);
 
     const processSelectedFiles = async (selectedFiles) => {
         if (!selectedFiles || selectedFiles.length === 0) return;
 
-        const validCandidates = selectedFiles.filter(f => {
-            const isPdf = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
-            if (!isPdf) {
+        const validCandidates = selectedFiles.filter((f) => {
+            const valid = isPdfFile(f);
+            if (!valid) {
                 setError(`"${f.name}" is not a PDF.`);
                 setTimeout(() => setError(null), 3000);
             }
-            return isPdf;
+            return valid;
         });
 
         if (validCandidates.length === 0) {
@@ -56,75 +73,70 @@ const PdfUnlock = () => {
             return;
         }
 
+        setCompleteResult(null);
         setUploading(true);
-        setUploadProgress(8);
-        setUploadStep('read');
-        setUploadMeta({
-            current: 1,
-            total: validCandidates.length,
-            fileName: validCandidates[0].name,
-            fileSize: validCandidates[0].size
-        });
-        setUploadStatus(`Reading ${validCandidates[0].name}...`);
+        setUploadProgress(10);
+        setUploadStatus(`Inspecting ${validCandidates[0].name}...`);
         setError(null);
 
         const newFiles = [];
-        const totalCount = validCandidates.length;
-
-        for (let i = 0; i < totalCount; i++) {
+        for (let i = 0; i < validCandidates.length; i++) {
             const f = validCandidates[i];
-            const basePct = (i / totalCount) * 85;
-            const sliceSpan = 85 / totalCount;
-
-            setUploadMeta({
-                current: i + 1,
-                total: totalCount,
-                fileName: f.name,
-                fileSize: f.size
-            });
-
+            setUploadStatus(`Checking encryption on ${f.name}...`);
             try {
-                setUploadStep('read');
-                setUploadStatus(`Reading ${f.name}...`);
-                setUploadProgress(Math.max(10, Math.round(basePct + sliceSpan * 0.35)));
                 const arrayBuffer = await f.arrayBuffer();
                 const uint8Array = new Uint8Array(arrayBuffer);
-
-                setUploadStep('check');
-                setUploadStatus(`Checking encryption on ${f.name}...`);
-                setUploadProgress(Math.round(basePct + sliceSpan * 0.8));
                 const info = await isEncrypted(uint8Array);
-                const isLocked = info.encrypted;
+                const initiallyLocked = Boolean(info?.encrypted);
+
+                let autoDecryptedBytes = initiallyLocked ? null : uint8Array;
+                let restrictionsAutoCleared = false;
+
+                // Automatically unlock owner-restriction-only PDFs that have an empty user password
+                if (initiallyLocked) {
+                    try {
+                        autoDecryptedBytes = await decryptPDF(uint8Array, '');
+                        restrictionsAutoCleared = true;
+                    } catch {
+                        autoDecryptedBytes = null;
+                    }
+                }
 
                 newFiles.push({
-                    id: `unlock-${Math.random().toString(36).substring(2, 10)}`,
+                    id: `unlock-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                     name: f.name,
                     size: f.size,
-                    file: f,
                     uint8Array,
-                    isLocked,
-                    isUnlocked: !isLocked,
+                    isLocked: initiallyLocked,
+                    isUnlocked: !initiallyLocked || restrictionsAutoCleared,
+                    restrictionsAutoCleared,
                     password: '',
-                    decryptedBytes: !isLocked ? uint8Array : null,
+                    decryptedBytes: autoDecryptedBytes,
                     error: null
                 });
+                setUploadProgress(Math.round(((i + 1) / validCandidates.length) * 100));
             } catch (err) {
-                console.error("Failed to parse file:", err);
-                setError(`Failed to read ${f.name}: ${err.message || 'Unknown error'}`);
+                console.error('Failed to parse file:', err);
+                setError(`Failed to read ${f.name}: ${err.message || 'Invalid PDF'}`);
                 setTimeout(() => setError(null), 3500);
             }
         }
 
         if (newFiles.length > 0) {
-            setUploadStep('done');
-            setUploadStatus('Inspection complete');
-            setUploadProgress(100);
-            await new Promise(resolve => setTimeout(resolve, 340));
-            setFiles(prev => [...prev, ...newFiles]);
+            setFiles((prev) => {
+                const merged = [...prev, ...newFiles];
+                if (prev.length === 0 && newFiles.length === 1) {
+                    setOutputName(`${newFiles[0].name.replace(/\.pdf$/i, '')}_unlocked`);
+                } else if (merged.length > 1) {
+                    setOutputName('unlocked_documents');
+                }
+                return merged;
+            });
         }
 
         setUploading(false);
         setUploadProgress(0);
+        setUploadStatus('');
         if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
@@ -139,7 +151,7 @@ const PdfUnlock = () => {
             processSelectedFiles(handoff.files);
         }
         navigate('/workspace/pdf-unlock', { replace: true });
-    });
+    }, [location.search, navigate]);
 
     const handleFileSelect = (e) => {
         processSelectedFiles(Array.from(e.target.files || []));
@@ -165,161 +177,184 @@ const PdfUnlock = () => {
     };
 
     const handlePasswordChange = (id, val) => {
-        setFiles(prev => prev.map(f => (f.id === id ? { ...f, password: val, error: null } : f)));
+        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, password: val, error: null } : f)));
     };
 
     const handleUnlockFile = async (id, password) => {
-        setFiles(prev => prev.map(f => (f.id === id ? { ...f, error: null } : f)));
+        const targetFile = files.find((f) => f.id === id);
+        if (!targetFile || verifyingIds[id]) return;
 
-        const targetFile = files.find(f => f.id === id);
-        if (!targetFile) return;
+        setVerifyingIds((prev) => ({ ...prev, [id]: true }));
+        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, error: null } : f)));
 
         try {
             const decryptedBytes = await decryptPDF(targetFile.uint8Array, password);
-
-            setFiles(prev => prev.map(f => (
+            setFiles((prev) => prev.map((f) => (
                 f.id === id
                     ? { ...f, isUnlocked: true, password, decryptedBytes, error: null }
                     : f
             )));
-
             setSuccess(`Unlocked ${targetFile.name}`);
-            setTimeout(() => setSuccess(null), 2500);
-        } catch (err) {
-            console.error("Decryption failed:", err);
-            setFiles(prev => prev.map(f => (
-                f.id === id ? { ...f, error: "Incorrect password. Try again." } : f
+            setTimeout(() => setSuccess(null), 2200);
+        } catch {
+            setFiles((prev) => prev.map((f) => (
+                f.id === id ? { ...f, error: 'Incorrect password. Try again.' } : f
             )));
+        } finally {
+            setVerifyingIds((prev) => {
+                const copy = { ...prev };
+                delete copy[id];
+                return copy;
+            });
         }
     };
 
     const removeFile = (id) => {
-        setFiles(prev => prev.filter(f => f.id !== id));
+        setFiles((prev) => prev.filter((f) => f.id !== id));
     };
 
     const handleClearAll = () => {
+        revokeResultUrl();
         setFiles([]);
         setVisiblePasswords({});
+        setCompleteResult(null);
+        setError(null);
+        setSuccess(null);
     };
 
-    const handleProcessUnlock = async (options = {}) => {
-        const skipDownload = Boolean(options && typeof options === 'object' && options.skipDownload === true);
+    const triggerBlobDownload = (url, fileName) => {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    };
+
+    const handleProcessUnlock = async () => {
+        if (files.length === 0 || files.some((f) => !f.isUnlocked)) return;
+
         setProcessing(true);
-        setProcessProgress(0);
-        setProcessStatus('Preparing decrypted downloads...');
+        setProcessProgress(10);
+        setProcessStatus('Packaging unlocked files...');
+        setError(null);
 
         try {
             const unlockedFilesData = [];
-            let completed = 0;
-            const total = files.length;
-
-            for (const fileObj of files) {
-                setProcessStatus(`Compiling ${fileObj.name}...`);
-
+            for (let i = 0; i < files.length; i++) {
+                const fileObj = files[i];
+                const bytes = fileObj.decryptedBytes || fileObj.uint8Array;
+                const safeItemBase = sanitizeOutputFilename(
+                    fileObj.name.replace(/\.[^/.]+$/, ''),
+                    'document'
+                );
                 unlockedFilesData.push({
-                    name: fileObj.name.replace(/\.[^/.]+$/, "") + "_unlocked.pdf",
-                    bytes: fileObj.decryptedBytes
+                    name: `${safeItemBase}_unlocked.pdf`,
+                    bytes
                 });
-
-                completed++;
-                setProcessProgress(Math.round((completed / total) * 100));
+                setProcessProgress(Math.round(((i + 1) / files.length) * 100));
             }
 
-            if (skipDownload) {
-                return unlockedFilesData.map((item, idx) => {
-                    const fileName = unlockedFilesData.length === 1 && outputName.trim()
-                        ? outputName.trim().replace(/\.[^/.]+$/, '') + '.pdf'
-                        : (item.name || `unlocked_${idx + 1}.pdf`);
-                    return new File([item.bytes], fileName, {
-                        type: 'application/pdf',
-                        lastModified: Date.now()
-                    });
-                });
-            }
+            revokeResultUrl();
+            const outFiles = unlockedFilesData.map((item) => new File([item.bytes], item.name, {
+                type: 'application/pdf',
+                lastModified: Date.now()
+            }));
+
+            let downloadBlob;
+            let finalName;
 
             if (unlockedFilesData.length === 1) {
-                setProcessStatus('Downloading unlocked PDF...');
-                const single = unlockedFilesData[0];
-                const blob = new Blob([single.bytes], { type: 'application/pdf' });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                const finalName = outputName.trim()
-                    ? outputName.trim().replace(/\.[^/.]+$/, "") + ".pdf"
-                    : single.name;
-                link.download = finalName;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                const rawBase = (outputName || '').trim().replace(/\.pdf$/i, '');
+                finalName = rawBase
+                    ? `${sanitizeOutputFilename(rawBase, 'unlocked_document')}.pdf`
+                    : unlockedFilesData[0].name;
+                downloadBlob = new Blob([unlockedFilesData[0].bytes], { type: 'application/pdf' });
             } else {
                 setProcessStatus('Creating ZIP archive...');
                 const zip = new JSZip();
-                unlockedFilesData.forEach(item => {
-                    zip.file(item.name, item.bytes);
-                });
-
-                const zipBlob = await zip.generateAsync({ type: 'blob' });
-                const url = URL.createObjectURL(zipBlob);
-                const link = document.createElement('a');
-                link.href = url;
-                const finalZipName = outputName.trim()
-                    ? outputName.trim().replace(/\.[^/.]+$/, "") + ".zip"
-                    : 'unlocked_pdfs.zip';
-                link.download = finalZipName;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                unlockedFilesData.forEach((item) => zip.file(item.name, item.bytes));
+                downloadBlob = await zip.generateAsync({ type: 'blob' });
+                const rawBase = sanitizeOutputFilename(
+                    (outputName || 'unlocked_documents').trim().replace(/\.(zip|pdf)$/i, ''),
+                    'unlocked_documents'
+                );
+                finalName = `${rawBase}.zip`;
             }
 
-            setSuccess("Unlocked PDF downloaded.");
-            setTimeout(() => setSuccess(null), 3000);
-            return [];
+            const url = URL.createObjectURL(downloadBlob);
+            resultUrlRef.current = url;
+            triggerBlobDownload(url, finalName);
+
+            setCompleteResult({
+                fileName: finalName,
+                fileCount: unlockedFilesData.length,
+                sizeBytes: downloadBlob.size,
+                outFiles
+            });
+            setSuccess('Unlocked PDF downloaded!');
+            setTimeout(() => setSuccess(null), 2600);
         } catch (err) {
-            console.error("Decryption saving failed:", err);
-            setError(`Decryption failed: ${err.message || 'Verification error'}`);
+            console.error('Decryption saving failed:', err);
+            setError(`Export failed: ${err.message || 'Verification error'}`);
         } finally {
             setProcessing(false);
+            setProcessStatus('');
         }
     };
 
-    const lockedCount = files.filter(f => f.isLocked && !f.isUnlocked).length;
-    const readyCount = files.filter(f => f.isUnlocked).length;
+    const handleDownloadAgain = () => {
+        if (!completeResult || !resultUrlRef.current) return;
+        triggerBlobDownload(resultUrlRef.current, completeResult.fileName);
+    };
 
-    const ringRadius = 42;
-    const ringCircumference = 2 * Math.PI * ringRadius;
-    const ringOffset = ringCircumference - (uploadProgress / 100) * ringCircumference;
+    const chainTools = useMemo(
+        () => getChainTargets('pdf-unlock', completeResult?.outFiles?.length || files.length || 1),
+        [completeResult?.outFiles?.length, files.length]
+    );
 
-    const uploadStages = [
-        { key: 'read', label: 'Read' },
-        { key: 'check', label: 'Inspect' },
-        { key: 'ready', label: 'Ready' }
-    ];
-    const activeStageIndex =
-        uploadStep === 'done' ? 3 : uploadStages.findIndex(s => s.key === uploadStep);
+    const handleSendToTool = async (tool) => {
+        if (!completeResult?.outFiles?.length || handoffBusyId) return;
+        setHandoffBusyId(tool.id);
+        try {
+            setHandoffFiles(completeResult.outFiles, 'pdf-unlock');
+            navigate(`${tool.route}?handoff=1`);
+        } catch (err) {
+            setError(err.message || 'Could not pass PDF to selected tool.');
+        } finally {
+            setHandoffBusyId(null);
+        }
+    };
+
+    const lockedCount = files.filter((f) => f.isLocked && !f.isUnlocked).length;
+    const readyCount = files.filter((f) => f.isUnlocked).length;
 
     return (
-        <main className="pop-in pu-page">
+        <main className="container pop-in pdf-unlock-container">
             <SEO
-                title="Unlock PDF Tool"
-                description="Remove passwords and restrictions from protected PDF files locally in your browser."
+                title="Unlock PDF - Remove Password & Restrictions Free"
+                description="Remove password protection, owner restrictions, and security locks from authorized PDF files instantly online. 100% client-side on Noteground."
+                canonicalPath="/workspace/pdf-unlock"
+                structuredData={buildToolStructuredData({
+                    name: 'Unlock PDF - Remove Password & Restrictions Free',
+                    description: 'Remove password protection, owner restrictions, and security locks from authorized PDF files instantly online. 100% client-side on Noteground.',
+                    path: '/workspace/pdf-unlock'
+                })}
             />
 
-            {/* Full-Width Header (No icon containers) */}
             <header className="pu-header">
                 <div className="pu-header-left">
                     <button
                         type="button"
-                        onClick={() => navigate('/workspace')}
-                        className="pu-bare-icon-btn"
-                        aria-label="Back to Workspace"
+                        onClick={() => (completeResult ? setCompleteResult(null) : navigate('/workspace'))}
+                        className="pu-bare-back-btn"
+                        aria-label={completeResult ? 'Back to Files' : 'Back to Workspace'}
                         title="Back"
                     >
-                        <ChevronLeft size={19} strokeWidth={2.2} />
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
                     <div className="pu-header-brand">
-                        <Unlock size={17} strokeWidth={2.2} className="pu-brand-icon" />
+                        <Unlock size={17} strokeWidth={2} className="pu-brand-icon" />
                         <h1 className="pu-title">Unlock PDF</h1>
                     </div>
                 </div>
@@ -328,11 +363,11 @@ const PdfUnlock = () => {
                     <button
                         type="button"
                         onClick={handleClearAll}
-                        className="pu-clear-btn"
+                        className="pu-bare-clear-btn"
                         title="Clear all files"
                     >
-                        <X size={15} />
-                        <span>Clear</span>
+                        <X size={14} strokeWidth={2.1} />
+                        <span>{completeResult ? 'New PDF' : 'Clear'}</span>
                     </button>
                 )}
             </header>
@@ -346,8 +381,92 @@ const PdfUnlock = () => {
                 style={{ display: 'none' }}
             />
 
-            {/* Empty State */}
-            {files.length === 0 ? (
+            {completeResult ? (
+                <section className="pu-complete-wrap" aria-label="Unlocked PDF Ready">
+                    <div className="pu-complete-card">
+                        <div className="pu-complete-top">
+                            <span className="pu-complete-badge">
+                                <Check size={13} strokeWidth={2.5} />
+                                <span>Download Complete</span>
+                            </span>
+                            <h2 className="pu-complete-heading">Your PDF is unlocked</h2>
+                        </div>
+
+                        <div className="pu-final-file-well">
+                            <div className="pu-final-file-row">
+                                <div className="pu-final-thumb">
+                                    <Unlock size={20} color="#f43f5e" />
+                                </div>
+                                <div className="pu-final-meta-col">
+                                    <p className="pu-final-filename">{completeResult.fileName}</p>
+                                    <p className="pu-final-specs">
+                                        {completeResult.fileCount} {completeResult.fileCount === 1 ? 'PDF' : 'PDFs'} · Locks removed · {formatBytesCompact(completeResult.sizeBytes)}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="pu-complete-actions">
+                            <button
+                                type="button"
+                                onClick={handleDownloadAgain}
+                                className="pu-export-btn pu-download-again-btn"
+                            >
+                                <Download size={15} />
+                                <span>Download Again</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setCompleteResult(null)}
+                                className="pu-secondary-pill-btn"
+                            >
+                                <ChevronLeft size={14} />
+                                <span>Back to Files</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="pu-other-tools-section">
+                        <div className="pu-other-tools-header">
+                            <h3>Other Tools</h3>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/workspace')}
+                                className="pu-all-tools-link"
+                            >
+                                <span>All Tools</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        </div>
+
+                        <div className="pu-other-tools-grid">
+                            {chainTools.map((tool) => {
+                                const meta = TOOL_CARD_META[tool.id] || { icon: FileText, desc: 'Continue editing' };
+                                const ToolIcon = meta.icon;
+                                const isBusy = handoffBusyId === tool.id;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => handleSendToTool(tool)}
+                                        disabled={Boolean(handoffBusyId)}
+                                        className="pu-other-tool-card"
+                                    >
+                                        <span className="pu-other-tool-icon">
+                                            {isBusy ? <RotateCw size={16} className="spin" /> : <ToolIcon size={16} strokeWidth={2} />}
+                                        </span>
+                                        <span className="pu-other-tool-text">
+                                            <strong>{tool.label}</strong>
+                                            <span>{meta.desc}</span>
+                                        </span>
+                                        <ArrowRight size={13} className="pu-other-tool-arrow" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            ) : files.length === 0 ? (
                 <section className="pu-empty-wrap">
                     <div
                         onClick={() => fileInputRef.current?.click()}
@@ -364,7 +483,6 @@ const PdfUnlock = () => {
                             }
                         }}
                     >
-                        {/* Layered 3D Unlock Emblem */}
                         <div className="pu-hero-emblem" aria-hidden="true">
                             <div className="pu-paper-card pu-paper-back">
                                 <span className="pu-mini-line" />
@@ -374,7 +492,7 @@ const PdfUnlock = () => {
                                 <Unlock size={12} className="pu-mini-unlock" />
                             </div>
                             <div className="pu-dropzone-icon">
-                                <Upload size={22} strokeWidth={2.1} />
+                                <Unlock size={20} strokeWidth={2} />
                             </div>
                         </div>
 
@@ -388,23 +506,21 @@ const PdfUnlock = () => {
 
                     <div className="pu-capabilities">
                         <div className="pu-cap-item">
-                            <Key size={18} className="pu-cap-bare-icon is-rose" />
+                            <Key size={14} className="pu-cap-bare-icon is-rose" />
                             <div className="pu-cap-text">
                                 <h3>Password Removal</h3>
                                 <p>Strip open &amp; edit locks</p>
                             </div>
                         </div>
-
                         <div className="pu-cap-item">
-                            <Unlock size={18} className="pu-cap-bare-icon is-blue" />
+                            <Unlock size={14} className="pu-cap-bare-icon is-blue" />
                             <div className="pu-cap-text">
                                 <h3>Instant Decrypt</h3>
                                 <p>100% browser sandbox</p>
                             </div>
                         </div>
-
                         <div className="pu-cap-item">
-                            <Check size={18} strokeWidth={2.5} className="pu-cap-bare-icon is-green" />
+                            <Check size={14} strokeWidth={2.2} className="pu-cap-bare-icon is-green" />
                             <div className="pu-cap-text">
                                 <h3>Batch Export</h3>
                                 <p>Single PDF or ZIP bundle</p>
@@ -413,275 +529,210 @@ const PdfUnlock = () => {
                     </div>
                 </section>
             ) : (
-                /* Full-Width Active Workspace */
-                <div className="pu-workspace-grid">
-                    {/* Left: Documents & Inline Password Unlock */}
-                    <section
-                        className={`pu-card pu-docs-card ${isDraggingOver ? 'is-dragging' : ''}`}
-                        onDragOver={handleDragOver}
-                        onDragLeave={handleDragLeave}
-                        onDrop={handleDrop}
-                    >
-                        <div className="pu-card-header">
-                            <div className="pu-card-head-left">
-                                <span className="pu-card-title">
-                                    Documents ({files.length})
-                                </span>
-                                <span className={`pu-status-pill ${lockedCount > 0 ? 'is-locked' : 'is-ready'}`}>
-                                    {lockedCount > 0 ? `${lockedCount} locked` : 'All ready'}
-                                </span>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => fileInputRef.current?.click()}
-                                className="pu-add-btn"
-                            >
-                                <Plus size={14} />
-                                <span>Add PDFs</span>
-                            </button>
-                        </div>
-
-                        <div className="pu-file-list">
-                            {files.map((file) => {
-                                const showPass = !!visiblePasswords[file.id];
-                                return (
-                                    <div key={file.id} className={`pu-file-row-wrap ${file.isUnlocked ? 'is-ready' : 'is-locked'}`}>
-                                        <div className="pu-file-row">
-                                            {file.isUnlocked ? (
-                                                <Unlock size={16} className="pu-file-bare-icon is-ready" />
-                                            ) : (
-                                                <Lock size={16} className="pu-file-bare-icon is-locked" />
-                                            )}
-                                            <div className="pu-file-info">
-                                                <p className="pu-file-name">{file.name}</p>
-                                                <p className="pu-file-meta">
-                                                    {formatBytes(file.size)} · {file.isUnlocked ? 'Unlocked' : 'Password required'}
-                                                </p>
-                                            </div>
-                                            <span className={`pu-badge ${file.isUnlocked ? 'is-ready' : 'is-locked'}`}>
-                                                {file.isUnlocked ? 'Ready' : 'Locked'}
-                                            </span>
-                                            <button
-                                                type="button"
-                                                onClick={() => removeFile(file.id)}
-                                                className="pu-file-remove"
-                                                aria-label={`Remove ${file.name}`}
-                                                title="Remove"
-                                            >
-                                                <X size={14} />
-                                            </button>
-                                        </div>
-
-                                        {file.isLocked && !file.isUnlocked && (
-                                            <div className="pu-unlock-box">
-                                                <div className="pu-unlock-input-row">
-                                                    <div className="pu-pass-wrap">
-                                                        <input
-                                                            type={showPass ? 'text' : 'password'}
-                                                            value={file.password}
-                                                            onChange={(e) => handlePasswordChange(file.id, e.target.value)}
-                                                            onKeyDown={(e) => {
-                                                                if (e.key === 'Enter') {
-                                                                    handleUnlockFile(file.id, file.password);
-                                                                }
-                                                            }}
-                                                            placeholder="Enter PDF password..."
-                                                            className="pu-input pu-pass-input"
-                                                        />
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                setVisiblePasswords(prev => ({
-                                                                    ...prev,
-                                                                    [file.id]: !prev[file.id]
-                                                                }))
-                                                            }
-                                                            className="pu-eye-btn"
-                                                            aria-label={showPass ? 'Hide password' : 'Show password'}
-                                                        >
-                                                            {showPass ? <EyeOff size={14} /> : <Eye size={14} />}
-                                                        </button>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleUnlockFile(file.id, file.password)}
-                                                        className="pu-verify-btn"
-                                                    >
-                                                        Verify
-                                                    </button>
-                                                </div>
-                                                {file.error && (
-                                                    <p className="pu-inline-error">
-                                                        <ShieldAlert size={12} />
-                                                        <span>{file.error}</span>
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </section>
-
-                    {/* Right: Decryption Summary & Export */}
-                    <aside className="pu-sidebar">
-                        <div className="pu-card pu-sidebar-card">
-                            <div className="pu-metrics-grid">
-                                <div className="pu-metric-tile">
-                                    <span className="pu-metric-label">Files</span>
-                                    <strong className="pu-metric-val">{files.length}</strong>
+                <div className="pdfunlock-layout-grid has-files">
+                    <div className="pdfunlock-main">
+                        <section className="pu-files-section">
+                            <div className="pu-section-bar">
+                                <div className="pu-section-title-group">
+                                    <h2 className="pu-section-title">Files</h2>
+                                    <span className={`pu-status-badge ${lockedCount > 0 ? 'is-locked' : 'is-ready'}`}>
+                                        {lockedCount > 0 ? `${lockedCount} locked` : `${readyCount} ready`}
+                                    </span>
                                 </div>
-                                <div className="pu-metric-tile">
-                                    <span className="pu-metric-label">Ready</span>
-                                    <strong className="pu-metric-val is-green">{readyCount}</strong>
-                                </div>
-                                <div className="pu-metric-tile">
-                                    <span className="pu-metric-label">Locked</span>
-                                    <strong className={`pu-metric-val ${lockedCount > 0 ? 'is-rose' : ''}`}>
-                                        {lockedCount}
-                                    </strong>
-                                </div>
-                            </div>
-
-                            <div className="pu-output-section">
-                                <div className="pu-field">
-                                    <label className="pu-label">Output Filename</label>
-                                    <div className="pu-suffix-group">
-                                        <input
-                                            type="text"
-                                            value={outputName}
-                                            onChange={(e) => setOutputName(e.target.value)}
-                                            placeholder="unlocked_documents"
-                                            className="pu-input pu-suffix-input"
-                                        />
-                                        <span className="pu-suffix-tag">
-                                            {files.length > 1 ? '.zip' : '.pdf'}
-                                        </span>
-                                    </div>
-                                </div>
-
                                 <button
                                     type="button"
-                                    className="pu-primary-btn"
-                                    onClick={handleProcessUnlock}
-                                    disabled={processing || files.length === 0 || lockedCount > 0}
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="pu-add-pill-btn"
                                 >
-                                    {processing ? (
-                                        <RotateCw className="spin" size={15} />
-                                    ) : (
-                                        <>
-                                            <Unlock size={15} />
-                                            <span>Unlock &amp; Download</span>
-                                        </>
-                                    )}
+                                    <Plus size={13} /> Add PDFs
                                 </button>
-
-                                {files.length > 0 && (
-                                    <ToolChainActions
-                                        currentToolId="pdf-unlock"
-                                        fileCount={files.length}
-                                        disabled={processing || files.length === 0 || lockedCount > 0}
-                                        title={lockedCount > 0 ? 'Verify locked files to continue' : 'Send unlocked PDF to'}
-                                        onPrepareFiles={() => handleProcessUnlock({ skipDownload: true })}
-                                    />
-                                )}
-
-                                {lockedCount > 0 && (
-                                    <p className="pu-helper-warn">
-                                        Verify {lockedCount} locked {lockedCount === 1 ? 'file' : 'files'} to continue
-                                    </p>
-                                )}
                             </div>
+
+                            <div
+                                className={`pu-files-well ${isDraggingOver ? 'is-dragging' : ''}`}
+                                onDragOver={handleDragOver}
+                                onDragLeave={handleDragLeave}
+                                onDrop={handleDrop}
+                            >
+                                <div className="pu-files-list">
+                                    {files.map((f) => {
+                                        const showPass = Boolean(visiblePasswords[f.id]);
+                                        const isVerifying = Boolean(verifyingIds[f.id]);
+                                        return (
+                                            <div key={f.id} className={`pu-file-card ${f.isUnlocked ? 'is-ready' : 'is-locked'}`}>
+                                                <div className="pu-file-top">
+                                                    <span className={`pu-file-icon ${f.isUnlocked ? 'is-ready' : 'is-locked'}`}>
+                                                        {f.isUnlocked ? <Unlock size={15} strokeWidth={2} /> : <Lock size={15} strokeWidth={2} />}
+                                                    </span>
+                                                    <div className="pu-file-details">
+                                                        <p className="pu-file-name" title={f.name}>{f.name}</p>
+                                                        <p className="pu-file-meta">
+                                                            {formatBytesCompact(f.size)} · {
+                                                                f.restrictionsAutoCleared
+                                                                    ? 'Restrictions cleared'
+                                                                    : f.isUnlocked
+                                                                    ? 'Ready'
+                                                                    : 'Password needed'
+                                                            }
+                                                        </p>
+                                                    </div>
+                                                    <span className={`pu-badge ${f.isUnlocked ? 'is-ready' : 'is-locked'}`}>
+                                                        {f.isUnlocked ? 'Ready' : 'Locked'}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removeFile(f.id)}
+                                                        className="pu-file-remove-btn"
+                                                        aria-label={`Remove ${f.name}`}
+                                                        title="Remove"
+                                                    >
+                                                        <X size={13} />
+                                                    </button>
+                                                </div>
+
+                                                {f.isLocked && !f.isUnlocked && (
+                                                    <div className="pu-unlock-box">
+                                                        <div className="pu-unlock-input-row">
+                                                            <div className="pu-pass-wrap">
+                                                                <input
+                                                                    type={showPass ? 'text' : 'password'}
+                                                                    value={f.password}
+                                                                    onChange={(e) => handlePasswordChange(f.id, e.target.value)}
+                                                                    onKeyDown={(e) => {
+                                                                        if (e.key === 'Enter') handleUnlockFile(f.id, f.password);
+                                                                    }}
+                                                                    placeholder="Enter PDF password"
+                                                                    className="pu-input pu-pass-input"
+                                                                />
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setVisiblePasswords((prev) => ({ ...prev, [f.id]: !prev[f.id] }))}
+                                                                    className="pu-eye-btn"
+                                                                    aria-label={showPass ? 'Hide password' : 'Show password'}
+                                                                >
+                                                                    {showPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                                                                </button>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleUnlockFile(f.id, f.password)}
+                                                                disabled={isVerifying}
+                                                                className="pu-verify-btn"
+                                                            >
+                                                                {isVerifying ? <RotateCw size={13} className="spin" /> : 'Verify'}
+                                                            </button>
+                                                        </div>
+                                                        {f.error && (
+                                                            <p className="pu-inline-error">
+                                                                <ShieldAlert size={12} />
+                                                                <span>{f.error}</span>
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </section>
+
+                        {(uploading || processing) && (
+                            <div className="pu-inline-progress" role="status" aria-live="polite">
+                                <div className="pu-inline-progress-top">
+                                    <div className="pu-loader-head">
+                                        <div className="pu-loader-emblem" aria-hidden="true">
+                                            <Unlock size={14} />
+                                            <span className="pu-loader-scan" />
+                                        </div>
+                                        <span className="pu-loader-title">
+                                            {processing ? processStatus || 'Preparing output...' : uploadStatus || 'Checking PDF...'}
+                                        </span>
+                                    </div>
+                                    <span className="pu-inline-progress-pct">
+                                        {processing ? processProgress : uploadProgress}%
+                                    </span>
+                                </div>
+                                <div className="pu-inline-track">
+                                    <div
+                                        className="pu-inline-fill"
+                                        style={{ width: `${Math.max(8, processing ? processProgress : uploadProgress)}%` }}
+                                    />
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    <aside className="pdfunlock-sidebar">
+                        <div className="pu-summary-card">
+                            <div className="pu-summary-head">
+                                <h3 className="pu-summary-title">Export</h3>
+                                <span className="pu-summary-count">
+                                    {readyCount}/{files.length} ready
+                                </span>
+                            </div>
+
+                            <div className="pu-metrics-grid">
+                                <div className="pu-metric-tile">
+                                    <span>Files</span>
+                                    <strong>{files.length}</strong>
+                                </div>
+                                <div className="pu-metric-tile">
+                                    <span>Ready</span>
+                                    <strong className="is-green">{readyCount}</strong>
+                                </div>
+                                <div className="pu-metric-tile">
+                                    <span>Locked</span>
+                                    <strong className={lockedCount > 0 ? 'is-rose' : ''}>{lockedCount}</strong>
+                                </div>
+                            </div>
+
+                            <div className="pu-field-group">
+                                <label className="pu-field-label" htmlFor="pu-output-name">File name</label>
+                                <div className="pu-filename-row">
+                                    <input
+                                        id="pu-output-name"
+                                        type="text"
+                                        value={outputName}
+                                        onChange={(e) => setOutputName(e.target.value)}
+                                        placeholder="unlocked_document"
+                                        className="pu-input"
+                                    />
+                                    <span className="pu-ext-badge">{files.length > 1 ? '.zip' : '.pdf'}</span>
+                                </div>
+                            </div>
+
+                            <button
+                                type="button"
+                                className={`pu-export-btn ${processing ? 'is-processing' : ''}`}
+                                onClick={handleProcessUnlock}
+                                disabled={processing || files.length === 0 || lockedCount > 0}
+                            >
+                                {processing ? (
+                                    <>
+                                        <RotateCw className="spin" size={15} />
+                                        <span>Saving {processProgress}%</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Download size={15} />
+                                        <span>Unlock &amp; Download</span>
+                                    </>
+                                )}
+                            </button>
+
+                            {lockedCount > 0 && (
+                                <p className="pu-helper-warn">
+                                    Enter &amp; verify password for {lockedCount} locked {lockedCount === 1 ? 'file' : 'files'}
+                                </p>
+                            )}
                         </div>
                     </aside>
                 </div>
             )}
 
-            {/* Creative Upload Progress Visual Overlay */}
-            {uploading && createPortal(
-                <div className="pu-modal-overlay">
-                    <div className="pu-upload-card">
-                        <div className="pu-upload-visual">
-                            <svg className="pu-progress-ring" viewBox="0 0 100 100" aria-hidden="true">
-                                <defs>
-                                    <linearGradient id="puRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                        <stop offset="0%" stopColor="#f43f5e" />
-                                        <stop offset="100%" stopColor="#e11d48" />
-                                    </linearGradient>
-                                </defs>
-                                <circle cx="50" cy="50" r={ringRadius} className="pu-ring-bg" />
-                                <circle
-                                    cx="50"
-                                    cy="50"
-                                    r={ringRadius}
-                                    className="pu-ring-fill"
-                                    stroke="url(#puRingGrad)"
-                                    strokeDasharray={ringCircumference}
-                                    strokeDashoffset={ringOffset}
-                                />
-                            </svg>
-
-                            <div className="pu-scan-doc">
-                                <div className="pu-scan-lines">
-                                    <span />
-                                    <span className="short" />
-                                    <span />
-                                </div>
-                                <div className={`pu-scan-seal ${uploadProgress >= 60 ? 'is-stamped' : ''}`}>
-                                    {uploadStep === 'done' ? <Check size={12} strokeWidth={3} /> : <Unlock size={11} />}
-                                </div>
-                                <div className="pu-scan-beam" />
-                            </div>
-                        </div>
-
-                        <div className="pu-upload-badge-row">
-                            <span className="pu-upload-count">
-                                File {uploadMeta.current} of {uploadMeta.total}
-                            </span>
-                            {uploadMeta.fileSize > 0 && (
-                                <span className="pu-upload-size">{formatBytes(uploadMeta.fileSize)}</span>
-                            )}
-                        </div>
-
-                        <h3 className="pu-upload-title">
-                            {uploadStep === 'done' ? 'Inspection Complete' : 'Checking Document'}
-                        </h3>
-                        <p className="pu-upload-status">{uploadStatus}</p>
-
-                        <div className="pu-depth-progress-wrap">
-                            <div className="pu-depth-progress-track">
-                                <div className="pu-depth-progress-fill" style={{ width: `${uploadProgress}%` }}>
-                                    <span className="pu-depth-progress-glow" />
-                                </div>
-                            </div>
-                            <span className="pu-depth-progress-pct">{uploadProgress}%</span>
-                        </div>
-
-                        <div className="pu-upload-stages">
-                            {uploadStages.map((st, idx) => {
-                                const isDone = idx < activeStageIndex;
-                                const isCurrent = idx === activeStageIndex;
-                                return (
-                                    <div
-                                        key={st.key}
-                                        className={`pu-stage-pill ${isDone ? 'is-done' : ''} ${isCurrent ? 'is-current' : ''}`}
-                                    >
-                                        <span className="pu-stage-dot">
-                                            {isDone ? <Check size={10} strokeWidth={3} /> : idx + 1}
-                                        </span>
-                                        <span>{st.label}</span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                </div>,
-                document.body
-            )}
-
             {error && createPortal(
-                <div className="error-toast pop-in">
+                <div className="error-toast">
                     <AlertCircle color="#ef4444" size={20} />
                     <span>{error}</span>
                     <button onClick={() => setError(null)} className="toast-close-btn"><X size={18} /></button>
@@ -690,917 +741,288 @@ const PdfUnlock = () => {
             )}
 
             {success && createPortal(
-                <div className="success-toast pop-in">
-                    <Check color="#10b981" size={20} />
+                <div className="success-toast">
+                    <Check color="white" size={20} />
                     <span>{success}</span>
                 </div>,
                 document.body
             )}
 
-            {/* Processing Modal Overlay */}
-            {processing && createPortal(
-                <div className="pu-modal-overlay">
-                    <div className="pu-upload-card">
-                        <div className="pu-modal-spinner">
-                            <Unlock size={22} />
-                        </div>
-                        <h3 className="pu-upload-title">Removing Restrictions</h3>
-                        <p className="pu-upload-status">{processStatus}</p>
-                        <div className="pu-depth-progress-wrap">
-                            <div className="pu-depth-progress-track">
-                                <div className="pu-depth-progress-fill" style={{ width: `${processProgress}%` }}>
-                                    <span className="pu-depth-progress-glow" />
-                                </div>
-                            </div>
-                            <span className="pu-depth-progress-pct">{processProgress}%</span>
-                        </div>
-                    </div>
-                </div>,
-                document.body
-            )}
-
             <style>{`
-                .pu-page {
-                    width: 100%;
-                    padding: 0.85rem 1.5rem 2.5rem;
-                    box-sizing: border-box;
-                    --pu-depth-raised: 6px 6px 14px rgba(163, 177, 198, 0.28),
-                                       -6px -6px 14px rgba(255, 255, 255, 0.95);
-                    --pu-depth-raised-sm: 3px 3px 8px rgba(163, 177, 198, 0.26),
-                                          -3px -3px 8px rgba(255, 255, 255, 0.95);
-                    --pu-depth-inset: inset 3px 3px 7px rgba(163, 177, 198, 0.28),
-                                      inset -3px -3px 7px rgba(255, 255, 255, 0.9);
-                    --pu-depth-inset-lg: inset 5px 5px 12px rgba(163, 177, 198, 0.34),
-                                         inset -5px -5px 12px rgba(255, 255, 255, 0.95);
+                /* Unlock PDF - Workspace Rose Depth UI Palette */
+                .pdf-unlock-container {
+                    min-height: 100vh;
+                    min-height: 100svh;
+                    display: flex;
+                    flex-direction: column;
+                    padding-top: 0.75rem;
+                    padding-bottom: 3.5rem;
+                    --pu-depth-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 4px 12px -6px rgba(244, 63, 94, 0.16), inset 0 1px 0 #ffffff;
+                    --pu-depth-inset-lg: inset 0 4px 10px rgba(244, 63, 94, 0.09), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+                    --pu-depth-inset-sm: inset 0 2px 5px rgba(244, 63, 94, 0.08);
                 }
 
-                /* Full-Width Header with Bare Icons */
                 .pu-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    height: 46px;
-                    padding: 0 0.85rem;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 12px;
-                    box-shadow: var(--pu-depth-raised);
-                    margin-bottom: 1rem;
+                    position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
+                    gap: 0.75rem; padding: 0.45rem 0 0.75rem; margin-bottom: 0.85rem;
+                    background: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 72%, rgba(248, 250, 252, 0) 100%);
+                    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
                 }
-                .pu-header-left {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.55rem;
+                .pu-header-left { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+                .pu-bare-back-btn {
+                    width: 30px; height: 30px; padding: 0; border: none; border-radius: 999px; background: transparent;
+                    color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+                    flex-shrink: 0; transition: transform 0.16s ease, color 0.16s ease;
                 }
-                .pu-bare-icon-btn {
-                    width: 30px;
-                    height: 30px;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #475569;
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    transition: background 0.15s, color 0.15s;
-                    flex-shrink: 0;
+                .pu-bare-back-btn:hover { color: #f43f5e; transform: translateX(-1px); }
+                .pu-header-brand { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .pu-brand-icon { color: #f43f5e; flex-shrink: 0; }
+                .pu-title { font-size: 1.05rem; font-weight: 550; color: #0f172a; margin: 0; line-height: 1.2; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pu-bare-clear-btn {
+                    display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.25rem 0.2rem; border: none;
+                    background: transparent; color: #f43f5e; font-size: 0.78rem; font-weight: 500; cursor: pointer;
+                    flex-shrink: 0; transition: opacity 0.16s ease, transform 0.16s ease;
                 }
-                .pu-bare-icon-btn:hover {
-                    background: rgba(15, 23, 42, 0.05);
-                    color: #0f172a;
-                }
-                .pu-header-brand {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.45rem;
-                }
-                .pu-brand-icon {
-                    color: #e11d48;
-                    flex-shrink: 0;
-                }
-                .pu-title {
-                    font-size: 0.96rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0;
-                    line-height: 1.2;
-                    letter-spacing: -0.01em;
-                }
-                .pu-clear-btn {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 0.3rem;
-                    height: 30px;
-                    padding: 0 0.65rem;
-                    border-radius: 8px;
-                    background: transparent;
-                    color: #dc2626;
-                    border: none;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    transition: background 0.15s;
-                }
-                .pu-clear-btn:hover { background: #fef2f2; }
+                .pu-bare-clear-btn:hover { opacity: 0.8; transform: translateY(-1px); }
 
-                /* Empty State */
-                .pu-empty-wrap {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 1rem;
-                }
+                /* Empty State Dropzone */
+                .pu-empty-wrap { width: 100%; max-width: 680px; margin: auto; display: flex; flex-direction: column; gap: 1rem; }
                 .pu-dropzone {
-                    position: relative;
-                    height: 220px;
-                    border: 1.5px solid rgba(244, 63, 94, 0.22);
-                    border-radius: 16px;
-                    background: radial-gradient(circle at center, #ffffff 0%, #f8fafc 100%);
-                    box-shadow: var(--pu-depth-inset-lg);
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    text-align: center;
-                    padding: 1.5rem;
-                    cursor: pointer;
+                    position: relative; height: 164px; border: 1.5px dashed rgba(244, 63, 94, 0.34); border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+                    padding: 1.15rem 1.25rem; cursor: pointer;
+                    box-shadow: var(--pu-depth-inset-lg), 0 12px 26px -16px rgba(244, 63, 94, 0.24);
+                    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
                     overflow: hidden;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
                 }
-                .pu-dropzone::before {
-                    content: '';
-                    position: absolute;
-                    inset: 12px;
-                    border: 1.5px dashed rgba(244, 63, 94, 0.26);
-                    border-radius: 11px;
-                    pointer-events: none;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                }
-                .pu-dropzone:hover,
-                .pu-dropzone.is-dragging {
-                    border-color: rgba(244, 63, 94, 0.48);
-                    background: radial-gradient(circle at center, #ffffff 0%, #fff1f2 100%);
-                }
-                .pu-dropzone:hover::before,
-                .pu-dropzone.is-dragging::before {
-                    inset: 8px;
-                    border-color: rgba(244, 63, 94, 0.52);
-                }
-
-                .pu-hero-emblem {
-                    position: relative;
-                    width: 82px;
-                    height: 62px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 0.85rem;
-                }
+                .pu-dropzone::before { content: ''; position: absolute; inset: 8px; border-radius: 16px; border: 1px dashed rgba(244, 63, 94, 0.16); pointer-events: none; }
+                .pu-dropzone:hover, .pu-dropzone.is-dragging { transform: translateY(-2px); border-color: #f43f5e; box-shadow: var(--pu-depth-inset-lg), 0 18px 34px -14px rgba(244, 63, 94, 0.32); }
+                .pu-hero-emblem { position: relative; width: 82px; height: 50px; display: flex; align-items: center; justify-content: center; margin-bottom: 0.65rem; }
                 .pu-paper-card {
-                    position: absolute;
-                    width: 34px;
-                    height: 44px;
-                    background: #ffffff;
-                    border: 1px solid rgba(244, 63, 94, 0.16);
-                    border-radius: 6px;
-                    box-shadow: var(--pu-depth-raised-sm);
-                    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-                    pointer-events: none;
+                    position: absolute; width: 32px; height: 38px; border-radius: 6px; background: #ffffff;
+                    border: 1px solid rgba(244, 63, 94, 0.2); box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+                    padding: 5px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+                    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .pu-paper-back {
-                    left: 6px;
-                    top: 8px;
-                    transform: rotate(-11deg);
-                    padding: 8px 6px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 4px;
-                }
-                .pu-mini-line {
-                    display: block;
-                    height: 3px;
-                    width: 100%;
-                    border-radius: 2px;
-                    background: #e2e8f0;
-                }
+                .pu-paper-back { transform: translate(-18px, 3px) rotate(-13deg); opacity: 0.9; }
+                .pu-paper-front { transform: translate(18px, 3px) rotate(13deg); opacity: 0.94; }
+                .pu-mini-line { display: block; height: 3px; width: 100%; border-radius: 2px; background: #e2e8f0; }
                 .pu-mini-line.short { width: 65%; }
-                .pu-paper-front {
-                    right: 6px;
-                    top: 8px;
-                    transform: rotate(11deg);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pu-mini-unlock {
-                    color: #f43f5e;
-                    opacity: 0.78;
-                    transform: rotate(-8deg);
-                }
-                .pu-dropzone:hover .pu-paper-back,
-                .pu-dropzone.is-dragging .pu-paper-back {
-                    transform: translate(-6px, -3px) rotate(-17deg);
-                }
-                .pu-dropzone:hover .pu-paper-front,
-                .pu-dropzone.is-dragging .pu-paper-front {
-                    transform: translate(6px, -3px) rotate(17deg);
-                }
+                .pu-mini-unlock { color: #f43f5e; }
+                .pu-dropzone:hover .pu-paper-back, .pu-dropzone.is-dragging .pu-paper-back { transform: translate(-22px, 0) rotate(-17deg); }
+                .pu-dropzone:hover .pu-paper-front, .pu-dropzone.is-dragging .pu-paper-front { transform: translate(22px, 0) rotate(17deg); }
                 .pu-dropzone-icon {
-                    position: relative;
-                    z-index: 2;
-                    width: 46px;
-                    height: 46px;
-                    border-radius: 12px;
-                    background: #ffffff;
-                    color: #e11d48;
-                    border: 1px solid rgba(244, 63, 94, 0.16);
-                    box-shadow: var(--pu-depth-raised);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.2s;
+                    position: relative; z-index: 2; width: 44px; height: 44px; border-radius: 13px;
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(244, 63, 94, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex; align-items: center; justify-content: center;
                 }
-                .pu-dropzone:hover .pu-dropzone-icon,
-                .pu-dropzone.is-dragging .pu-dropzone-icon {
-                    transform: translateY(-4px) scale(1.05);
-                    color: #be123c;
-                }
-                .pu-dropzone-title {
-                    font-size: 1rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                    line-height: 1.3;
-                    position: relative;
-                    z-index: 2;
-                }
-                .pu-dropzone-title span { color: #e11d48; }
-                .pu-dropzone-sub {
-                    font-size: 0.8125rem;
-                    color: #64748b;
-                    margin: 0;
-                    line-height: 1.4;
-                    position: relative;
-                    z-index: 2;
-                }
+                .pu-dropzone-title { font-size: 1rem; font-weight: 550; color: #0f172a; margin: 0 0 0.2rem; line-height: 1.3; position: relative; z-index: 2; }
+                .pu-dropzone-title span { color: #f43f5e; }
+                .pu-dropzone-sub { font-size: 0.78rem; font-weight: 450; color: #475569; margin: 0; line-height: 1.4; position: relative; z-index: 2; }
 
-                /* Capability Strip */
-                .pu-capabilities {
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 1rem;
-                }
+                .pu-capabilities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; width: 100%; }
                 .pu-cap-item {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    padding: 0.85rem 1.05rem;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 13px;
-                    box-shadow: var(--pu-depth-raised);
-                    transition: transform 0.2s ease;
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.38rem; padding: 0.42rem 0.55rem;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 245, 246) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.14); border-radius: 999px;
+                    box-shadow: 0 4px 10px -6px rgba(244, 63, 94, 0.14), inset 0 1px 0 #ffffff; min-width: 0;
                 }
-                .pu-cap-item:hover { transform: translateY(-2px); }
                 .pu-cap-bare-icon { flex-shrink: 0; }
-                .pu-cap-bare-icon.is-rose { color: #e11d48; }
-                .pu-cap-bare-icon.is-blue { color: #2563eb; }
-                .pu-cap-bare-icon.is-green { color: #059669; }
+                .pu-cap-bare-icon.is-rose { color: #f43f5e; }
+                .pu-cap-bare-icon.is-blue { color: #3b82f6; }
+                .pu-cap-bare-icon.is-green { color: #10b981; }
                 .pu-cap-text { min-width: 0; }
-                .pu-cap-text h3 {
-                    font-size: 0.82rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0;
-                    line-height: 1.25;
-                }
-                .pu-cap-text p {
-                    font-size: 0.72rem;
-                    color: #64748b;
-                    margin: 0.1rem 0 0 0;
-                    line-height: 1.25;
+                .pu-cap-text h3 { font-size: 0.72rem; font-weight: 500; color: #334155; margin: 0; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pu-cap-text p { display: none; }
+
+                /* Responsive 2-Col Studio Layout */
+                .pdfunlock-layout-grid { display: grid; grid-template-columns: 1fr; gap: 1.2rem; align-items: start; max-width: 100%; overflow: hidden; }
+                .pdfunlock-main { max-width: 100%; overflow: hidden; min-width: 0; }
+                .pdfunlock-sidebar { min-width: 0; width: 100%; }
+                @media (min-width: 960px) {
+                    .pdfunlock-layout-grid.has-files { grid-template-columns: minmax(0, 1fr) 300px; }
                 }
 
-                /* Full-Width Active Workspace */
-                .pu-workspace-grid {
-                    display: grid;
-                    grid-template-columns: 1fr;
-                    gap: 1rem;
-                    align-items: start;
-                }
-                @media (min-width: 900px) {
-                    .pu-workspace-grid {
-                        grid-template-columns: minmax(0, 1fr) 360px;
-                        align-items: stretch;
-                    }
+                .pu-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; margin-bottom: 0.6rem; }
+                .pu-section-title-group { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .pu-section-title { margin: 0; font-size: 0.86rem; font-weight: 550; color: #0f172a; }
+                .pu-status-badge { font-size: 0.68rem; font-weight: 550; padding: 0.15rem 0.52rem; border-radius: 999px; }
+                .pu-status-badge.is-locked { color: #f43f5e; background: rgba(244, 63, 94, 0.1); }
+                .pu-status-badge.is-ready { color: #059669; background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.22); }
+                .pu-add-pill-btn {
+                    display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.35rem 0.78rem; border-radius: 999px;
+                    border: 1px solid rgba(244, 63, 94, 0.22); background: linear-gradient(135deg, rgba(244, 63, 94, 0.08) 0%, rgba(244, 63, 94, 0.16) 100%);
+                    color: #f43f5e; font-size: 0.72rem; font-weight: 550; cursor: pointer;
                 }
 
-                .pu-card {
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 13px;
-                    box-shadow: var(--pu-depth-raised);
-                    overflow: hidden;
+                .pu-files-well {
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    border: 1.5px solid rgba(244, 63, 94, 0.16); border-radius: 18px; padding: 0.7rem;
+                    box-shadow: var(--pu-depth-inset-lg);
                 }
-                .pu-card.is-dragging {
-                    border-color: #f43f5e;
-                    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.15), var(--pu-depth-raised);
+                .pu-files-list { display: flex; flex-direction: column; gap: 0.6rem; }
+                .pu-file-card {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-left: 3px solid #f43f5e; border-radius: 0;
+                    padding: 0.65rem 0.78rem; box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+                    display: flex; flex-direction: column; gap: 0.6rem;
                 }
-                .pu-card-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.65rem;
-                    padding: 0.6rem 0.9rem;
-                    border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+                .pu-file-card.is-ready { border-left-color: #10b981; }
+                .pu-file-top { display: flex; align-items: center; gap: 0.55rem; }
+                .pu-file-icon { display: flex; align-items: center; flex-shrink: 0; }
+                .pu-file-icon.is-locked { color: #f43f5e; }
+                .pu-file-icon.is-ready { color: #10b981; }
+                .pu-file-details { flex: 1; min-width: 0; }
+                .pu-file-name { font-size: 0.78rem; font-weight: 550; color: #0f172a; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pu-file-meta { font-size: 0.66rem; font-weight: 450; color: #64748b; margin: 0.06rem 0 0; }
+                .pu-badge { font-size: 0.64rem; font-weight: 600; padding: 0.16rem 0.48rem; border-radius: 999px; flex-shrink: 0; }
+                .pu-badge.is-locked { color: #f43f5e; background: rgb(255, 241, 242); }
+                .pu-badge.is-ready { color: #059669; background: #ecfdf5; }
+                .pu-file-remove-btn {
+                    width: 24px; height: 24px; border-radius: 999px; border: none; background: transparent; color: #94a3b8;
+                    display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
                 }
-                .pu-card-head-left {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.5rem;
-                    min-width: 0;
-                }
-                .pu-card-title {
-                    font-size: 0.8rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    flex-shrink: 0;
-                }
-                .pu-status-pill {
-                    font-size: 0.68rem;
-                    font-weight: 600;
-                    padding: 0.16rem 0.55rem;
-                    border-radius: 999px;
-                    white-space: nowrap;
-                }
-                .pu-status-pill.is-ready { background: #ecfdf5; color: #059669; }
-                .pu-status-pill.is-locked { background: #fff1f2; color: #e11d48; }
+                .pu-file-remove-btn:hover { color: #f43f5e; background: rgba(244, 63, 94, 0.1); }
 
-                /* Documents List */
-                .pu-docs-card {
-                    display: flex;
-                    flex-direction: column;
-                }
-                .pu-add-btn {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 0.25rem;
-                    height: 26px;
-                    padding: 0 0.55rem;
-                    border-radius: 7px;
-                    background: transparent;
-                    color: #e11d48;
-                    border: none;
-                    font-size: 0.75rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    flex-shrink: 0;
-                    transition: background 0.15s;
-                }
-                .pu-add-btn:hover { background: #fff1f2; }
-                .pu-file-list {
-                    display: flex;
-                    flex-direction: column;
-                    flex: 1;
-                    max-height: 430px;
-                    overflow-y: auto;
-                }
-                .pu-file-row-wrap {
-                    border-bottom: 1px solid rgba(226, 232, 240, 0.65);
-                    transition: background 0.15s;
-                }
-                .pu-file-row-wrap:last-child { border-bottom: none; }
-                .pu-file-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.65rem;
-                    padding: 0.65rem 0.9rem;
-                }
-                .pu-file-bare-icon { flex-shrink: 0; }
-                .pu-file-bare-icon.is-ready { color: #10b981; }
-                .pu-file-bare-icon.is-locked { color: #e11d48; }
-                .pu-file-info {
-                    flex: 1;
-                    min-width: 0;
-                }
-                .pu-file-name {
-                    font-size: 0.8rem;
-                    font-weight: 600;
-                    color: #0f172a;
-                    margin: 0;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .pu-file-meta {
-                    font-size: 0.7rem;
-                    color: #64748b;
-                    margin: 0.1rem 0 0 0;
-                }
-                .pu-badge {
-                    font-size: 0.66rem;
-                    font-weight: 700;
-                    padding: 0.16rem 0.5rem;
-                    border-radius: 999px;
-                    flex-shrink: 0;
-                }
-                .pu-badge.is-ready { background: #ecfdf5; color: #059669; }
-                .pu-badge.is-locked { background: #fff1f2; color: #e11d48; }
-                .pu-file-remove {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 6px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #94a3b8;
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    flex-shrink: 0;
-                    transition: background 0.15s, color 0.15s;
-                }
-                .pu-file-remove:hover {
-                    background: #fee2e2;
-                    color: #dc2626;
-                }
-
-                /* Inline Password Box */
-                .pu-unlock-box {
-                    margin: 0 0.9rem 0.75rem;
-                    padding: 0.55rem 0.65rem;
-                    background: #f8fafc;
-                    box-shadow: var(--pu-depth-inset);
-                    border-radius: 9px;
-                }
-                .pu-unlock-input-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.45rem;
-                }
-                .pu-pass-wrap {
-                    position: relative;
-                    flex: 1;
-                    display: flex;
-                    align-items: center;
-                }
+                .pu-unlock-box { display: flex; flex-direction: column; gap: 0.38rem; padding-top: 0.25rem; border-top: 1px dashed rgba(244, 63, 94, 0.18); }
+                .pu-unlock-input-row { display: flex; align-items: center; gap: 0.45rem; }
+                .pu-pass-wrap { position: relative; flex: 1; display: flex; align-items: center; min-width: 0; }
                 .pu-input {
-                    width: 100%;
-                    height: 34px;
-                    padding: 0 0.6rem;
-                    border: 1px solid rgba(226, 232, 240, 0.65);
-                    border-radius: 8px;
-                    background: #ffffff;
-                    box-shadow: var(--pu-depth-inset);
-                    color: #0f172a;
-                    font-size: 0.78rem;
-                    font-weight: 500;
-                    outline: none;
-                    transition: border-color 0.15s, box-shadow 0.15s;
-                    box-sizing: border-box;
+                    width: 100%; min-width: 0; padding: 0.48rem 0.65rem; font-size: 0.76rem; font-weight: 500;
+                    border: 1px solid rgba(15, 23, 42, 0.12); border-radius: 10px; outline: none; color: #0f172a; background: #ffffff; box-sizing: border-box;
                 }
-                .pu-input:focus {
-                    border-color: #f43f5e;
-                    box-shadow: var(--pu-depth-inset), 0 0 0 2px rgba(244, 63, 94, 0.14);
-                }
-                .pu-pass-input { padding-right: 2rem; }
+                .pu-pass-input { padding-right: 2.1rem; }
+                .pu-input:focus { border-color: #f43f5e; box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.12); }
                 .pu-eye-btn {
-                    position: absolute;
-                    right: 0.45rem;
-                    width: 24px;
-                    height: 24px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    background: transparent;
-                    border: none;
-                    color: #94a3b8;
-                    cursor: pointer;
+                    position: absolute; right: 0.4rem; border: none; background: transparent; color: #64748b;
+                    width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
                 }
-                .pu-eye-btn:hover { color: #475569; }
                 .pu-verify-btn {
-                    height: 34px;
-                    padding: 0 0.85rem;
-                    border-radius: 8px;
-                    border: none;
-                    background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%);
-                    color: #ffffff;
-                    font-size: 0.75rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    flex-shrink: 0;
-                    box-shadow: 0 3px 10px rgba(225, 29, 72, 0.25);
-                    transition: transform 0.15s, box-shadow 0.15s;
+                    border: none; border-radius: 10px; padding: 0.48rem 0.9rem; font-size: 0.74rem; font-weight: 550; color: #ffffff;
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%); cursor: pointer; flex-shrink: 0;
+                    display: inline-flex; align-items: center; justify-content: center; min-width: 64px;
                 }
-                .pu-verify-btn:hover {
-                    transform: translateY(-1px);
-                    box-shadow: 0 5px 14px rgba(225, 29, 72, 0.35);
-                }
-                .pu-inline-error {
-                    margin: 0.35rem 0 0 0;
-                    display: flex;
-                    align-items: center;
-                    gap: 0.3rem;
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #dc2626;
-                }
+                .pu-verify-btn:disabled { opacity: 0.5; cursor: wait; }
+                .pu-inline-error { margin: 0; font-size: 0.69rem; font-weight: 550; color: #e11d48; display: inline-flex; align-items: center; gap: 0.3rem; }
 
-                /* Right Sidebar */
-                .pu-sidebar-card {
-                    padding: 0.95rem;
-                    height: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    justify-content: space-between;
-                    box-sizing: border-box;
+                /* Non-blocking Inline Progress Banner */
+                .pu-inline-progress {
+                    background: linear-gradient(135deg, #ffffff 0%, rgb(255, 245, 246) 55%, rgb(255, 234, 237) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.18); border-radius: 16px; padding: 0.7rem 0.9rem; margin-top: 0.85rem;
+                    box-shadow: 0 10px 22px -12px rgba(244, 63, 94, 0.2), inset 0 1px 0 #ffffff;
                 }
+                .pu-inline-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
+                .pu-loader-head { display: flex; align-items: center; gap: 0.55rem; min-width: 0; flex: 1; }
+                .pu-loader-emblem { position: relative; width: 28px; height: 28px; border-radius: 8px; background: rgba(244, 63, 94, 0.1); color: #f43f5e; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+                .pu-loader-scan { position: absolute; left: 2px; right: 2px; height: 2px; background: #f43f5e; animation: puScanBeam 1.2s ease-in-out infinite; }
+                .pu-loader-title { font-size: 0.75rem; font-weight: 550; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pu-inline-progress-pct { font-size: 0.72rem; font-weight: 600; color: #f43f5e; }
+                .pu-inline-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(244, 63, 94, 0.12); overflow: hidden; }
+                .pu-inline-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #fda4af 0%, #fb7185 45%, #f43f5e 100%); transition: width 0.2s ease; }
+                @keyframes puScanBeam { 0%, 100% { top: 4px; opacity: 0.4; } 50% { top: calc(100% - 6px); opacity: 1; } }
+
+                /* Sidebar Export Card */
+                .pu-summary-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 248, 249) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 20px; padding: 1.1rem;
+                    box-shadow: var(--pu-depth-card); position: sticky; top: 3.4rem; width: 100%; box-sizing: border-box;
+                }
+                .pu-summary-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.85rem; }
+                .pu-summary-title { font-size: 0.92rem; font-weight: 550; margin: 0; color: #0f172a; }
+                .pu-summary-count { font-size: 0.7rem; font-weight: 550; color: #059669; }
+
                 .pu-metrics-grid {
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 0.55rem;
+                    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.42rem; padding: 0.55rem;
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 100%);
+                    border-radius: 14px; box-shadow: var(--pu-depth-inset-sm); margin-bottom: 0.9rem;
                 }
-                .pu-metric-tile {
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 0.6rem 0.4rem;
-                    background: #f8fafc;
-                    box-shadow: var(--pu-depth-inset);
-                    border-radius: 10px;
-                }
-                .pu-metric-label {
-                    font-size: 0.66rem;
-                    font-weight: 600;
-                    color: #64748b;
-                }
-                .pu-metric-val {
-                    font-size: 1rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin-top: 0.1rem;
-                }
-                .pu-metric-val.is-green { color: #059669; }
-                .pu-metric-val.is-rose { color: #e11d48; }
+                .pu-metric-tile { background: #ffffff; border-radius: 10px; padding: 0.45rem 0.35rem; text-align: center; display: flex; flex-direction: column; gap: 0.1rem; }
+                .pu-metric-tile span { font-size: 0.62rem; font-weight: 500; color: #64748b; }
+                .pu-metric-tile strong { font-size: 0.88rem; font-weight: 600; color: #0f172a; }
+                .pu-metric-tile strong.is-green { color: #059669; }
+                .pu-metric-tile strong.is-rose { color: #f43f5e; }
 
-                .pu-output-section {
-                    margin-top: 1rem;
-                    padding-top: 0.9rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.8);
-                }
-                .pu-field {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.28rem;
-                }
-                .pu-label {
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #475569;
-                }
-                .pu-suffix-group {
-                    display: flex;
-                    align-items: center;
-                    height: 35px;
-                    border: 1px solid rgba(226, 232, 240, 0.6);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--pu-depth-inset);
-                    overflow: hidden;
-                }
-                .pu-suffix-group:focus-within {
-                    border-color: #f43f5e;
-                    background: #ffffff;
-                    box-shadow: var(--pu-depth-inset), 0 0 0 2px rgba(244, 63, 94, 0.14);
-                }
-                .pu-suffix-input {
-                    border: none !important;
-                    background: transparent !important;
-                    box-shadow: none !important;
-                    height: 100%;
-                    border-radius: 0;
-                }
-                .pu-suffix-tag {
-                    padding: 0 0.55rem;
-                    height: 100%;
-                    display: flex;
-                    align-items: center;
-                    background: #eef2f6;
-                    border-left: 1px solid rgba(226, 232, 240, 0.8);
-                    font-size: 0.72rem;
-                    font-weight: 600;
-                    color: #64748b;
-                    flex-shrink: 0;
-                }
+                .pu-field-group { margin-bottom: 0.88rem; }
+                .pu-field-label { display: block; font-size: 0.7rem; font-weight: 500; color: #475569; margin-bottom: 0.35rem; }
+                .pu-filename-row { display: flex; align-items: center; gap: 0.4rem; }
+                .pu-ext-badge { font-size: 0.68rem; font-weight: 550; color: #f43f5e; background: rgba(244, 63, 94, 0.1); padding: 0.4rem 0.55rem; border-radius: 10px; flex-shrink: 0; }
 
-                .pu-primary-btn {
-                    margin-top: 0.85rem;
-                    width: 100%;
-                    height: 40px;
-                    border-radius: 10px;
-                    border: none;
-                    background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%);
-                    color: #ffffff;
-                    font-size: 0.82rem;
-                    font-weight: 600;
-                    box-shadow: 0 5px 15px rgba(225, 29, 72, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
+                .pu-export-btn {
+                    width: 100%; border: none; padding: 0.74rem 1rem; font-weight: 550;
+                    display: flex; align-items: center; justify-content: center; gap: 7px;
+                    cursor: pointer; transition: all 0.2s ease; font-size: 0.82rem; border-radius: 999px; color: #ffffff;
+                    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%);
+                    box-shadow: 0 8px 18px -6px rgba(244, 63, 94, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
                 }
-                .pu-primary-btn:hover:not(:disabled) {
-                    background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
-                    box-shadow: 0 8px 22px rgba(225, 29, 72, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-                    transform: translateY(-1px);
-                }
-                .pu-primary-btn:disabled {
-                    background: #cbd5e1;
-                    color: #64748b;
-                    box-shadow: none;
-                    cursor: not-allowed;
-                }
-                .pu-helper-warn {
-                    margin: 0.5rem 0 0 0;
-                    text-align: center;
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #e11d48;
-                }
+                .pu-export-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 22px -6px rgba(244, 63, 94, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32); }
+                .pu-export-btn:disabled { opacity: 0.45; cursor: not-allowed; background: #cbd5e1 !important; box-shadow: none !important; color: #64748b !important; }
+                .pu-helper-warn { margin: 0.55rem 0 0; font-size: 0.68rem; font-weight: 500; color: #e11d48; text-align: center; }
 
-                /* Creative Upload Progress Modal */
-                .pu-modal-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.52);
-                    backdrop-filter: blur(8px);
-                    -webkit-backdrop-filter: blur(8px);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 1rem;
-                    z-index: 200000;
-                    animation: puFadeIn 0.18s ease-out;
+                /* Post-Download Completion & Other Tools */
+                .pu-complete-wrap { width: 100%; max-width: 720px; margin: 0.75rem auto 0; display: flex; flex-direction: column; gap: 1.5rem; }
+                .pu-complete-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(255, 248, 249) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 22px; padding: 1.35rem;
+                    box-shadow: var(--pu-depth-card); display: flex; flex-direction: column; gap: 1rem;
                 }
-                @keyframes puFadeIn {
-                    from { opacity: 0; }
-                    to { opacity: 1; }
+                .pu-complete-top { display: flex; flex-direction: column; align-items: flex-start; gap: 0.45rem; }
+                .pu-complete-badge { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.28rem 0.72rem; border-radius: 999px; background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.22); color: #059669; font-size: 0.72rem; font-weight: 550; }
+                .pu-complete-heading { margin: 0; font-size: 1.12rem; font-weight: 600; color: #0f172a; letter-spacing: -0.015em; }
+                .pu-final-file-well {
+                    background: linear-gradient(135deg, rgb(255, 241, 242) 0%, rgb(255, 228, 230) 52%, rgb(255, 237, 240) 100%);
+                    border: 1px solid rgba(244, 63, 94, 0.16); border-radius: 16px; padding: 0.85rem; box-shadow: var(--pu-depth-inset-lg);
                 }
-                .pu-upload-card {
-                    width: 100%;
-                    max-width: 370px;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.95);
-                    border-radius: 20px;
-                    padding: 1.85rem 1.65rem 1.5rem;
-                    text-align: center;
-                    box-shadow: 0 24px 50px rgba(15, 23, 42, 0.22),
-                                inset 0 1px 0 rgba(255, 255, 255, 1);
+                .pu-final-file-row { background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 0; padding: 0.7rem 0.85rem; display: flex; align-items: center; gap: 0.85rem; box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12); }
+                .pu-final-thumb { width: 44px; height: 54px; border: 1px solid rgba(244, 63, 94, 0.2); border-radius: 0; background: rgb(255, 241, 242); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+                .pu-final-meta-col { min-width: 0; flex: 1; }
+                .pu-final-filename { margin: 0 0 0.22rem; font-size: 0.92rem; font-weight: 600; color: #0f172a; word-break: break-word; }
+                .pu-final-specs { margin: 0; font-size: 0.74rem; font-weight: 450; color: #64748b; }
+                .pu-complete-actions { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+                .pu-download-again-btn { flex: 1; min-width: 170px; }
+                .pu-secondary-pill-btn {
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.32rem; padding: 0.72rem 1.05rem;
+                    border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.12); background: #ffffff; color: #334155;
+                    font-size: 0.8rem; font-weight: 550; cursor: pointer; transition: all 0.18s ease;
                 }
-                .pu-upload-visual {
-                    position: relative;
-                    width: 104px;
-                    height: 104px;
-                    margin: 0 auto 1.1rem;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pu-progress-ring {
-                    position: absolute;
-                    inset: 0;
-                    width: 100%;
-                    height: 100%;
-                    transform: rotate(-90deg);
-                }
-                .pu-ring-bg {
-                    fill: none;
-                    stroke: #e2e8f0;
-                    stroke-width: 5;
-                }
-                .pu-ring-fill {
-                    fill: none;
-                    stroke-width: 5;
-                    stroke-linecap: round;
-                    transition: stroke-dashoffset 0.25s ease;
-                    filter: drop-shadow(0 0 6px rgba(244, 63, 94, 0.35));
-                }
-                .pu-scan-doc {
-                    position: relative;
-                    width: 48px;
-                    height: 60px;
-                    background: #ffffff;
-                    border: 1px solid rgba(244, 63, 94, 0.22);
-                    border-radius: 7px;
-                    box-shadow: 4px 4px 10px rgba(163, 177, 198, 0.35),
-                                -3px -3px 8px rgba(255, 255, 255, 0.95);
-                    padding: 10px 8px;
-                    display: flex;
-                    flex-direction: column;
-                    justify-content: space-between;
-                    overflow: hidden;
-                }
-                .pu-scan-lines {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 4px;
-                }
-                .pu-scan-lines span {
-                    display: block;
-                    height: 3px;
-                    width: 100%;
-                    background: #e2e8f0;
-                    border-radius: 2px;
-                }
-                .pu-scan-lines span.short { width: 68%; }
-                .pu-scan-seal {
-                    align-self: center;
-                    color: #94a3b8;
-                    border: 1px dashed #cbd5e1;
-                    border-radius: 4px;
-                    padding: 3px 5px;
-                    transition: all 0.25s ease;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pu-scan-seal.is-stamped {
-                    color: #e11d48;
-                    background: #fff1f2;
-                    border: 1px solid rgba(244, 63, 94, 0.45);
-                    transform: scale(1.06);
-                }
-                .pu-scan-beam {
-                    position: absolute;
-                    left: 0;
-                    right: 0;
-                    height: 3px;
-                    background: linear-gradient(90deg, transparent, #f43f5e, transparent);
-                    box-shadow: 0 0 10px rgba(244, 63, 94, 0.75);
-                    animation: puScanSweep 1.35s ease-in-out infinite;
-                }
-                @keyframes puScanSweep {
-                    0% { top: 4px; opacity: 0.4; }
-                    50% { top: calc(100% - 7px); opacity: 1; }
-                    100% { top: 4px; opacity: 0.4; }
-                }
+                .pu-secondary-pill-btn:hover { border-color: rgba(244, 63, 94, 0.35); color: #f43f5e; }
 
-                .pu-upload-badge-row {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    margin-bottom: 0.55rem;
+                .pu-other-tools-section { display: flex; flex-direction: column; gap: 0.72rem; }
+                .pu-other-tools-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+                .pu-other-tools-header h3 { margin: 0; font-size: 0.9rem; font-weight: 550; color: #0f172a; }
+                .pu-all-tools-link { display: inline-flex; align-items: center; gap: 0.28rem; border: none; background: transparent; color: #f43f5e; font-size: 0.76rem; font-weight: 550; cursor: pointer; padding: 0.2rem 0.1rem; }
+                .pu-other-tools-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 0.65rem; }
+                .pu-other-tool-card {
+                    display: flex; align-items: center; gap: 0.65rem; padding: 0.72rem 0.85rem; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 16px;
+                    box-shadow: 0 6px 16px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff; cursor: pointer; text-align: left;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
                 }
-                .pu-upload-count,
-                .pu-upload-size {
-                    font-size: 0.68rem;
-                    font-weight: 700;
-                    padding: 0.18rem 0.55rem;
-                    border-radius: 999px;
-                }
-                .pu-upload-count { background: #fff1f2; color: #e11d48; }
-                .pu-upload-size { background: #f1f5f9; color: #475569; }
-                .pu-upload-title {
-                    font-size: 1.02rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                }
-                .pu-upload-status {
-                    font-size: 0.78rem;
-                    color: #64748b;
-                    margin: 0 0 1.15rem 0;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .pu-depth-progress-wrap {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.65rem;
-                }
-                .pu-depth-progress-track {
-                    flex: 1;
-                    height: 10px;
-                    background: #eef2f6;
-                    border-radius: 999px;
-                    box-shadow: inset 2px 2px 4px rgba(163, 177, 198, 0.35),
-                                inset -2px -2px 4px rgba(255, 255, 255, 0.9);
-                    overflow: hidden;
-                    padding: 1.5px;
-                }
-                .pu-depth-progress-fill {
-                    position: relative;
-                    height: 100%;
-                    border-radius: 999px;
-                    background: linear-gradient(90deg, #f43f5e 0%, #e11d48 100%);
-                    transition: width 0.2s ease;
-                    overflow: hidden;
-                }
-                .pu-depth-progress-glow {
-                    position: absolute;
-                    top: 0;
-                    right: 0;
-                    width: 18px;
-                    height: 100%;
-                    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65));
-                }
-                .pu-depth-progress-pct {
-                    font-size: 0.78rem;
-                    font-weight: 700;
-                    color: #e11d48;
-                    min-width: 36px;
-                    text-align: right;
-                    font-variant-numeric: tabular-nums;
-                }
-                .pu-upload-stages {
-                    margin-top: 1.15rem;
-                    padding-top: 0.9rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.8);
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 0.45rem;
-                }
-                .pu-stage-pill {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.35rem;
-                    padding: 0.35rem 0.45rem;
-                    border-radius: 8px;
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #94a3b8;
-                    background: #f8fafc;
-                    box-shadow: inset 1px 1px 3px rgba(163, 177, 198, 0.2),
-                                inset -1px -1px 3px rgba(255, 255, 255, 0.85);
-                    transition: all 0.2s;
-                }
-                .pu-stage-dot {
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 50%;
-                    background: #e2e8f0;
-                    color: #64748b;
-                    font-size: 0.62rem;
-                    font-weight: 700;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pu-stage-pill.is-current { color: #be123c; background: #fff1f2; }
-                .pu-stage-pill.is-current .pu-stage-dot { background: #e11d48; color: #ffffff; }
-                .pu-stage-pill.is-done { color: #059669; background: #ecfdf5; }
-                .pu-stage-pill.is-done .pu-stage-dot { background: #10b981; color: #ffffff; }
+                .pu-other-tool-card:hover { transform: translateY(-2px); border-color: rgba(244, 63, 94, 0.3); box-shadow: 0 10px 22px -10px rgba(244, 63, 94, 0.22); }
+                .pu-other-tool-icon { width: 34px; height: 34px; border-radius: 10px; background: rgba(244, 63, 94, 0.1); color: #f43f5e; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+                .pu-other-tool-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+                .pu-other-tool-text strong { font-size: 0.78rem; font-weight: 550; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pu-other-tool-text span { font-size: 0.67rem; font-weight: 450; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pu-other-tool-arrow { color: #94a3b8; flex-shrink: 0; }
 
-                .pu-modal-spinner {
-                    width: 50px;
-                    height: 50px;
-                    margin: 0 auto 1rem;
-                    border-radius: 14px;
-                    background: #fff1f2;
-                    color: #e11d48;
-                    box-shadow: 4px 4px 10px rgba(163, 177, 198, 0.3),
-                                -4px -4px 10px rgba(255, 255, 255, 0.95);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
+                .error-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); background: #ffffff; padding: 0.85rem 1.35rem; border-radius: 14px; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14); display: flex; align-items: center; gap: 10px; z-index: 10000; border: 1px solid #fee2e2; font-size: 0.82rem; }
+                .success-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); color: #ffffff; padding: 0.78rem 1.35rem; border-radius: 999px; display: flex; align-items: center; gap: 10px; z-index: 10000; font-size: 0.82rem; font-weight: 550; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2); background: #0f172a; }
+                .toast-close-btn { background: none; border: none; color: #94a3b8; cursor: pointer; }
+                .spin { animation: spin 1s linear infinite; }
+                @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-                .spin { animation: pu-spin 1s linear infinite; }
-                @keyframes pu-spin {
-                    from { transform: rotate(0deg); }
-                    to { transform: rotate(360deg); }
-                }
-
-                /* Tablet & Mobile Responsiveness */
                 @media (max-width: 768px) {
-                    .pu-page { padding: 0.5rem 0.75rem 3rem; }
-                    .pu-header {
-                        position: sticky;
-                        top: 0.5rem;
-                        z-index: 50;
-                        height: 44px;
-                        margin-bottom: 0.75rem;
-                    }
-                    .pu-title { font-size: 0.9rem; }
-                    .pu-clear-btn span { display: none; }
-                    .pu-clear-btn {
-                        width: 30px;
-                        padding: 0;
-                        justify-content: center;
-                    }
-                    .pu-dropzone { height: 185px; }
-                    .pu-capabilities {
-                        grid-template-columns: 1fr;
-                        gap: 0.55rem;
-                    }
-                    .pu-file-list { max-height: 220px; }
+                    .pdf-unlock-container { padding-top: 0 !important; padding-bottom: 5.5rem !important; }
+                    .pu-header { margin: 0 -0.75rem 0.85rem; padding: calc(env(safe-area-inset-top, 0px) + 0.65rem) 0.75rem 0.65rem; }
+                    .pu-title { font-size: 0.94rem; }
+                    .pu-dropzone { height: 148px; }
+                    .pu-cap-item { padding: 0.38rem 0.42rem; gap: 0.3rem; }
+                    .pu-cap-text h3 { font-size: 0.66rem; }
+                    .pu-files-well { padding: 0.55rem; border-radius: 16px; }
+                    .pu-summary-card { position: static; margin-top: 0.25rem; padding: 1rem; }
+                    .pu-complete-card { padding: 1rem; border-radius: 18px; }
+                    .pu-other-tools-grid { grid-template-columns: 1fr; }
                 }
             `}</style>
         </main>

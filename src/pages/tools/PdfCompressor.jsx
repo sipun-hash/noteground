@@ -1,88 +1,52 @@
 import SEO from '../../components/SEO';
-import React, { useState, useRef, useEffect } from 'react';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
-    ChevronLeft, ChevronRight, ChevronDown, Upload, FileText, Download,
-    RefreshCw, AlertCircle, Check, X,
-    Maximize2, Sparkles, Scale
+    ChevronLeft, ChevronRight, FileText, Download, RefreshCw,
+    AlertCircle, Check, X, Maximize2, Sparkles, Scale, Plus,
+    ArrowRight, Eye, Droplets, Lock, Unlock, RotateCw
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import * as pdfjsLib from 'pdfjs-dist';
+import { configurePdfWorker } from '../../utils/pdfWorker';
 import { PDFDocument } from 'pdf-lib';
-import { consumeHandoffFiles } from '../../services/toolHandoffStore';
-import ToolChainActions from '../../components/ToolChainActions';
+import {
+    isPdfFile,
+    computeThumbnailScale,
+    formatBytesCompact,
+    canvasToThumbnailUrl,
+    buildSmartSizePresets
+} from '../../utils/pdfMergeHelpers';
+import { consumeHandoffFiles, getChainTargets, setHandoffFiles } from '../../services/toolHandoffStore';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+configurePdfWorker(pdfjsLib);
 
-const SmoothSelect = ({ value, onChange, options, ariaLabel }) => {
-    const [open, setOpen] = useState(false);
-    const containerRef = useRef(null);
-
-    useEffect(() => {
-        if (!open) return;
-        const handleOutside = (e) => {
-            if (containerRef.current && !containerRef.current.contains(e.target)) {
-                setOpen(false);
-            }
-        };
-        const handleKey = (e) => {
-            if (e.key === 'Escape') setOpen(false);
-        };
-        document.addEventListener('mousedown', handleOutside);
-        document.addEventListener('keydown', handleKey);
-        return () => {
-            document.removeEventListener('mousedown', handleOutside);
-            document.removeEventListener('keydown', handleKey);
-        };
-    }, [open]);
-
-    const selectedOption = options.find((opt) => opt.value === value) || options[0];
-
-    return (
-        <div className={`pc-dropdown ${open ? 'is-open' : ''}`} ref={containerRef}>
-            <button
-                type="button"
-                className="pc-dropdown-trigger"
-                onClick={() => setOpen((prev) => !prev)}
-                aria-haspopup="listbox"
-                aria-expanded={open}
-                aria-label={ariaLabel}
-            >
-                <span className="pc-dropdown-value">{selectedOption?.label}</span>
-                <ChevronDown size={13} className="pc-dropdown-chevron" />
-            </button>
-
-            {open && (
-                <div className="pc-dropdown-menu" role="listbox">
-                    {options.map((opt) => {
-                        const isSelected = opt.value === value;
-                        return (
-                            <button
-                                key={opt.value}
-                                type="button"
-                                role="option"
-                                aria-selected={isSelected}
-                                className={`pc-dropdown-item ${isSelected ? 'is-selected' : ''}`}
-                                onClick={() => {
-                                    onChange(opt.value);
-                                    setOpen(false);
-                                }}
-                            >
-                                <span className="pc-dropdown-item-label">{opt.label}</span>
-                                {isSelected && <Check size={12} className="pc-dropdown-check" />}
-                            </button>
-                        );
-                    })}
-                </div>
-            )}
-        </div>
-    );
+const TOOL_CARD_META = {
+    'pdf-viewer': { icon: Eye, desc: 'Read & annotate' },
+    'pdf-watermark': { icon: Droplets, desc: 'Add text or stamp' },
+    'pdf-protect': { icon: Lock, desc: 'Set password lock' },
+    'pdf-unlock': { icon: Unlock, desc: 'Remove security' }
 };
 
-const UNIT_OPTIONS = [
-    { value: 'KB', label: 'KB' },
-    { value: 'MB', label: 'MB' }
-];
+const canvasToJpgBlob = (canvas, quality) => new Promise((resolve, reject) => {
+    if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('Could not encode JPEG blob.'));
+        }, 'image/jpeg', quality);
+    } else {
+        try {
+            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+            const raw = atob(dataUrl.split(',')[1]);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            resolve(new Blob([bytes], { type: 'image/jpeg' }));
+        } catch (err) {
+            reject(err);
+        }
+    }
+});
 
 const PdfCompressor = () => {
     const navigate = useNavigate();
@@ -93,48 +57,73 @@ const PdfCompressor = () => {
     const [thumbnails, setThumbnails] = useState([]);
     const [optimizedThumbnails, setOptimizedThumbnails] = useState([]);
 
-    // User-driven target size (starts empty with placeholder, no auto-compression)
     const [targetSize, setTargetSize] = useState('');
     const [sizeUnit, setSizeUnit] = useState('KB');
+    const [previewTab, setPreviewTab] = useState('original'); // 'original' | 'optimized'
 
-    // Optimized PDF stats
+    // Optimized output metadata
     const [optimizedUrl, setOptimizedUrl] = useState('');
     const [optimizedSize, setOptimizedSize] = useState(0);
     const [optimizedQuality, setOptimizedQuality] = useState(null);
     const [optimizedScale, setOptimizedScale] = useState(null);
 
     const [outputName, setOutputName] = useState('compressed_document');
-    const [processing, setProcessing] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [processing, setProcessing] = useState(false);
     const [uploadProgress, setUploadProgress] = useState(0);
     const [loadingStatus, setLoadingStatus] = useState('');
-    const [success, setSuccess] = useState(null);
-    const [error, setError] = useState(null);
-    const [currentStep, setCurrentStep] = useState('metadata'); // 'metadata' | 'compressing' | 'finalizing'
     const [isDraggingOver, setIsDraggingOver] = useState(false);
 
-    // Fullscreen Preview Modal State: { source: 'original' | 'optimized', index: number } | null
+    const [completeResult, setCompleteResult] = useState(null);
+    const [handoffBusyId, setHandoffBusyId] = useState(null);
     const [fullscreenPage, setFullscreenPage] = useState(null);
     const [highResPreviewUrl, setHighResPreviewUrl] = useState(null);
-    const touchStartRef = useRef(null);
+    const [success, setSuccess] = useState(null);
+    const [error, setError] = useState(null);
 
     const fileInputRef = useRef(null);
     const pdfDocRef = useRef(null);
     const sourceCanvasesRef = useRef([]);
     const optimizedBlobRef = useRef(null);
+    const loadSessionRef = useRef(0);
+    const origThumbUrlsRef = useRef([]);
+    const optThumbUrlsRef = useRef([]);
+    const optimizedUrlRef = useRef('');
+    const touchStartRef = useRef(null);
+
+    const revokeList = (listRef) => {
+        if (typeof URL?.revokeObjectURL === 'function') {
+            for (const url of listRef.current) {
+                URL.revokeObjectURL(url);
+            }
+        }
+        listRef.current = [];
+    };
+
+    const revokeOptimizedPdfUrl = () => {
+        if (optimizedUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(optimizedUrlRef.current);
+            optimizedUrlRef.current = '';
+        }
+    };
 
     useEffect(() => {
         return () => {
-            if (optimizedUrl) URL.revokeObjectURL(optimizedUrl);
+            loadSessionRef.current += 1;
+            revokeList(origThumbUrlsRef);
+            revokeList(optThumbUrlsRef);
+            revokeOptimizedPdfUrl();
+            pdfDocRef.current?.destroy?.();
+            pdfDocRef.current = null;
         };
-    }, [optimizedUrl]);
+    }, []);
 
     // Lock body scroll & keyboard navigation when fullscreen preview is open
     useEffect(() => {
         if (!fullscreenPage) {
             document.body.style.overflow = '';
             setHighResPreviewUrl(null);
-            return;
+            return undefined;
         }
         document.body.style.overflow = 'hidden';
 
@@ -146,9 +135,9 @@ const PdfCompressor = () => {
             if (e.key === 'Escape') {
                 setFullscreenPage(null);
             } else if (e.key === 'ArrowLeft') {
-                setFullscreenPage(prev => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev));
+                setFullscreenPage((prev) => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev));
             } else if (e.key === 'ArrowRight') {
-                setFullscreenPage(prev => (prev && prev.index < total - 1 ? { ...prev, index: prev.index + 1 } : prev));
+                setFullscreenPage((prev) => (prev && prev.index < total - 1 ? { ...prev, index: prev.index + 1 } : prev));
             }
         };
 
@@ -159,45 +148,61 @@ const PdfCompressor = () => {
         };
     }, [fullscreenPage, thumbnails.length, optimizedThumbnails.length]);
 
-    // Render crisp high-resolution page when viewing original page in fullscreen
+    // Render crisp higher-res original page when inspecting fullscreen
     useEffect(() => {
         if (!fullscreenPage || fullscreenPage.source !== 'original' || !pdfDocRef.current) {
             setHighResPreviewUrl(null);
-            return;
+            return undefined;
         }
         let cancelled = false;
+        let hiUrl = '';
         setHighResPreviewUrl(null);
+
         pdfDocRef.current.getPage(fullscreenPage.index + 1).then(async (page) => {
-            const viewport = page.getViewport({ scale: 1.8 });
+            const viewport = page.getViewport({ scale: 1.7 });
             const canvas = document.createElement('canvas');
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
-            const context = canvas.getContext('2d');
-            context.fillStyle = '#ffffff';
-            context.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({ canvasContext: context, viewport }).promise;
-            if (!cancelled) {
-                setHighResPreviewUrl(canvas.toDataURL('image/webp'));
-            }
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
+            const ctx = canvas.getContext('2d', { alpha: false });
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: ctx, viewport }).promise;
+            page.cleanup?.();
+            const blob = await canvasToJpgBlob(canvas, 0.9);
+            if (cancelled) return;
+            hiUrl = URL.createObjectURL(blob);
+            setHighResPreviewUrl(hiUrl);
         }).catch(() => {});
+
         return () => {
             cancelled = true;
+            if (hiUrl && typeof URL?.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(hiUrl);
+            }
         };
     }, [fullscreenPage]);
 
     const processSelectedFile = async (selectedFile) => {
-        if (!selectedFile || (selectedFile.type !== 'application/pdf' && !selectedFile.name.toLowerCase().endsWith('.pdf'))) {
-            setError("Please upload a valid PDF document.");
+        if (!isPdfFile(selectedFile)) {
+            setError('Please upload a valid PDF document.');
             setTimeout(() => setError(null), 3000);
             return;
         }
 
+        const currentSession = ++loadSessionRef.current;
+        revokeList(origThumbUrlsRef);
+        revokeList(optThumbUrlsRef);
+        revokeOptimizedPdfUrl();
+        pdfDocRef.current?.destroy?.();
+        pdfDocRef.current = null;
+
         setError(null);
         setSuccess(null);
+        setCompleteResult(null);
+        setFullscreenPage(null);
         setLoading(true);
         setProcessing(false);
-        setUploadProgress(5);
-        setCurrentStep('metadata');
+        setUploadProgress(6);
         setLoadingStatus(`Reading ${selectedFile.name}...`);
 
         optimizedBlobRef.current = null;
@@ -206,51 +211,79 @@ const PdfCompressor = () => {
         setOptimizedThumbnails([]);
         setOptimizedQuality(null);
         setOptimizedScale(null);
+        setPreviewTab('original');
         setTargetSize('');
-        setSizeUnit('KB');
+        setSizeUnit(selectedFile.size >= 2 * 1024 * 1024 ? 'MB' : 'KB');
 
         setFile(selectedFile);
         setOriginalSize(selectedFile.size);
+        setThumbnails([]);
+        setPageCount(0);
         sourceCanvasesRef.current = [];
 
         const rawName = selectedFile.name.replace(/\.pdf$/i, '') || 'compressed_document';
         setOutputName(`${rawName}_compressed`);
 
+        const sharedCanvas = document.createElement('canvas');
+        const sharedCtx = sharedCanvas.getContext('2d', { alpha: false });
+
         try {
             const arrayBuffer = await selectedFile.arrayBuffer();
-            const data = new Uint8Array(arrayBuffer);
-            const loadingTask = pdfjsLib.getDocument({ data });
-            const pdf = await loadingTask.promise;
+            const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+
+            if (loadSessionRef.current !== currentSession) {
+                pdf.destroy?.();
+                return;
+            }
 
             pdfDocRef.current = pdf;
             setPageCount(pdf.numPages);
+            setUploadProgress(12);
 
-            const thumbs = [];
+            const batch = [];
             for (let i = 1; i <= pdf.numPages; i++) {
-                setLoadingStatus(`Rendering page ${i} of ${pdf.numPages}...`);
-                const page = await pdf.getPage(i);
-                const viewport = page.getViewport({ scale: 0.65 });
-                const canvas = document.createElement('canvas');
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-                const context = canvas.getContext('2d');
-                context.fillStyle = '#ffffff';
-                context.fillRect(0, 0, canvas.width, canvas.height);
+                if (loadSessionRef.current !== currentSession) return;
 
-                await page.render({ canvasContext: context, viewport }).promise;
-                thumbs.push(canvas.toDataURL('image/jpeg', 0.85));
-                setUploadProgress(Math.max(8, Math.round((i / pdf.numPages) * 95)));
+                const page = await pdf.getPage(i);
+                const baseVp = page.getViewport({ scale: 1 });
+                const thumbScale = computeThumbnailScale(baseVp.width, 280);
+                const viewport = page.getViewport({ scale: thumbScale });
+
+                sharedCanvas.width = Math.max(1, Math.round(viewport.width));
+                sharedCanvas.height = Math.max(1, Math.round(viewport.height));
+                sharedCtx.fillStyle = '#ffffff';
+                sharedCtx.fillRect(0, 0, sharedCanvas.width, sharedCanvas.height);
+
+                await page.render({ canvasContext: sharedCtx, viewport }).promise;
+                page.cleanup?.();
+
+                const { url, isObjectUrl } = await canvasToThumbnailUrl(sharedCanvas);
+                if (isObjectUrl && url) origThumbUrlsRef.current.push(url);
+
+                batch.push(url);
+                if (batch.length >= 4 || i === pdf.numPages || i <= 2) {
+                    const chunk = batch.splice(0, batch.length);
+                    setThumbnails((prev) => [...prev, ...chunk]);
+                }
+
+                setLoadingStatus(`Rendering page ${i} of ${pdf.numPages}...`);
+                setUploadProgress(Math.round(12 + (i / pdf.numPages) * 88));
+
+                if (i % 4 === 0) {
+                    await new Promise((r) => setTimeout(r, 0));
+                }
             }
-            setThumbnails(thumbs);
-            setUploadProgress(100);
-            setLoadingStatus('All pages ready');
-            await new Promise(resolve => setTimeout(resolve, 280));
         } catch (err) {
-            console.error("PDF Parsing failed:", err);
-            setError("Failed to open or load PDF document.");
-            setFile(null);
+            if (loadSessionRef.current === currentSession) {
+                console.error('PDF parsing failed:', err);
+                setError('Failed to open or load PDF document.');
+                setFile(null);
+            }
         } finally {
-            setLoading(false);
+            if (loadSessionRef.current === currentSession) {
+                setLoading(false);
+                setLoadingStatus('');
+            }
             if (fileInputRef.current) fileInputRef.current.value = '';
         }
     };
@@ -266,11 +299,13 @@ const PdfCompressor = () => {
             processSelectedFile(handoff.files[0]);
         }
         navigate('/workspace/pdf-compressor', { replace: true });
-    });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [location.search, navigate]);
 
     const handleFileSelect = (e) => {
         const selectedFile = e.target.files?.[0];
         if (selectedFile) processSelectedFile(selectedFile);
+        e.target.value = '';
     };
 
     const handleDragOver = (e) => {
@@ -293,78 +328,115 @@ const PdfCompressor = () => {
         if (droppedFile) processSelectedFile(droppedFile);
     };
 
-    // Render PDF pages once at base 1.6x resolution for fast multi-pass binary search
+    // Cache compact compressed master blobs per page (1 reusable canvas at a time)
+    // to eliminate multi-canvas GPU/RAM OOM on large 60-150+ page PDFs.
     const ensureSourceCanvases = async (pdfjsDoc) => {
         if (sourceCanvasesRef.current.length === pdfjsDoc.numPages) {
             return sourceCanvasesRef.current;
         }
+        const total = pdfjsDoc.numPages;
+        const maxSidePx = total > 80 ? 1150 : (total > 35 ? 1400 : 1800);
+        const workCanvas = document.createElement('canvas');
+        const workCtx = workCanvas.getContext('2d', { alpha: false });
         const rendered = [];
-        for (let i = 1; i <= pdfjsDoc.numPages; i++) {
-            setLoadingStatus(`Preparing page ${i} of ${pdfjsDoc.numPages}...`);
-            const page = await pdfjsDoc.getPage(i);
-            const originalViewport = page.getViewport({ scale: 1.0 });
-            const maxDim = Math.max(originalViewport.width, originalViewport.height);
-            const baseScale = Math.min(1.6, 1800 / Math.max(1, maxDim));
-            const viewport = page.getViewport({ scale: baseScale });
 
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(viewport.width));
-            canvas.height = Math.max(1, Math.round(viewport.height));
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        try {
+            for (let i = 1; i <= total; i++) {
+                setLoadingStatus(`Preparing page ${i} of ${total}...`);
+                const page = await pdfjsDoc.getPage(i);
+                const originalViewport = page.getViewport({ scale: 1.0 });
+                const maxDim = Math.max(originalViewport.width, originalViewport.height);
+                const baseScale = Math.min(1.6, maxSidePx / Math.max(1, maxDim));
+                const viewport = page.getViewport({ scale: baseScale });
 
-            await page.render({ canvasContext: ctx, viewport }).promise;
-            rendered.push({
-                canvas,
-                ptWidth: originalViewport.width,
-                ptHeight: originalViewport.height
-            });
-            setUploadProgress(Math.max(8, Math.round((i / pdfjsDoc.numPages) * 28)));
+                const w = Math.max(1, Math.round(viewport.width));
+                const h = Math.max(1, Math.round(viewport.height));
+                workCanvas.width = w;
+                workCanvas.height = h;
+                workCtx.fillStyle = '#ffffff';
+                workCtx.fillRect(0, 0, w, h);
+
+                await page.render({ canvasContext: workCtx, viewport }).promise;
+                page.cleanup?.();
+
+                const masterBlob = await canvasToJpgBlob(workCanvas, 0.94);
+                rendered.push({
+                    masterBlob,
+                    width: w,
+                    height: h,
+                    ptWidth: originalViewport.width,
+                    ptHeight: originalViewport.height
+                });
+                setUploadProgress(Math.max(8, Math.round((i / total) * 28)));
+            }
+        } finally {
+            workCanvas.width = 0;
+            workCanvas.height = 0;
         }
         sourceCanvasesRef.current = rendered;
         return rendered;
     };
 
-    const buildPdfFromCanvases = async (sourcePages, scale, quality) => {
+    const drawSourcePageToScratch = async (srcPage, scratchCtx, targetW, targetH) => {
+        if (typeof createImageBitmap === 'function' && srcPage.masterBlob) {
+            const bitmap = await createImageBitmap(srcPage.masterBlob);
+            try {
+                scratchCtx.drawImage(bitmap, 0, 0, targetW, targetH);
+            } finally {
+                bitmap.close?.();
+            }
+            return;
+        }
+        if (srcPage.canvas) {
+            scratchCtx.drawImage(srcPage.canvas, 0, 0, targetW, targetH);
+        }
+    };
+
+    const buildPdfFromCanvases = async (sourcePages, scale, quality, withPreviews = false) => {
         const outPdfDoc = await PDFDocument.create();
         const pagePreviews = [];
         const scratch = document.createElement('canvas');
-        const scratchCtx = scratch.getContext('2d');
+        const scratchCtx = scratch.getContext('2d', { alpha: false });
 
-        for (let i = 0; i < sourcePages.length; i++) {
-            const { canvas: srcCanvas, ptWidth, ptHeight } = sourcePages[i];
-            const targetW = Math.max(120, Math.round(srcCanvas.width * scale));
-            const targetH = Math.max(120, Math.round(srcCanvas.height * scale));
+        try {
+            for (let i = 0; i < sourcePages.length; i++) {
+                const srcPage = sourcePages[i];
+                const targetW = Math.max(120, Math.round(srcPage.width * scale));
+                const targetH = Math.max(120, Math.round(srcPage.height * scale));
 
-            scratch.width = targetW;
-            scratch.height = targetH;
-            scratchCtx.fillStyle = '#ffffff';
-            scratchCtx.fillRect(0, 0, targetW, targetH);
-            scratchCtx.imageSmoothingEnabled = true;
-            scratchCtx.imageSmoothingQuality = 'high';
-            scratchCtx.drawImage(srcCanvas, 0, 0, targetW, targetH);
+                scratch.width = targetW;
+                scratch.height = targetH;
+                scratchCtx.fillStyle = '#ffffff';
+                scratchCtx.fillRect(0, 0, targetW, targetH);
+                scratchCtx.imageSmoothingEnabled = true;
+                scratchCtx.imageSmoothingQuality = 'high';
+                await drawSourcePageToScratch(srcPage, scratchCtx, targetW, targetH);
 
-            const jpegDataUrl = scratch.toDataURL('image/jpeg', quality);
-            pagePreviews.push(jpegDataUrl);
+                const blob = await canvasToJpgBlob(scratch, quality);
+                if (withPreviews) {
+                    pagePreviews.push(blob);
+                }
 
-            const base64Data = jpegDataUrl.split(',')[1];
-            const imageBytes = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
-            const embeddedImage = await outPdfDoc.embedJpg(imageBytes);
-            const outPage = outPdfDoc.addPage([ptWidth, ptHeight]);
+                const imageBytes = await blob.arrayBuffer();
+                const embeddedImage = await outPdfDoc.embedJpg(imageBytes);
+                const outPage = outPdfDoc.addPage([srcPage.ptWidth, srcPage.ptHeight]);
 
-            outPage.drawImage(embeddedImage, {
-                x: 0,
-                y: 0,
-                width: ptWidth,
-                height: ptHeight
-            });
+                outPage.drawImage(embeddedImage, {
+                    x: 0,
+                    y: 0,
+                    width: srcPage.ptWidth,
+                    height: srcPage.ptHeight
+                });
+            }
+        } finally {
+            scratch.width = 0;
+            scratch.height = 0;
         }
 
         const pdfBytes = await outPdfDoc.save();
         return {
             blob: new Blob([pdfBytes], { type: 'application/pdf' }),
-            pagePreviews,
+            previewBlobs: pagePreviews,
             scale,
             quality
         };
@@ -389,68 +461,66 @@ const PdfCompressor = () => {
     const handleCompress = async () => {
         const numericTarget = parseFloat(targetSize);
         if (!file || !numericTarget || numericTarget <= 0) {
-            setError("Enter a valid target file size.");
+            setError('Enter a valid target file size.');
             setTimeout(() => setError(null), 3000);
             return;
         }
 
         setProcessing(true);
         setUploadProgress(5);
-        setCurrentStep('compressing');
-        setLoadingStatus('Analyzing...');
+        setLoadingStatus('Analyzing PDF...');
         setError(null);
+        setCompleteResult(null);
 
         try {
             const pdfjsDoc = pdfDocRef.current || await (async () => {
                 const arrayBuffer = await file.arrayBuffer();
-                const data = new Uint8Array(arrayBuffer);
-                const loadingTask = pdfjsLib.getDocument({ data });
-                const pdf = await loadingTask.promise;
+                const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
                 pdfDocRef.current = pdf;
                 return pdf;
             })();
 
-            const targetBytes = Math.round(numericTarget * (sizeUnit === 'KB' ? 1000 : 1000 * 1000));
+            const targetBytes = Math.round(numericTarget * (sizeUnit === 'KB' ? 1024 : 1024 * 1024));
 
             if (targetBytes >= originalSize) {
-                setCurrentStep('finalizing');
                 setLoadingStatus('Already within target size');
                 setUploadProgress(100);
-                await new Promise(resolve => setTimeout(resolve, 200));
+                revokeList(optThumbUrlsRef);
+                revokeOptimizedPdfUrl();
 
+                const nextPdfUrl = URL.createObjectURL(file);
+                optimizedUrlRef.current = nextPdfUrl;
                 optimizedBlobRef.current = file;
-                setOptimizedUrl(URL.createObjectURL(file));
+                setOptimizedUrl(nextPdfUrl);
                 setOptimizedSize(file.size);
                 setOptimizedScale(1.0);
                 setOptimizedQuality(1.0);
                 setOptimizedThumbnails(thumbnails);
+                setPreviewTab('optimized');
                 return;
             }
 
             const sourcePages = await ensureSourceCanvases(pdfjsDoc);
             const targetLabel = `${numericTarget} ${sizeUnit}`;
 
-            // Probe highest quality first (t = 1.0)
             setLoadingStatus(`Fitting to ${targetLabel} · Pass 1...`);
             setUploadProgress(35);
-            await new Promise(r => setTimeout(r, 0));
+            await new Promise((r) => setTimeout(r, 0));
 
             const maxParams = mapParamToScaleQuality(1.0);
-            let probeMax = await buildPdfFromCanvases(sourcePages, maxParams.scale, maxParams.quality);
-            let bestUnder = probeMax.blob.size <= targetBytes ? probeMax : null;
-            let smallestOverall = probeMax;
+            const probeMax = await buildPdfFromCanvases(sourcePages, maxParams.scale, maxParams.quality, false);
+            let bestUnder = probeMax.blob.size <= targetBytes ? { scale: maxParams.scale, quality: maxParams.quality, size: probeMax.blob.size } : null;
+            let smallestOverall = { scale: maxParams.scale, quality: maxParams.quality, size: probeMax.blob.size };
 
-            // If 1.6x quality is already smaller than targetBytes, optionally try 1.25x scale for closer crispness
-            if (bestUnder && bestUnder.blob.size < targetBytes * 0.85) {
-                setLoadingStatus(`Refining crispness near ${targetLabel}...`);
-                setUploadProgress(65);
-                await new Promise(r => setTimeout(r, 0));
-                const ultraCrisp = await buildPdfFromCanvases(sourcePages, 1.25, 0.96);
-                if (ultraCrisp.blob.size <= targetBytes && ultraCrisp.blob.size > bestUnder.blob.size) {
-                    bestUnder = ultraCrisp;
+            if (bestUnder && bestUnder.size < targetBytes * 0.85) {
+                setLoadingStatus(`Refining clarity near ${targetLabel}...`);
+                setUploadProgress(68);
+                await new Promise((r) => setTimeout(r, 0));
+                const ultraCrisp = await buildPdfFromCanvases(sourcePages, 1.25, 0.96, false);
+                if (ultraCrisp.blob.size <= targetBytes && ultraCrisp.blob.size > bestUnder.size) {
+                    bestUnder = { scale: 1.25, quality: 0.96, size: ultraCrisp.blob.size, cached: ultraCrisp };
                 }
             } else if (!bestUnder) {
-                // Binary search across continuous [0.0, 1.0] to match targetBytes closely
                 let lo = 0.0;
                 let hi = 1.0;
                 const maxIterations = 7;
@@ -459,18 +529,18 @@ const PdfCompressor = () => {
                     const mid = (lo + hi) / 2;
                     const { scale, quality } = mapParamToScaleQuality(mid);
 
-                    setLoadingStatus(`Fitting ${targetLabel} · Pass ${iter}/${maxIterations} (${formatBytes(smallestOverall.blob.size)})`);
-                    setUploadProgress(35 + Math.round((iter / maxIterations) * 58));
-                    await new Promise(r => setTimeout(r, 0));
+                    setLoadingStatus(`Fitting ${targetLabel} · Pass ${iter}/${maxIterations} (${formatBytesCompact(smallestOverall.size)})`);
+                    setUploadProgress(35 + Math.round((iter / maxIterations) * 56));
+                    await new Promise((r) => setTimeout(r, 0));
 
-                    const candidate = await buildPdfFromCanvases(sourcePages, scale, quality);
-                    if (candidate.blob.size < smallestOverall.blob.size) {
-                        smallestOverall = candidate;
+                    const candidate = await buildPdfFromCanvases(sourcePages, scale, quality, false);
+                    if (candidate.blob.size < smallestOverall.size) {
+                        smallestOverall = { scale, quality, size: candidate.blob.size, cached: candidate };
                     }
 
                     if (candidate.blob.size <= targetBytes) {
-                        if (!bestUnder || candidate.blob.size > bestUnder.blob.size) {
-                            bestUnder = candidate;
+                        if (!bestUnder || candidate.blob.size > bestUnder.size) {
+                            bestUnder = { scale, quality, size: candidate.blob.size, cached: candidate };
                         }
                         lo = mid;
                         if (candidate.blob.size >= targetBytes * 0.96) {
@@ -481,69 +551,127 @@ const PdfCompressor = () => {
                     }
                 }
 
-                // Ultra-low fallback if target is extremely tight
                 if (!bestUnder) {
                     setLoadingStatus(`Applying maximum reduction for ${targetLabel}...`);
-                    setUploadProgress(95);
-                    await new Promise(r => setTimeout(r, 0));
-                    const ultraLow = await buildPdfFromCanvases(sourcePages, 0.16, 0.06);
-                    if (ultraLow.blob.size < smallestOverall.blob.size) {
-                        smallestOverall = ultraLow;
+                    setUploadProgress(94);
+                    await new Promise((r) => setTimeout(r, 0));
+                    const ultraLow = await buildPdfFromCanvases(sourcePages, 0.16, 0.06, false);
+                    if (ultraLow.blob.size < smallestOverall.size) {
+                        smallestOverall = { scale: 0.16, quality: 0.06, size: ultraLow.blob.size, cached: ultraLow };
                     }
                     if (ultraLow.blob.size <= targetBytes) {
-                        bestUnder = ultraLow;
+                        bestUnder = { scale: 0.16, quality: 0.06, size: ultraLow.blob.size, cached: ultraLow };
                     }
                 }
             }
 
-            const chosen = bestUnder || smallestOverall;
+            const winner = bestUnder || smallestOverall;
+            setLoadingStatus('Generating preview sheets...');
+            setUploadProgress(96);
 
-            setCurrentStep('finalizing');
-            setLoadingStatus('Finalizing optimized PDF...');
-            setUploadProgress(100);
-            await new Promise(resolve => setTimeout(resolve, 300));
-
+            // Render final winning pass with preview thumbnails for UI inspection
+            const chosen = await buildPdfFromCanvases(sourcePages, winner.scale, winner.quality, true);
             const useOriginal = chosen.blob.size > originalSize;
             const finalBlob = useOriginal ? file : chosen.blob;
+
+            revokeList(optThumbUrlsRef);
+            revokeOptimizedPdfUrl();
+
+            let nextThumbUrls = thumbnails;
+            if (!useOriginal && chosen.previewBlobs.length > 0) {
+                nextThumbUrls = chosen.previewBlobs.map((b) => {
+                    const u = URL.createObjectURL(b);
+                    optThumbUrlsRef.current.push(u);
+                    return u;
+                });
+            }
+
+            const nextPdfUrl = URL.createObjectURL(finalBlob);
+            optimizedUrlRef.current = nextPdfUrl;
             optimizedBlobRef.current = finalBlob;
 
-            setOptimizedUrl(URL.createObjectURL(finalBlob));
+            setOptimizedUrl(nextPdfUrl);
             setOptimizedSize(finalBlob.size);
             setOptimizedScale(useOriginal ? 1.0 : chosen.scale);
             setOptimizedQuality(useOriginal ? 1.0 : chosen.quality);
-            setOptimizedThumbnails(useOriginal ? thumbnails : chosen.pagePreviews);
+            setOptimizedThumbnails(nextThumbUrls);
+            setPreviewTab('optimized');
+            setUploadProgress(100);
+            setSuccess(`Optimized to ${formatBytesCompact(finalBlob.size)}.`);
+            setTimeout(() => setSuccess(null), 2400);
         } catch (err) {
-            console.error("PDF compression failure:", err);
-            setError("An error occurred during PDF optimization.");
+            console.error('PDF compression failure:', err);
+            setError('An error occurred during PDF optimization.');
         } finally {
             setProcessing(false);
+            setLoadingStatus('');
         }
+    };
+
+    const triggerBlobDownload = (url, fileName) => {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     };
 
     const handleDownload = () => {
         const blobToDownload = optimizedBlobRef.current;
         if (!blobToDownload && !optimizedUrl) return;
 
-        const finalName = `${outputName.trim().replace(/\.pdf$/i, '') || 'compressed_document'}.pdf`;
-        const downloadUrl = blobToDownload ? URL.createObjectURL(blobToDownload) : optimizedUrl;
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.download = finalName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        if (blobToDownload) {
-            setTimeout(() => URL.revokeObjectURL(downloadUrl), 1500);
-        }
+        const safeBase = (outputName || 'compressed_document').trim().replace(/\.pdf$/i, '') || 'compressed_document';
+        const finalName = `${safeBase}.pdf`;
+        const url = optimizedUrlRef.current || optimizedUrl;
 
-        setSuccess("Downloaded.");
-        setTimeout(() => setSuccess(null), 3000);
+        triggerBlobDownload(url, finalName);
+        setCompleteResult({
+            fileName: finalName,
+            sizeBytes: optimizedSize || blobToDownload?.size || 0,
+            pageCount,
+            blob: blobToDownload,
+            previewThumb: optimizedThumbnails[0] || thumbnails[0] || null
+        });
+        setSuccess('Optimized PDF downloaded!');
+        setTimeout(() => setSuccess(null), 2600);
+    };
+
+    const handleDownloadAgain = () => {
+        if (!completeResult || !optimizedUrlRef.current) return;
+        triggerBlobDownload(optimizedUrlRef.current, completeResult.fileName);
+    };
+
+    const chainTools = useMemo(() => getChainTargets('pdf-compressor', 1), []);
+
+    const handleSendToTool = async (tool) => {
+        if (!completeResult?.blob || handoffBusyId) return;
+        setHandoffBusyId(tool.id);
+        try {
+            const outFile = new File([completeResult.blob], completeResult.fileName, {
+                type: 'application/pdf',
+                lastModified: Date.now()
+            });
+            setHandoffFiles([outFile], 'pdf-compressor');
+            navigate(`${tool.route}?handoff=1`);
+        } catch (err) {
+            setError(err.message || 'Could not pass PDF to the selected tool.');
+        } finally {
+            setHandoffBusyId(null);
+        }
     };
 
     const reset = () => {
-        if (optimizedUrl) URL.revokeObjectURL(optimizedUrl);
+        loadSessionRef.current += 1;
+        revokeList(origThumbUrlsRef);
+        revokeList(optThumbUrlsRef);
+        revokeOptimizedPdfUrl();
+        pdfDocRef.current?.destroy?.();
+        pdfDocRef.current = null;
         optimizedBlobRef.current = null;
+        sourceCanvasesRef.current = [];
         setFile(null);
+        setCompleteResult(null);
         setOriginalSize(0);
         setPageCount(0);
         setThumbnails([]);
@@ -553,54 +681,38 @@ const PdfCompressor = () => {
         setOptimizedQuality(null);
         setOptimizedScale(null);
         setTargetSize('');
+        setPreviewTab('original');
         setFullscreenPage(null);
         setError(null);
         setSuccess(null);
-        pdfDocRef.current = null;
-        sourceCanvasesRef.current = [];
-        setCurrentStep('metadata');
         setUploadProgress(0);
+        setLoading(false);
+        setProcessing(false);
     };
 
-    const formatBytes = (bytes) => {
-        if (!bytes) return '0 B';
-        const k = 1000;
-        if (bytes < k) return `${bytes} B`;
-        if (bytes < k * k) return `${parseFloat((bytes / k).toFixed(2))} KB`;
-        return `${parseFloat((bytes / (k * k)).toFixed(2))} MB`;
-    };
+    const savedPercent = (() => {
+        if (!originalSize || !optimizedSize || optimizedSize >= originalSize) return 0;
+        return Math.round(((originalSize - optimizedSize) / originalSize) * 100);
+    })();
 
-    const compressionPercent = () => {
-        if (!originalSize || !optimizedSize) return 0;
-        const diff = originalSize - optimizedSize;
-        const percent = (diff / originalSize) * 100;
-        return percent > 0 ? Math.round(percent) : 0;
-    };
-
-    const suggestedKb = originalSize ? Math.max(50, Math.round((originalSize / 1000) * 0.6)) : 300;
-    const suggestedPlaceholder = sizeUnit === 'KB'
-        ? `e.g. ${suggestedKb}`
-        : `e.g. ${Math.max(0.1, (suggestedKb / 1000).toFixed(1))}`;
-
-    const ringRadius = 42;
-    const ringCircumference = 2 * Math.PI * ringRadius;
-    const ringOffset = ringCircumference - (uploadProgress / 100) * ringCircumference;
-
-    const uploadStages = processing
-        ? [
-            { key: 'metadata', label: 'Read' },
-            { key: 'compressing', label: 'Compress' },
-            { key: 'finalizing', label: 'Finalize' }
-        ]
-        : [
-            { key: 'metadata', label: 'Read' },
-            { key: 'render', label: 'Render' },
-            { key: 'ready', label: 'Ready' }
-        ];
-
-    const activeStageIndex = processing
-        ? uploadStages.findIndex(s => s.key === currentStep)
-        : (uploadProgress >= 100 ? 2 : (uploadProgress >= 20 ? 1 : 0));
+    const smartPresets = useMemo(() => buildSmartSizePresets(originalSize), [originalSize]);
+    const balancedPreset = smartPresets[Math.min(1, Math.max(0, smartPresets.length - 1))];
+    const suggestedPlaceholder = (() => {
+        if (!originalSize) return 'e.g. 300';
+        if (balancedPreset) {
+            if (balancedPreset.unit === sizeUnit) return `e.g. ${balancedPreset.val}`;
+            if (balancedPreset.unit === 'KB' && sizeUnit === 'MB') {
+                return `e.g. ${Math.max(0.01, (Number(balancedPreset.val) / 1024).toFixed(2))}`;
+            }
+            if (balancedPreset.unit === 'MB' && sizeUnit === 'KB') {
+                return `e.g. ${Math.round(Number(balancedPreset.val) * 1024)}`;
+            }
+        }
+        const halfKb = Math.max(1, Math.round((originalSize / 1024) * 0.5));
+        return sizeUnit === 'KB'
+            ? `e.g. ${halfKb}`
+            : `e.g. ${Math.max(0.01, (halfKb / 1024).toFixed(2))}`;
+    })();
 
     const fullscreenList = fullscreenPage?.source === 'optimized' ? optimizedThumbnails : thumbnails;
     const fullscreenImgSrc = fullscreenPage
@@ -621,35 +733,43 @@ const PdfCompressor = () => {
         touchStartRef.current = null;
         if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
             if (dx < 0 && fullscreenPage.index < fullscreenList.length - 1) {
-                setFullscreenPage(prev => ({ ...prev, index: prev.index + 1 }));
+                setFullscreenPage((prev) => ({ ...prev, index: prev.index + 1 }));
             } else if (dx > 0 && fullscreenPage.index > 0) {
-                setFullscreenPage(prev => ({ ...prev, index: prev.index - 1 }));
+                setFullscreenPage((prev) => ({ ...prev, index: prev.index - 1 }));
             }
         }
     };
 
+    const activeThumbs = previewTab === 'optimized' && optimizedThumbnails.length > 0 ? optimizedThumbnails : thumbnails;
+    const activeSource = previewTab === 'optimized' && optimizedThumbnails.length > 0 ? 'optimized' : 'original';
+
     return (
-        <main className="pop-in pc-page">
+        <main className="container pop-in pdf-compressor-container">
             <SEO
-                title="PDF Size Optimizer"
-                description="Compress PDF files to your exact target KB or MB locally in your browser."
+                title="PDF Size Optimizer - Compress PDF in KB/MB Free"
+                description="Compress PDF files to a specific target size in KB or MB. Smart client-side rescaling and resource optimization on Noteground."
+                canonicalPath="/workspace/pdf-compressor"
+                structuredData={buildToolStructuredData({
+                    name: 'PDF Size Optimizer - Compress PDF in KB/MB Free',
+                    description: 'Compress PDF files to a specific target size in KB or MB. Smart client-side rescaling and resource optimization on Noteground.',
+                    path: '/workspace/pdf-compressor'
+                })}
             />
 
-            {/* Full-Width Header (No icon containers) */}
             <header className="pc-header">
                 <div className="pc-header-left">
                     <button
                         type="button"
-                        onClick={() => navigate('/workspace')}
-                        className="pc-bare-icon-btn"
-                        aria-label="Back to Workspace"
+                        onClick={() => (completeResult ? setCompleteResult(null) : navigate('/workspace'))}
+                        className="pc-bare-back-btn"
+                        aria-label={completeResult ? 'Back to Optimizer' : 'Back to Workspace'}
                         title="Back"
                     >
-                        <ChevronLeft size={19} strokeWidth={2.2} />
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
                     <div className="pc-header-brand">
-                        <FileText size={17} strokeWidth={2.2} className="pc-brand-icon" />
-                        <h1 className="pc-title">PDF Optimizer</h1>
+                        <FileText size={17} strokeWidth={2} className="pc-brand-icon" />
+                        <h1 className="pc-title">PDF Size Optimizer</h1>
                     </div>
                 </div>
 
@@ -657,11 +777,11 @@ const PdfCompressor = () => {
                     <button
                         type="button"
                         onClick={reset}
-                        className="pc-clear-btn"
-                        title="Start over"
+                        className="pc-bare-clear-btn"
+                        title="Clear PDF"
                     >
-                        <X size={15} />
-                        <span>Clear</span>
+                        <X size={14} strokeWidth={2.1} />
+                        <span>{completeResult ? 'New PDF' : 'Clear'}</span>
                     </button>
                 )}
             </header>
@@ -674,8 +794,97 @@ const PdfCompressor = () => {
                 style={{ display: 'none' }}
             />
 
-            {/* Empty State */}
-            {!file ? (
+            {completeResult ? (
+                <section className="pc-complete-wrap" aria-label="Compressed PDF Ready">
+                    <div className="pc-complete-card">
+                        <div className="pc-complete-top">
+                            <span className="pc-complete-badge">
+                                <Check size={13} strokeWidth={2.5} />
+                                <span>Download Complete</span>
+                            </span>
+                            <h2 className="pc-complete-heading">Your compressed PDF is ready</h2>
+                        </div>
+
+                        <div className="pc-final-file-well">
+                            <div className="pc-final-file-row">
+                                <div className="pc-final-thumb">
+                                    {completeResult.previewThumb ? (
+                                        <img src={completeResult.previewThumb} alt={`${completeResult.fileName} cover`} />
+                                    ) : (
+                                        <FileText size={20} color="#ef4444" />
+                                    )}
+                                </div>
+                                <div className="pc-final-meta-col">
+                                    <p className="pc-final-filename">{completeResult.fileName}</p>
+                                    <p className="pc-final-specs">
+                                        {completeResult.pageCount} {completeResult.pageCount === 1 ? 'page' : 'pages'} · {formatBytesCompact(completeResult.sizeBytes)}
+                                        {savedPercent > 0 ? ` (−${savedPercent}% smaller)` : ''}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="pc-complete-actions">
+                            <button
+                                type="button"
+                                onClick={handleDownloadAgain}
+                                className="pc-export-btn pc-download-again-btn"
+                            >
+                                <Download size={15} />
+                                <span>Download Again</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setCompleteResult(null)}
+                                className="pc-secondary-pill-btn"
+                            >
+                                <ChevronLeft size={14} />
+                                <span>Adjust Size</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="pc-other-tools-section">
+                        <div className="pc-other-tools-header">
+                            <h3>Other Tools</h3>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/workspace')}
+                                className="pc-all-tools-link"
+                            >
+                                <span>All Tools</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        </div>
+
+                        <div className="pc-other-tools-grid">
+                            {chainTools.map((tool) => {
+                                const meta = TOOL_CARD_META[tool.id] || { icon: FileText, desc: 'Continue editing' };
+                                const ToolIcon = meta.icon;
+                                const isBusy = handoffBusyId === tool.id;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => handleSendToTool(tool)}
+                                        disabled={Boolean(handoffBusyId)}
+                                        className="pc-other-tool-card"
+                                    >
+                                        <span className="pc-other-tool-icon">
+                                            {isBusy ? <RotateCw size={16} className="spin" /> : <ToolIcon size={16} strokeWidth={2} />}
+                                        </span>
+                                        <span className="pc-other-tool-text">
+                                            <strong>{tool.label}</strong>
+                                            <span>{meta.desc}</span>
+                                        </span>
+                                        <ArrowRight size={13} className="pc-other-tool-arrow" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            ) : !file ? (
                 <section className="pc-empty-wrap">
                     <div
                         onClick={() => fileInputRef.current?.click()}
@@ -701,254 +910,286 @@ const PdfCompressor = () => {
                                 <span className="pc-mini-badge">KB</span>
                             </div>
                             <div className="pc-dropzone-icon">
-                                <Upload size={22} strokeWidth={2.1} />
+                                <FileText size={20} strokeWidth={2} />
                             </div>
                         </div>
 
                         <h2 className="pc-dropzone-title">
-                            Drop PDF or <span>browse</span>
+                            Drop PDF here or <span>browse</span>
                         </h2>
                         <p className="pc-dropzone-sub">
-                            Compress to your target KB or MB
+                            Compress PDFs to an exact KB or MB size privately
                         </p>
                     </div>
 
                     <div className="pc-capabilities">
                         <div className="pc-cap-item">
-                            <Scale size={18} className="pc-cap-bare-icon is-rose" />
+                            <Scale size={14} className="pc-cap-bare-icon is-coral" />
                             <div className="pc-cap-text">
-                                <h3>Target Size</h3>
+                                <h3>Exact KB / MB</h3>
                                 <p>Exact KB or MB</p>
                             </div>
                         </div>
 
                         <div className="pc-cap-item">
-                            <Maximize2 size={18} className="pc-cap-bare-icon is-blue" />
+                            <Maximize2 size={14} className="pc-cap-bare-icon is-amber" />
                             <div className="pc-cap-text">
                                 <h3>Page Preview</h3>
-                                <p>Fullscreen inspect</p>
+                                <p>Inspect pages</p>
                             </div>
                         </div>
 
                         <div className="pc-cap-item">
-                            <Sparkles size={18} className="pc-cap-bare-icon is-green" />
+                            <Sparkles size={14} className="pc-cap-bare-icon is-green" />
                             <div className="pc-cap-text">
-                                <h3>Local Only</h3>
+                                <h3>Local Privacy</h3>
                                 <p>Browser processing</p>
                             </div>
                         </div>
                     </div>
                 </section>
             ) : (
-                /* Full-Width Active Workspace */
-                <div className="pc-workspace-grid">
-                    {/* Left: Dual All-Page Comparison View */}
-                    <div className="pc-compare-grid">
-                        {/* Original Panel */}
-                        <section className="pc-card pc-panel-card">
-                            <div className="pc-card-header">
-                                <span className="pc-card-title">Original ({pageCount})</span>
-                                <span className="pc-pill-meta">{formatBytes(originalSize)}</span>
+                <div className="pdfcomp-layout-grid has-files">
+                    <div className="pdfcomp-main">
+                        <section className="pc-file-section">
+                            <div className="pc-section-bar">
+                                <div className="pc-section-title-group">
+                                    <h2 className="pc-section-title">File</h2>
+                                    <span className="pc-count-badge">
+                                        {pageCount > 0 ? `${pageCount} pages` : 'Loading'}
+                                    </span>
+                                    {optimizedSize > 0 && (
+                                        <span className="pc-saved-badge">
+                                            {formatBytesCompact(optimizedSize)}
+                                            {savedPercent > 0 ? ` (−${savedPercent}%)` : ''}
+                                        </span>
+                                    )}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="pc-add-pill-btn"
+                                >
+                                    <Plus size={13} /> Change PDF
+                                </button>
                             </div>
 
-                            <div className="pc-deck-stage">
-                                {thumbnails.length > 0 ? (
-                                    <div className="pc-pages-grid">
-                                        {thumbnails.map((url, idx) => (
-                                            <button
-                                                key={idx}
-                                                type="button"
-                                                className="pc-deck-sheet"
-                                                onClick={() => setFullscreenPage({ source: 'original', index: idx })}
-                                                title={`View Page ${idx + 1} fullscreen`}
-                                            >
-                                                <div className="pc-sheet-img-wrap">
-                                                    <img src={url} alt={`Original page ${idx + 1}`} />
-                                                    <span className="pc-sheet-zoom" aria-hidden="true">
-                                                        <Maximize2 size={12} />
-                                                    </span>
-                                                </div>
-                                                <span className="pc-sheet-lbl">P{idx + 1}</span>
-                                            </button>
-                                        ))}
+                            <div className="pc-files-well">
+                                <div className="pc-file-card">
+                                    <span className="pc-file-icon">
+                                        <FileText size={16} strokeWidth={2} />
+                                    </span>
+                                    <div className="pc-file-details">
+                                        <p className="pc-file-name" title={file.name}>{file.name}</p>
+                                        <p className="pc-file-meta">
+                                            Original: {formatBytesCompact(originalSize)}
+                                            {pageCount > 0 ? ` · ${pageCount} pages` : ''}
+                                        </p>
                                     </div>
-                                ) : (
-                                    <div className="pc-preview-state">
-                                        <RefreshCw className="spin" size={20} />
-                                        <span>Rendering pages...</span>
-                                    </div>
-                                )}
-                            </div>
-
-                            <div className="pc-panel-footer">
-                                <span>{pageCount} pages</span>
-                                <span className="pc-footer-name" title={file.name}>{file.name}</span>
+                                    <button
+                                        type="button"
+                                        onClick={reset}
+                                        className="pc-file-remove-btn"
+                                        aria-label="Remove PDF"
+                                        title="Clear"
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                </div>
                             </div>
                         </section>
 
-                        {/* Compressed Panel */}
-                        <section className={`pc-card pc-panel-card pc-optimized-panel ${!optimizedUrl && !processing ? 'is-pending' : ''}`}>
-                            <div className="pc-card-header">
-                                <span className="pc-card-title">
-                                    Optimized {optimizedThumbnails.length > 0 ? `(${optimizedThumbnails.length})` : ''}
-                                </span>
-                                <div className="pc-opt-badges">
-                                    {processing ? (
-                                        <span className="pc-pill-meta">{uploadProgress}%</span>
-                                    ) : optimizedUrl ? (
-                                        <>
-                                            <span className="pc-pill-green">{formatBytes(optimizedSize)}</span>
-                                            {Number(compressionPercent()) > 0 && (
-                                                <span className="pc-pill-save">-{compressionPercent()}%</span>
-                                            )}
-                                        </>
-                                    ) : (
-                                        <span className="pc-pill-meta">Pending</span>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className="pc-deck-stage">
-                                {processing ? (
-                                    <div className="pc-preview-state">
-                                        <RefreshCw className="spin" size={20} style={{ color: '#e11d48' }} />
-                                        <span>{loadingStatus || 'Compressing...'}</span>
-                                        <div className="pc-inline-progress-track">
-                                            <div className="pc-inline-progress-fill" style={{ width: `${uploadProgress}%` }} />
+                        {(loading || processing) && (
+                            <div className="pc-inline-progress" role="status" aria-live="polite">
+                                <div className="pc-inline-progress-top">
+                                    <div className="pc-loader-head">
+                                        <div className="pc-loader-emblem" aria-hidden="true">
+                                            <Scale size={14} strokeWidth={2} />
+                                            <span className="pc-loader-scan" />
+                                        </div>
+                                        <div className="pc-loader-copy">
+                                            <span className="pc-loader-title">{loadingStatus || 'Working on PDF...'}</span>
+                                            <span className="pc-loader-file">{file.name}</span>
                                         </div>
                                     </div>
-                                ) : optimizedThumbnails.length > 0 ? (
-                                    <div className="pc-pages-grid">
-                                        {optimizedThumbnails.map((url, idx) => (
-                                            <button
-                                                key={idx}
-                                                type="button"
-                                                className="pc-deck-sheet"
-                                                onClick={() => setFullscreenPage({ source: 'optimized', index: idx })}
-                                                title={`View Optimized Page ${idx + 1} fullscreen`}
-                                            >
-                                                <div className="pc-sheet-img-wrap">
-                                                    <img src={url} alt={`Optimized page ${idx + 1}`} />
-                                                    <span className="pc-sheet-zoom" aria-hidden="true">
-                                                        <Maximize2 size={12} />
-                                                    </span>
-                                                </div>
-                                                <span className="pc-sheet-lbl">P{idx + 1}</span>
-                                            </button>
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="pc-preview-state">
-                                        <Scale size={20} style={{ color: '#94a3b8' }} />
-                                        <span>Set size &amp; compress</span>
-                                    </div>
-                                )}
+                                    <span className="pc-inline-progress-pct">{uploadProgress}%</span>
+                                </div>
+                                <div className="pc-inline-track">
+                                    <div className="pc-inline-fill" style={{ width: `${Math.max(8, uploadProgress)}%` }} />
+                                </div>
+                            </div>
+                        )}
+
+                        <section className="pc-preview-section">
+                            <div className="pc-section-bar">
+                                <div className="pc-section-title-group">
+                                    <h2 className="pc-section-title">Pages</h2>
+                                    {optimizedScale !== null && optimizedQuality !== null && activeSource === 'optimized' && (
+                                        <span className="pc-count-badge">
+                                            {Math.round(optimizedScale * 100)}% scale · {Math.round(optimizedQuality * 100)}% q
+                                        </span>
+                                    )}
+                                </div>
+
+                                <div className="pc-toggle-group">
+                                    <button
+                                        type="button"
+                                        onClick={() => setPreviewTab('original')}
+                                        className={`pc-toggle-btn ${activeSource === 'original' ? 'active' : ''}`}
+                                    >
+                                        Original
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPreviewTab('optimized')}
+                                        disabled={optimizedThumbnails.length === 0}
+                                        className={`pc-toggle-btn ${activeSource === 'optimized' ? 'active' : ''}`}
+                                    >
+                                        Optimized {optimizedSize > 0 ? `(${formatBytesCompact(optimizedSize)})` : ''}
+                                    </button>
+                                </div>
                             </div>
 
-                            {optimizedScale !== null && optimizedQuality !== null && (
-                                <div className="pc-panel-footer">
-                                    <span>Scale {Math.round(optimizedScale * 100)}%</span>
-                                    <span>Quality {Math.round(optimizedQuality * 100)}%</span>
+                            <div className="pc-preview-well">
+                                <div className="pc-pages-track">
+                                    {activeThumbs.map((url, idx) => (
+                                        <button
+                                            key={`${activeSource}-${idx}`}
+                                            type="button"
+                                            className="pc-deck-sheet"
+                                            onClick={() => setFullscreenPage({ source: activeSource, index: idx })}
+                                            title={`Inspect Page ${idx + 1}`}
+                                        >
+                                            <div className="pc-sheet-thumb">
+                                                <img src={url} alt={`${activeSource} page ${idx + 1}`} draggable={false} />
+                                                <span className="pc-sheet-zoom" aria-hidden="true">
+                                                    <Maximize2 size={11} />
+                                                </span>
+                                            </div>
+                                            <div className="pc-sheet-footer">
+                                                <span>P{idx + 1}</span>
+                                            </div>
+                                        </button>
+                                    ))}
+                                    {loading && activeThumbs.length === 0 && Array.from({ length: 4 }).map((_, idx) => (
+                                        <div key={`skel-${idx}`} className="pc-deck-sheet pc-page-skeleton">
+                                            <div className="pc-sheet-thumb pc-skel-body" />
+                                            <div className="pc-sheet-footer">
+                                                <span className="pc-skel-label" />
+                                            </div>
+                                        </div>
+                                    ))}
                                 </div>
-                            )}
+                            </div>
                         </section>
                     </div>
 
-                    {/* Right: Target Size Console */}
-                    <aside className="pc-sidebar">
-                        <div className="pc-card pc-sidebar-card">
-                            <div className="pc-panel">
-                                <div className="pc-form-grid">
-                                    <div className="pc-field pc-span-2">
-                                        <label className="pc-label">Target Size</label>
-                                        <div className="pc-target-row">
-                                            <input
-                                                type="number"
-                                                min="0.01"
-                                                step="any"
-                                                className="pc-input"
-                                                value={targetSize}
-                                                placeholder={suggestedPlaceholder}
-                                                onChange={(e) => {
-                                                    const val = e.target.value;
-                                                    if (val === '') {
-                                                        setTargetSize('');
-                                                    } else {
-                                                        const parsed = parseFloat(val);
-                                                        if (!isNaN(parsed)) {
-                                                            setTargetSize(val);
-                                                        }
-                                                    }
-                                                }}
-                                                onKeyDown={(e) => {
-                                                    if (e.key === 'Enter' && Number(targetSize) > 0) {
-                                                        handleCompress();
-                                                    }
-                                                }}
-                                            />
-                                            <SmoothSelect
-                                                value={sizeUnit}
-                                                onChange={setSizeUnit}
-                                                options={UNIT_OPTIONS}
-                                                ariaLabel="Size Unit"
-                                            />
-                                        </div>
+                    <aside className="pdfcomp-sidebar">
+                        <div className="pc-summary-card">
+                            <div className="pc-summary-head">
+                                <h3 className="pc-summary-title">Export</h3>
+                                <span className="pc-summary-count">
+                                    {optimizedSize > 0 ? formatBytesCompact(optimizedSize) : formatBytesCompact(originalSize)}
+                                </span>
+                            </div>
+
+                            <div className="pc-field-group">
+                                <label className="pc-field-label" htmlFor="pc-target-input">Target size</label>
+                                <div className="pc-target-row">
+                                    <input
+                                        id="pc-target-input"
+                                        type="number"
+                                        min="0.01"
+                                        step="any"
+                                        className="pc-filename-input"
+                                        value={targetSize}
+                                        placeholder={suggestedPlaceholder}
+                                        onChange={(e) => setTargetSize(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && Number(targetSize) > 0) handleCompress();
+                                        }}
+                                    />
+                                    <div className="pc-unit-pills">
+                                        {['KB', 'MB'].map((u) => (
+                                            <button
+                                                key={u}
+                                                type="button"
+                                                className={`pc-unit-pill ${sizeUnit === u ? 'active' : ''}`}
+                                                onClick={() => setSizeUnit(u)}
+                                            >
+                                                {u}
+                                            </button>
+                                        ))}
                                     </div>
+                                </div>
+
+                                {smartPresets.length > 0 && (
+                                    <div className="pc-presets-row">
+                                        {smartPresets.map((p) => {
+                                            const active = sizeUnit === p.unit && String(targetSize) === p.val;
+                                            return (
+                                                <button
+                                                    key={p.label}
+                                                    type="button"
+                                                    className={`pc-preset-chip ${active ? 'active' : ''}`}
+                                                    onClick={() => {
+                                                        setSizeUnit(p.unit);
+                                                        setTargetSize(p.val);
+                                                    }}
+                                                >
+                                                    {p.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="pc-field-group">
+                                <label className="pc-field-label" htmlFor="pc-output-name">File name</label>
+                                <div className="pc-filename-row">
+                                    <input
+                                        id="pc-output-name"
+                                        type="text"
+                                        className="pc-filename-input"
+                                        value={outputName}
+                                        onChange={(e) => setOutputName(e.target.value)}
+                                        placeholder="compressed_document"
+                                    />
+                                    <span className="pc-ext-badge">.pdf</span>
                                 </div>
                             </div>
 
-                            <div className="pc-output-section">
-                                <div className="pc-field">
-                                    <label className="pc-label">Filename</label>
-                                    <div className="pc-suffix-group">
-                                        <input
-                                            type="text"
-                                            className="pc-input pc-suffix-input"
-                                            value={outputName}
-                                            onChange={(e) => setOutputName(e.target.value)}
-                                            placeholder="compressed"
-                                        />
-                                        <span className="pc-suffix-tag">.pdf</span>
-                                    </div>
-                                </div>
-
-                                <div className={`pc-action-row ${optimizedUrl ? 'has-two' : ''}`}>
-                                    <button
-                                        type="button"
-                                        className={`pc-primary-btn ${optimizedUrl ? 'is-ready' : ''}`}
-                                        onClick={handleCompress}
-                                        disabled={processing || !targetSize || Number(targetSize) <= 0}
-                                    >
-                                        <RefreshCw className={processing ? 'spin' : ''} size={14} />
-                                        <span>{processing ? `Compressing ${uploadProgress}%` : (optimizedUrl ? 'Re-compress' : 'Compress')}</span>
-                                    </button>
-
-                                    {optimizedUrl && (
-                                        <button
-                                            type="button"
-                                            className="pc-download-btn"
-                                            onClick={handleDownload}
-                                            disabled={processing}
-                                        >
-                                            <Download size={14} />
-                                            <span>Download</span>
-                                        </button>
+                            <div className="pc-export-actions">
+                                <button
+                                    type="button"
+                                    className={`pc-export-btn ${processing ? 'is-processing' : ''}`}
+                                    onClick={handleCompress}
+                                    disabled={processing || loading || !targetSize || Number(targetSize) <= 0}
+                                >
+                                    {processing ? (
+                                        <>
+                                            <RefreshCw className="spin" size={14} />
+                                            <span>Optimizing {uploadProgress}%</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Scale size={14} />
+                                            <span>{optimizedUrl ? 'Re-compress PDF' : 'Compress PDF'}</span>
+                                        </>
                                     )}
-                                </div>
+                                </button>
 
                                 {optimizedUrl && (
-                                    <ToolChainActions
-                                        currentToolId="pdf-compressor"
-                                        fileCount={1}
+                                    <button
+                                        type="button"
+                                        className="pc-download-pill-btn"
+                                        onClick={handleDownload}
                                         disabled={processing}
-                                        title="Send compressed PDF to"
-                                        onPrepareFiles={async () => {
-                                            const blob = optimizedBlobRef.current;
-                                            if (!blob) return [];
-                                            const finalName = `${outputName.trim().replace(/\.pdf$/i, '') || 'compressed_document'}.pdf`;
-                                            return [new File([blob], finalName, { type: 'application/pdf', lastModified: Date.now() })];
-                                        }}
-                                    />
+                                    >
+                                        <Download size={15} />
+                                        <span>Download ({formatBytesCompact(optimizedSize)})</span>
+                                    </button>
                                 )}
                             </div>
                         </div>
@@ -983,7 +1224,7 @@ const PdfCompressor = () => {
                             type="button"
                             className="pc-fs-arrow prev"
                             disabled={fullscreenPage.index <= 0}
-                            onClick={() => setFullscreenPage(prev => ({ ...prev, index: prev.index - 1 }))}
+                            onClick={() => setFullscreenPage((prev) => ({ ...prev, index: prev.index - 1 }))}
                             aria-label="Previous page"
                         >
                             <ChevronLeft size={20} />
@@ -1003,7 +1244,7 @@ const PdfCompressor = () => {
                             type="button"
                             className="pc-fs-arrow next"
                             disabled={fullscreenPage.index >= fullscreenList.length - 1}
-                            onClick={() => setFullscreenPage(prev => ({ ...prev, index: prev.index + 1 }))}
+                            onClick={() => setFullscreenPage((prev) => ({ ...prev, index: prev.index + 1 }))}
                             aria-label="Next page"
                         >
                             <ChevronRight size={20} />
@@ -1014,7 +1255,7 @@ const PdfCompressor = () => {
             )}
 
             {error && createPortal(
-                <div className="error-toast pop-in">
+                <div className="error-toast">
                     <AlertCircle color="#ef4444" size={20} />
                     <span>{error}</span>
                     <button onClick={() => setError(null)} className="toast-close-btn"><X size={18} /></button>
@@ -1023,1178 +1264,340 @@ const PdfCompressor = () => {
             )}
 
             {success && createPortal(
-                <div className="success-toast pop-in">
-                    <Check color="#10b981" size={20} />
+                <div className="success-toast">
+                    <Check color="white" size={20} />
                     <span>{success}</span>
                 </div>,
                 document.body
             )}
 
-            {/* Creative Progress Modal Overlay */}
-            {loading && createPortal(
-                <div className="pc-modal-overlay">
-                    <div className="pc-upload-card">
-                        <div className="pc-upload-visual">
-                            <svg className="pc-progress-ring" viewBox="0 0 100 100" aria-hidden="true">
-                                <defs>
-                                    <linearGradient id="pcRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                        <stop offset="0%" stopColor="#f43f5e" />
-                                        <stop offset="100%" stopColor="#e11d48" />
-                                    </linearGradient>
-                                </defs>
-                                <circle cx="50" cy="50" r={ringRadius} className="pc-ring-bg" />
-                                <circle
-                                    cx="50"
-                                    cy="50"
-                                    r={ringRadius}
-                                    className="pc-ring-fill"
-                                    stroke="url(#pcRingGrad)"
-                                    strokeDasharray={ringCircumference}
-                                    strokeDashoffset={ringOffset}
-                                />
-                            </svg>
-
-                            <div className="pc-scan-doc">
-                                <div className="pc-scan-lines">
-                                    <span />
-                                    <span className="short" />
-                                    <span />
-                                </div>
-                                <div className={`pc-scan-seal ${uploadProgress >= 60 ? 'is-stamped' : ''}`}>
-                                    {uploadProgress >= 100 ? <Check size={12} strokeWidth={3} /> : 'KB'}
-                                </div>
-                                <div className="pc-scan-beam" />
-                            </div>
-                        </div>
-
-                        {file && (
-                            <div className="pc-upload-badge-row">
-                                <span className="pc-upload-count">{pageCount || '...'} pages</span>
-                                <span className="pc-upload-size">{formatBytes(originalSize)}</span>
-                            </div>
-                        )}
-
-                        <h3 className="pc-upload-title">
-                            {processing
-                                ? (currentStep === 'finalizing' ? 'Finalizing PDF' : 'Optimizing Document')
-                                : 'Loading Pages'}
-                        </h3>
-                        <p className="pc-upload-status">{loadingStatus}</p>
-
-                        <div className="pc-depth-progress-wrap">
-                            <div className="pc-depth-progress-track">
-                                <div className="pc-depth-progress-fill" style={{ width: `${uploadProgress}%` }}>
-                                    <span className="pc-depth-progress-glow" />
-                                </div>
-                            </div>
-                            <span className="pc-depth-progress-pct">{uploadProgress}%</span>
-                        </div>
-
-                        <div className="pc-upload-stages">
-                            {uploadStages.map((st, idx) => {
-                                const isDone = idx < activeStageIndex;
-                                const isCurrent = idx === activeStageIndex;
-                                return (
-                                    <div
-                                        key={st.key}
-                                        className={`pc-stage-pill ${isDone ? 'is-done' : ''} ${isCurrent ? 'is-current' : ''}`}
-                                    >
-                                        <span className="pc-stage-dot">
-                                            {isDone ? <Check size={10} strokeWidth={3} /> : idx + 1}
-                                        </span>
-                                        <span>{st.label}</span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                </div>,
-                document.body
-            )}
-
             <style>{`
-                .pc-page {
-                    width: 100%;
-                    padding: 0.85rem 1.5rem 2.5rem;
-                    box-sizing: border-box;
-                    --pc-depth-raised: 6px 6px 14px rgba(163, 177, 198, 0.28),
-                                       -6px -6px 14px rgba(255, 255, 255, 0.95);
-                    --pc-depth-raised-sm: 3px 3px 8px rgba(163, 177, 198, 0.26),
-                                          -3px -3px 8px rgba(255, 255, 255, 0.95);
-                    --pc-depth-inset: inset 3px 3px 7px rgba(163, 177, 198, 0.28),
-                                      inset -3px -3px 7px rgba(255, 255, 255, 0.9);
-                    --pc-depth-inset-lg: inset 5px 5px 12px rgba(163, 177, 198, 0.34),
-                                         inset -5px -5px 12px rgba(255, 255, 255, 0.95);
+                /* PDF Size Optimizer - Workspace Coral Depth UI Palette */
+                .pdf-compressor-container {
+                    min-height: 100vh;
+                    min-height: 100svh;
+                    display: flex;
+                    flex-direction: column;
+                    padding-top: 0.75rem;
+                    padding-bottom: 3.5rem;
+                    --pc-depth-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 4px 12px -6px rgba(239, 68, 68, 0.16), inset 0 1px 0 #ffffff;
+                    --pc-depth-inset-lg: inset 0 4px 10px rgba(239, 68, 68, 0.09), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+                    --pc-depth-inset-sm: inset 0 2px 5px rgba(239, 68, 68, 0.08);
                 }
 
-                /* Header */
                 .pc-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    height: 46px;
-                    padding: 0 0.85rem;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 12px;
-                    box-shadow: var(--pc-depth-raised);
-                    margin-bottom: 1rem;
+                    position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
+                    gap: 0.75rem; padding: 0.45rem 0 0.75rem; margin-bottom: 0.85rem;
+                    background: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 72%, rgba(248, 250, 252, 0) 100%);
+                    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
                 }
-                .pc-header-left {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.55rem;
+                .pc-header-left { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+                .pc-bare-back-btn {
+                    width: 30px; height: 30px; padding: 0; border: none; border-radius: 999px; background: transparent;
+                    color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+                    flex-shrink: 0; transition: transform 0.16s ease, color 0.16s ease;
                 }
-                .pc-bare-icon-btn {
-                    width: 30px;
-                    height: 30px;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #475569;
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    transition: background 0.15s, color 0.15s;
-                    flex-shrink: 0;
+                .pc-bare-back-btn:hover { color: #ef4444; transform: translateX(-1px); }
+                .pc-header-brand { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .pc-brand-icon { color: #ef4444; flex-shrink: 0; }
+                .pc-title { font-size: 1.05rem; font-weight: 550; color: #0f172a; margin: 0; line-height: 1.2; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-bare-clear-btn {
+                    display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.25rem 0.2rem; border: none;
+                    background: transparent; color: #ef4444; font-size: 0.78rem; font-weight: 500; cursor: pointer;
+                    flex-shrink: 0; transition: opacity 0.16s ease, transform 0.16s ease;
                 }
-                .pc-bare-icon-btn:hover {
-                    background: rgba(15, 23, 42, 0.05);
-                    color: #0f172a;
-                }
-                .pc-header-brand {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.45rem;
-                }
-                .pc-brand-icon {
-                    color: #e11d48;
-                    flex-shrink: 0;
-                }
-                .pc-title {
-                    font-size: 0.96rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0;
-                    line-height: 1.2;
-                    letter-spacing: -0.01em;
-                }
-                .pc-clear-btn {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 0.3rem;
-                    height: 30px;
-                    padding: 0 0.65rem;
-                    border-radius: 8px;
-                    background: transparent;
-                    color: #dc2626;
-                    border: none;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    transition: background 0.15s;
-                }
-                .pc-clear-btn:hover { background: #fef2f2; }
+                .pc-bare-clear-btn:hover { opacity: 0.8; transform: translateY(-1px); }
 
                 /* Empty State */
-                .pc-empty-wrap {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 1rem;
-                }
+                .pc-empty-wrap { width: 100%; max-width: 680px; margin: auto; display: flex; flex-direction: column; gap: 1rem; }
                 .pc-dropzone {
-                    position: relative;
-                    height: 220px;
-                    border: 1.5px solid rgba(244, 63, 94, 0.22);
-                    border-radius: 16px;
-                    background: radial-gradient(circle at center, #ffffff 0%, #f8fafc 100%);
-                    box-shadow: var(--pc-depth-inset-lg);
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    text-align: center;
-                    padding: 1.5rem;
-                    cursor: pointer;
+                    position: relative; height: 164px; border: 1.5px dashed rgba(239, 68, 68, 0.34); border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(254, 242, 242) 0%, rgb(254, 226, 226) 52%, rgb(254, 236, 236) 100%);
+                    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+                    padding: 1.15rem 1.25rem; cursor: pointer;
+                    box-shadow: var(--pc-depth-inset-lg), 0 12px 26px -16px rgba(239, 68, 68, 0.24);
+                    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
                     overflow: hidden;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
                 }
-                .pc-dropzone::before {
-                    content: '';
-                    position: absolute;
-                    inset: 12px;
-                    border: 1.5px dashed rgba(244, 63, 94, 0.26);
-                    border-radius: 11px;
-                    pointer-events: none;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                }
-                .pc-dropzone:hover,
-                .pc-dropzone.is-dragging {
-                    border-color: rgba(244, 63, 94, 0.48);
-                    background: radial-gradient(circle at center, #ffffff 0%, #fff1f2 100%);
-                }
-                .pc-dropzone:hover::before,
-                .pc-dropzone.is-dragging::before {
-                    inset: 8px;
-                    border-color: rgba(244, 63, 94, 0.52);
-                }
-
-                .pc-hero-emblem {
-                    position: relative;
-                    width: 82px;
-                    height: 62px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 0.85rem;
-                }
+                .pc-dropzone::before { content: ''; position: absolute; inset: 8px; border-radius: 16px; border: 1px dashed rgba(239, 68, 68, 0.16); pointer-events: none; }
+                .pc-dropzone:hover, .pc-dropzone.is-dragging { transform: translateY(-2px); border-color: #ef4444; box-shadow: var(--pc-depth-inset-lg), 0 18px 34px -14px rgba(239, 68, 68, 0.32); }
+                .pc-hero-emblem { position: relative; width: 82px; height: 50px; display: flex; align-items: center; justify-content: center; margin-bottom: 0.65rem; }
                 .pc-paper-card {
-                    position: absolute;
-                    width: 34px;
-                    height: 44px;
-                    background: #ffffff;
-                    border: 1px solid rgba(244, 63, 94, 0.16);
-                    border-radius: 6px;
-                    box-shadow: var(--pc-depth-raised-sm);
-                    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-                    pointer-events: none;
+                    position: absolute; width: 32px; height: 38px; border-radius: 6px; background: #ffffff;
+                    border: 1px solid rgba(239, 68, 68, 0.22); box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+                    padding: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+                    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .pc-paper-back {
-                    left: 6px;
-                    top: 8px;
-                    transform: rotate(-11deg);
-                    padding: 8px 6px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 4px;
-                }
-                .pc-mini-line {
-                    display: block;
-                    height: 3px;
-                    width: 100%;
-                    border-radius: 2px;
-                    background: #e2e8f0;
-                }
+                .pc-paper-back { transform: translate(-18px, 3px) rotate(-13deg); opacity: 0.9; }
+                .pc-paper-front { transform: translate(18px, 3px) rotate(13deg); opacity: 0.94; }
+                .pc-mini-line { display: block; height: 3px; width: 100%; border-radius: 2px; background: #e2e8f0; }
                 .pc-mini-line.short { width: 65%; }
-                .pc-paper-front {
-                    right: 6px;
-                    top: 8px;
-                    transform: rotate(11deg);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pc-mini-badge {
-                    font-size: 0.56rem;
-                    font-weight: 800;
-                    color: #e11d48;
-                    opacity: 0.78;
-                    border: 1px solid rgba(244, 63, 94, 0.35);
-                    border-radius: 3px;
-                    padding: 1px 4px;
-                    transform: rotate(-10deg);
-                }
-                .pc-dropzone:hover .pc-paper-back,
-                .pc-dropzone.is-dragging .pc-paper-back {
-                    transform: translate(-6px, -3px) rotate(-17deg);
-                }
-                .pc-dropzone:hover .pc-paper-front,
-                .pc-dropzone.is-dragging .pc-paper-front {
-                    transform: translate(6px, -3px) rotate(17deg);
-                }
+                .pc-mini-badge { font-size: 0.5rem; font-weight: 650; color: #ef4444; }
+                .pc-dropzone:hover .pc-paper-back, .pc-dropzone.is-dragging .pc-paper-back { transform: translate(-22px, 0) rotate(-17deg); }
+                .pc-dropzone:hover .pc-paper-front, .pc-dropzone.is-dragging .pc-paper-front { transform: translate(22px, 0) rotate(17deg); }
                 .pc-dropzone-icon {
-                    position: relative;
-                    z-index: 2;
-                    width: 46px;
-                    height: 46px;
-                    border-radius: 12px;
-                    background: #ffffff;
-                    color: #e11d48;
-                    border: 1px solid rgba(244, 63, 94, 0.16);
-                    box-shadow: var(--pc-depth-raised);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.2s;
+                    position: relative; z-index: 2; width: 44px; height: 44px; border-radius: 13px;
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%); color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(239, 68, 68, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex; align-items: center; justify-content: center;
                 }
-                .pc-dropzone:hover .pc-dropzone-icon,
-                .pc-dropzone.is-dragging .pc-dropzone-icon {
-                    transform: translateY(-4px) scale(1.05);
-                    color: #be123c;
-                }
-                .pc-dropzone-title {
-                    font-size: 1rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                    line-height: 1.3;
-                    position: relative;
-                    z-index: 2;
-                }
-                .pc-dropzone-title span { color: #e11d48; }
-                .pc-dropzone-sub {
-                    font-size: 0.8125rem;
-                    color: #64748b;
-                    margin: 0;
-                    line-height: 1.4;
-                    position: relative;
-                    z-index: 2;
-                }
+                .pc-dropzone-title { font-size: 1rem; font-weight: 550; color: #0f172a; margin: 0 0 0.2rem; line-height: 1.3; position: relative; z-index: 2; }
+                .pc-dropzone-title span { color: #ef4444; }
+                .pc-dropzone-sub { font-size: 0.78rem; font-weight: 450; color: #475569; margin: 0; line-height: 1.4; position: relative; z-index: 2; }
 
-                /* Capability Strip */
-                .pc-capabilities {
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 1rem;
-                }
+                .pc-capabilities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; width: 100%; }
                 .pc-cap-item {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    padding: 0.85rem 1.05rem;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 13px;
-                    box-shadow: var(--pc-depth-raised);
-                    transition: transform 0.2s ease;
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.38rem; padding: 0.42rem 0.55rem;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 246, 246) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.14); border-radius: 999px;
+                    box-shadow: 0 4px 10px -6px rgba(239, 68, 68, 0.14), inset 0 1px 0 #ffffff; min-width: 0;
                 }
-                .pc-cap-item:hover { transform: translateY(-2px); }
                 .pc-cap-bare-icon { flex-shrink: 0; }
-                .pc-cap-bare-icon.is-rose { color: #e11d48; }
-                .pc-cap-bare-icon.is-blue { color: #2563eb; }
-                .pc-cap-bare-icon.is-green { color: #059669; }
+                .pc-cap-bare-icon.is-coral { color: #ef4444; }
+                .pc-cap-bare-icon.is-amber { color: #f59e0b; }
+                .pc-cap-bare-icon.is-green { color: #10b981; }
                 .pc-cap-text { min-width: 0; }
-                .pc-cap-text h3 {
-                    font-size: 0.82rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0;
-                    line-height: 1.25;
-                }
-                .pc-cap-text p {
-                    font-size: 0.72rem;
-                    color: #64748b;
-                    margin: 0.1rem 0 0 0;
-                    line-height: 1.25;
-                }
+                .pc-cap-text h3 { font-size: 0.72rem; font-weight: 500; color: #334155; margin: 0; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-cap-text p { display: none; }
 
-                /* Active Workspace */
-                .pc-workspace-grid {
-                    display: grid;
-                    grid-template-columns: 1fr;
-                    gap: 1rem;
-                    align-items: start;
-                }
+                /* Responsive 2-Col Grid */
+                .pdfcomp-layout-grid { display: grid; grid-template-columns: 1fr; gap: 1.2rem; align-items: start; max-width: 100%; overflow: hidden; }
+                .pdfcomp-main { max-width: 100%; overflow: hidden; min-width: 0; }
+                .pdfcomp-sidebar { min-width: 0; width: 100%; }
                 @media (min-width: 960px) {
-                    .pc-workspace-grid {
-                        grid-template-columns: minmax(0, 1fr) 340px;
-                        align-items: stretch;
-                    }
-                }
-                .pc-compare-grid {
-                    display: grid;
-                    grid-template-columns: repeat(2, minmax(0, 1fr));
-                    gap: 1rem;
-                    min-width: 0;
+                    .pdfcomp-layout-grid.has-files { grid-template-columns: minmax(0, 1fr) 300px; }
                 }
 
-                .pc-card {
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 13px;
-                    box-shadow: var(--pc-depth-raised);
-                    overflow: hidden;
-                }
-                .pc-panel-card {
-                    display: flex;
-                    flex-direction: column;
-                }
-                .pc-card-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.5rem;
-                    padding: 0.6rem 0.9rem;
-                    border-bottom: 1px solid rgba(226, 232, 240, 0.7);
-                }
-                .pc-card-title {
-                    font-size: 0.8rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                }
-                .pc-pill-meta {
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #475569;
-                    background: #f1f5f9;
-                    box-shadow: var(--pc-depth-inset);
-                    padding: 0.16rem 0.55rem;
-                    border-radius: 999px;
-                    font-variant-numeric: tabular-nums;
-                }
-                .pc-opt-badges {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.35rem;
-                }
-                .pc-pill-green {
-                    font-size: 0.7rem;
-                    font-weight: 700;
-                    color: #059669;
-                    background: #ecfdf5;
-                    padding: 0.16rem 0.55rem;
-                    border-radius: 999px;
-                    font-variant-numeric: tabular-nums;
-                }
-                .pc-pill-save {
-                    font-size: 0.68rem;
-                    font-weight: 700;
-                    color: #ffffff;
-                    background: #10b981;
-                    padding: 0.16rem 0.45rem;
-                    border-radius: 999px;
+                .pc-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; margin-bottom: 0.6rem; flex-wrap: wrap; }
+                .pc-section-title-group { display: flex; align-items: center; gap: 0.45rem; min-width: 0; flex-wrap: wrap; }
+                .pc-section-title { margin: 0; font-size: 0.86rem; font-weight: 550; color: #0f172a; }
+                .pc-count-badge { font-size: 0.68rem; font-weight: 550; color: #ef4444; background: rgba(239, 68, 68, 0.1); padding: 0.15rem 0.52rem; border-radius: 999px; }
+                .pc-saved-badge { font-size: 0.68rem; font-weight: 550; color: #059669; background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.22); padding: 0.15rem 0.52rem; border-radius: 999px; }
+                .pc-add-pill-btn {
+                    display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.35rem 0.78rem; border-radius: 999px;
+                    border: 1px solid rgba(239, 68, 68, 0.22); background: linear-gradient(135deg, rgba(239, 68, 68, 0.08) 0%, rgba(239, 68, 68, 0.16) 100%);
+                    color: #ef4444; font-size: 0.72rem; font-weight: 550; cursor: pointer;
                 }
 
-                /* All-Page Single-Row Horizontal Scroll Stage */
-                .pc-deck-stage {
-                    flex: 1;
-                    height: 255px;
-                    background: #eef2f6;
-                    box-shadow: var(--pc-depth-inset-lg);
-                    display: flex;
-                    align-items: center;
-                    justify-content: flex-start;
-                    overflow-x: auto;
-                    overflow-y: hidden;
-                    padding: 0.75rem 0.9rem;
+                .pc-files-well {
+                    background: linear-gradient(135deg, rgb(254, 242, 242) 0%, rgb(254, 226, 226) 52%, rgb(254, 236, 236) 100%);
+                    border: 1.5px solid rgba(239, 68, 68, 0.16); border-radius: 18px; padding: 0.62rem; box-shadow: var(--pc-depth-inset-lg);
                 }
-                .pc-pages-grid {
-                    display: flex;
-                    flex-direction: row;
-                    flex-wrap: nowrap;
-                    gap: 0.75rem;
-                    width: max-content;
-                    align-items: center;
+                .pc-file-card {
+                    display: flex; align-items: center; gap: 0.65rem; padding: 0.56rem 0.72rem; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08); border-left: 3px solid #ef4444; border-radius: 0;
+                    box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
                 }
+                .pc-file-icon { color: #ef4444; display: flex; align-items: center; flex-shrink: 0; }
+                .pc-file-details { flex: 1; min-width: 0; }
+                .pc-file-name { font-size: 0.78rem; font-weight: 550; color: #0f172a; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-file-meta { font-size: 0.66rem; font-weight: 450; color: #64748b; margin: 0.08rem 0 0; }
+                .pc-file-remove-btn {
+                    width: 24px; height: 24px; border-radius: 999px; border: none; background: transparent;
+                    color: #94a3b8; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+                }
+                .pc-file-remove-btn:hover { color: #ef4444; background: rgba(239, 68, 68, 0.1); }
+
+                /* Non-blocking Inline Progress Banner */
+                .pc-inline-progress {
+                    background: linear-gradient(135deg, #ffffff 0%, rgb(254, 246, 246) 55%, rgb(254, 234, 234) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.18); border-radius: 16px; padding: 0.72rem 0.92rem; margin-top: 0.85rem;
+                    box-shadow: 0 10px 22px -12px rgba(239, 68, 68, 0.2), inset 0 1px 0 #ffffff;
+                }
+                .pc-inline-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.55rem; }
+                .pc-loader-head { display: flex; align-items: center; gap: 0.62rem; min-width: 0; flex: 1; }
+                .pc-loader-emblem {
+                    position: relative; width: 30px; height: 30px; border-radius: 9px;
+                    background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.18);
+                    color: #ef4444; display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden;
+                }
+                .pc-loader-scan {
+                    position: absolute; left: 2px; right: 2px; height: 2px; border-radius: 999px;
+                    background: linear-gradient(90deg, transparent 0%, #ef4444 50%, transparent 100%);
+                    animation: pcScanBeam 1.25s ease-in-out infinite;
+                }
+                .pc-loader-copy { display: flex; flex-direction: column; min-width: 0; gap: 0.06rem; }
+                .pc-loader-title { font-size: 0.76rem; font-weight: 550; color: #0f172a; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-loader-file { font-size: 0.67rem; font-weight: 450; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-inline-progress-pct {
+                    font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; color: #ef4444;
+                    background: rgba(255, 255, 255, 0.9); border: 1px solid rgba(239, 68, 68, 0.16);
+                    padding: 0.18rem 0.52rem; border-radius: 999px; flex-shrink: 0;
+                }
+                .pc-inline-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(239, 68, 68, 0.12); overflow: hidden; position: relative; }
+                .pc-inline-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #fca5a5 0%, #f87171 45%, #ef4444 100%); transition: width 0.24s ease; position: relative; overflow: hidden; }
+                .pc-inline-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%); transform: translateX(-100%); animation: pcProgressFlow 1.2s ease-in-out infinite; }
+                @keyframes pcScanBeam { 0%, 100% { top: 4px; opacity: 0.35; } 50% { top: calc(100% - 6px); opacity: 1; } }
+                @keyframes pcProgressFlow { 0% { transform: translateX(-100%); } 100% { transform: translateX(180%); } }
+                @keyframes pcShimmerSlide { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+
+                /* Horizontal Single-Row Pages Preview */
+                .pc-preview-section { margin-top: 1.15rem; }
+                .pc-toggle-group { display: flex; gap: 0.32rem; flex-shrink: 0; }
+                .pc-toggle-btn {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); padding: 0.28rem 0.65rem;
+                    font-size: 0.7rem; font-weight: 500; color: #475569; cursor: pointer; border-radius: 999px; transition: all 0.16s ease;
+                }
+                .pc-toggle-btn.active { background: linear-gradient(135deg, #f87171 0%, #ef4444 100%); color: #ffffff; border-color: transparent; font-weight: 550; }
+                .pc-toggle-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+                .pc-preview-well {
+                    background: linear-gradient(135deg, rgb(254, 242, 242) 0%, rgb(254, 226, 226) 52%, rgb(254, 236, 236) 100%);
+                    border: 1.5px solid rgba(239, 68, 68, 0.16); border-radius: 18px; padding: 0.78rem;
+                    box-shadow: var(--pc-depth-inset-lg); overflow-x: auto; overflow-y: hidden;
+                    -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;
+                    scrollbar-width: thin; scrollbar-color: rgba(239, 68, 68, 0.25) transparent;
+                }
+                .pc-pages-track { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0.75rem; width: max-content; min-width: 100%; align-items: stretch; touch-action: pan-x; }
                 .pc-deck-sheet {
-                    flex: 0 0 116px;
-                    background: #ffffff;
-                    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12), 0 2px 4px rgba(15, 23, 42, 0.05);
-                    border: none;
-                    border-radius: 0px;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    padding: 0.3rem;
-                    cursor: pointer;
-                    transition: transform 0.16s ease, box-shadow 0.16s ease;
+                    flex: 0 0 128px; width: 128px; scroll-snap-align: start; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.09); border-radius: 0; padding: 0;
+                    display: flex; flex-direction: column; overflow: hidden; cursor: pointer;
+                    box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
                 }
-                .pc-deck-sheet:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 0 10px 22px rgba(15, 23, 42, 0.18);
+                .pc-sheet-thumb {
+                    flex: 1; aspect-ratio: 1 / 1.2; background: #f8fafc; padding: 0.2rem;
+                    display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; width: 100%;
                 }
-                .pc-sheet-img-wrap {
-                    position: relative;
-                    width: 100%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    background: #ffffff;
-                }
-                .pc-deck-sheet img {
-                    width: 100%;
-                    height: 148px;
-                    object-fit: contain;
-                    display: block;
-                    border-radius: 0px;
-                }
+                .pc-sheet-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
                 .pc-sheet-zoom {
-                    position: absolute;
-                    top: 4px;
-                    right: 4px;
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 5px;
-                    background: rgba(15, 23, 42, 0.72);
-                    color: #ffffff;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    opacity: 0;
-                    transition: opacity 0.15s;
+                    position: absolute; top: 5px; right: 5px; width: 20px; height: 20px; border-radius: 6px;
+                    background: rgba(255, 255, 255, 0.9); color: #334155; display: inline-flex; align-items: center; justify-content: center;
                 }
-                .pc-deck-sheet:hover .pc-sheet-zoom { opacity: 1; }
-                .pc-sheet-lbl {
-                    font-size: 0.64rem;
-                    font-weight: 600;
-                    color: #64748b;
-                    margin-top: 0.25rem;
+                .pc-sheet-footer {
+                    width: 100%; padding: 0.28rem 0.42rem; background: #ffffff; border-top: 1px solid rgba(15, 23, 42, 0.06);
+                    display: flex; align-items: center; justify-content: space-between; font-size: 0.66rem; font-weight: 600; color: #475569; box-sizing: border-box;
                 }
-                .pc-preview-state {
-                    margin: 0 auto;
-                    align-self: center;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    gap: 0.45rem;
-                    color: #64748b;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    text-align: center;
-                    padding: 0 0.75rem;
+                .pc-skel-body { background: linear-gradient(90deg, #f8fafc 25%, #fef2f2 50%, #f8fafc 75%); background-size: 200% 100%; animation: pcShimmerSlide 1.35s infinite linear; }
+                .pc-skel-label { width: 32px; height: 9px; border-radius: 999px; background: #e2e8f0; }
+
+                /* Export Sidebar */
+                .pc-summary-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 247, 247) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.16); border-radius: 20px; padding: 1.1rem;
+                    box-shadow: var(--pc-depth-card); position: sticky; top: 3.4rem; width: 100%; box-sizing: border-box;
                 }
-                .pc-inline-progress-track {
-                    width: 150px;
-                    height: 6px;
-                    border-radius: 999px;
-                    background: #e2e8f0;
-                    box-shadow: inset 1px 1px 2px rgba(15, 23, 42, 0.12);
-                    overflow: hidden;
-                    margin-top: 0.15rem;
+                .pc-summary-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.85rem; }
+                .pc-summary-title { font-size: 0.92rem; font-weight: 550; margin: 0; color: #0f172a; }
+                .pc-summary-count { font-size: 0.7rem; font-weight: 550; color: #ef4444; }
+                .pc-field-group { margin-bottom: 0.88rem; }
+                .pc-field-label { display: block; font-size: 0.7rem; font-weight: 500; color: #475569; margin-bottom: 0.35rem; }
+
+                .pc-target-row { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.45rem; }
+                .pc-unit-pills { display: inline-flex; background: rgb(254, 242, 242); border-radius: 10px; padding: 2px; flex-shrink: 0; }
+                .pc-unit-pill { border: none; border-radius: 8px; padding: 0.36rem 0.56rem; font-size: 0.7rem; font-weight: 550; background: transparent; color: #64748b; cursor: pointer; }
+                .pc-unit-pill.active { background: #ffffff; color: #ef4444; box-shadow: 0 2px 6px rgba(239, 68, 68, 0.16); }
+
+                .pc-presets-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); gap: 0.28rem; }
+                .pc-preset-chip {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 999px;
+                    padding: 0.28rem 0.2rem; font-size: 0.65rem; font-weight: 500; color: #475569; cursor: pointer; transition: all 0.15s ease;
                 }
-                .pc-inline-progress-fill {
-                    height: 100%;
-                    border-radius: 999px;
-                    background: linear-gradient(90deg, #f43f5e, #e11d48);
-                    transition: width 0.25s ease;
+                .pc-preset-chip:hover { border-color: rgba(239, 68, 68, 0.32); color: #ef4444; }
+                .pc-preset-chip.active { background: linear-gradient(135deg, #f87171 0%, #ef4444 100%); color: #ffffff; border-color: transparent; font-weight: 550; }
+
+                .pc-filename-row { display: flex; align-items: center; gap: 0.4rem; }
+                .pc-filename-input {
+                    flex: 1; min-width: 0; padding: 0.5rem 0.68rem; font-size: 0.78rem; font-weight: 500;
+                    border: 1px solid rgba(15, 23, 42, 0.12); border-radius: 11px; outline: none; color: #0f172a; background: #ffffff; box-sizing: border-box;
                 }
-                .pc-panel-footer {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.65rem;
-                    padding: 0.55rem 0.9rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.7);
-                    font-size: 0.72rem;
-                    font-weight: 600;
-                    color: #64748b;
+                .pc-filename-input:focus { border-color: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.12); }
+                .pc-ext-badge { font-size: 0.68rem; font-weight: 550; color: #ef4444; background: rgba(239, 68, 68, 0.1); padding: 0.4rem 0.55rem; border-radius: 10px; flex-shrink: 0; }
+
+                .pc-export-actions { display: flex; flex-direction: column; gap: 0.5rem; }
+                .pc-export-btn {
+                    width: 100%; border: none; padding: 0.74rem 1rem; font-weight: 550;
+                    display: flex; align-items: center; justify-content: center; gap: 7px;
+                    cursor: pointer; transition: all 0.2s ease; font-size: 0.82rem; border-radius: 999px; color: #ffffff;
+                    background: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+                    box-shadow: 0 8px 18px -6px rgba(239, 68, 68, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
                 }
-                .pc-footer-name {
-                    max-width: 170px;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    color: #334155;
+                .pc-export-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 22px -6px rgba(239, 68, 68, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32); }
+                .pc-export-btn:disabled { opacity: 0.45; cursor: not-allowed; background: #cbd5e1 !important; box-shadow: none !important; color: #64748b !important; }
+                .pc-download-pill-btn {
+                    width: 100%; border: none; padding: 0.68rem 1rem; font-weight: 550; font-size: 0.78rem; border-radius: 999px;
+                    background: linear-gradient(135deg, #34d399 0%, #10b981 100%); color: #ffffff;
+                    display: flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer;
+                    box-shadow: 0 8px 18px -6px rgba(16, 185, 129, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
                 }
 
-                /* Sidebar Controls */
-                .pc-sidebar {
-                    position: relative;
-                    z-index: 20;
-                }
-                .pc-sidebar-card {
-                    padding: 0.95rem;
-                    overflow: visible;
-                    height: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    justify-content: space-between;
-                    box-sizing: border-box;
-                }
-
-                .pc-form-grid {
-                    display: grid;
-                    grid-template-columns: repeat(2, minmax(0, 1fr));
-                    gap: 0.7rem;
-                }
-                .pc-field {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.28rem;
-                    min-width: 0;
-                }
-                .pc-span-2 { grid-column: span 2; }
-                .pc-label {
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #475569;
-                }
-                .pc-target-row {
-                    display: grid;
-                    grid-template-columns: minmax(0, 1fr) 84px;
-                    gap: 0.5rem;
-                }
-                .pc-input {
-                    width: 100%;
-                    height: 36px;
-                    padding: 0 0.65rem;
-                    border: 1px solid rgba(226, 232, 240, 0.6);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--pc-depth-inset);
-                    color: #0f172a;
-                    font-size: 0.8rem;
-                    font-weight: 500;
-                    outline: none;
-                    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-                    box-sizing: border-box;
-                }
-                .pc-input:focus {
-                    border-color: #f43f5e;
-                    background: #ffffff;
-                    box-shadow: var(--pc-depth-inset), 0 0 0 2px rgba(244, 63, 94, 0.14);
-                }
-
-                /* Smooth Custom Unit Dropdown */
-                .pc-dropdown { position: relative; width: 100%; }
-                .pc-dropdown-trigger {
-                    width: 100%;
-                    height: 36px;
-                    padding: 0 0.5rem 0 0.65rem;
-                    border: 1px solid rgba(226, 232, 240, 0.65);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--pc-depth-inset);
-                    color: #0f172a;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.25rem;
-                    cursor: pointer;
-                    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-                    box-sizing: border-box;
-                }
-                .pc-dropdown-trigger:hover {
-                    background: #ffffff;
-                    border-color: rgba(244, 63, 94, 0.35);
-                }
-                .pc-dropdown.is-open .pc-dropdown-trigger {
-                    border-color: #f43f5e;
-                    background: #ffffff;
-                    box-shadow: var(--pc-depth-inset), 0 0 0 2px rgba(244, 63, 94, 0.14);
-                }
-                .pc-dropdown-chevron {
-                    color: #64748b;
-                    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.15s;
-                }
-                .pc-dropdown.is-open .pc-dropdown-chevron {
-                    transform: rotate(180deg);
-                    color: #e11d48;
-                }
-                .pc-dropdown-menu {
-                    position: absolute;
-                    top: calc(100% + 5px);
-                    left: 0;
-                    right: 0;
-                    padding: 4px;
-                    background: #ffffff;
-                    border: 1px solid rgba(226, 232, 240, 0.9);
-                    border-radius: 10px;
-                    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
-                    z-index: 80;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 2px;
-                    transform-origin: top center;
-                    animation: pcDropReveal 0.16s cubic-bezier(0.16, 1, 0.3, 1);
-                }
-                @keyframes pcDropReveal {
-                    from { opacity: 0; transform: translateY(-4px) scale(0.97); }
-                    to { opacity: 1; transform: translateY(0) scale(1); }
-                }
-                .pc-dropdown-item {
-                    width: 100%;
-                    padding: 0.4rem 0.55rem;
-                    border: none;
-                    border-radius: 7px;
-                    background: transparent;
-                    color: #334155;
-                    font-size: 0.76rem;
-                    font-weight: 600;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    cursor: pointer;
-                    transition: background 0.12s, color 0.12s;
-                }
-                .pc-dropdown-item:hover { background: #f8fafc; color: #0f172a; }
-                .pc-dropdown-item.is-selected { background: #fff1f2; color: #e11d48; }
-                .pc-dropdown-check { color: #e11d48; }
-
-                /* Output Section */
-                .pc-output-section {
-                    margin-top: 0.9rem;
-                    padding-top: 0.9rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.8);
-                }
-                .pc-suffix-group {
-                    display: flex;
-                    align-items: center;
-                    height: 36px;
-                    border: 1px solid rgba(226, 232, 240, 0.6);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--pc-depth-inset);
-                    overflow: hidden;
-                }
-                .pc-suffix-group:focus-within {
-                    border-color: #f43f5e;
-                    background: #ffffff;
-                    box-shadow: var(--pc-depth-inset), 0 0 0 2px rgba(244, 63, 94, 0.14);
-                }
-                .pc-suffix-input {
-                    border: none !important;
-                    background: transparent !important;
-                    box-shadow: none !important;
-                    height: 100%;
-                    border-radius: 0;
-                }
-                .pc-suffix-tag {
-                    padding: 0 0.55rem;
-                    height: 100%;
-                    display: flex;
-                    align-items: center;
-                    background: #eef2f6;
-                    border-left: 1px solid rgba(226, 232, 240, 0.8);
-                    font-size: 0.72rem;
-                    font-weight: 600;
-                    color: #64748b;
-                    flex-shrink: 0;
-                }
-
-                .pc-action-row {
-                    margin-top: 0.85rem;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.6rem;
-                }
-                .pc-primary-btn {
-                    width: 100%;
-                    height: 40px;
-                    border-radius: 10px;
-                    border: none;
-                    background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%);
-                    color: #ffffff;
-                    font-size: 0.82rem;
-                    font-weight: 600;
-                    box-shadow: 0 5px 15px rgba(225, 29, 72, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                }
-                .pc-primary-btn.is-ready {
-                    background: #f8fafc;
-                    color: #0f172a;
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    box-shadow: var(--pc-depth-raised-sm);
-                    height: 38px;
-                }
-                .pc-primary-btn:hover:not(:disabled) {
-                    transform: translateY(-1px);
-                }
-                .pc-primary-btn:not(.is-ready):hover:not(:disabled) {
-                    background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
-                    box-shadow: 0 8px 22px rgba(225, 29, 72, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-                }
-                .pc-primary-btn:disabled {
-                    background: #cbd5e1;
-                    color: #64748b;
-                    box-shadow: none;
-                    cursor: not-allowed;
-                }
-                .pc-download-btn {
-                    width: 100%;
-                    height: 40px;
-                    border-radius: 10px;
-                    border: none;
-                    background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-                    color: #ffffff;
-                    font-size: 0.82rem;
-                    font-weight: 600;
-                    box-shadow: 0 5px 15px rgba(16, 185, 129, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                }
-                .pc-download-btn:hover:not(:disabled) {
-                    background: linear-gradient(135deg, #059669 0%, #047857 100%);
-                    transform: translateY(-1px);
-                }
-
-                /* Fullscreen Page Preview Modal */
-                .pc-fullscreen-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.86);
-                    backdrop-filter: blur(8px);
-                    -webkit-backdrop-filter: blur(8px);
-                    z-index: 250000;
-                    display: flex;
-                    flex-direction: column;
-                    padding: 1rem;
-                    box-sizing: border-box;
-                }
-                .pc-fullscreen-topbar {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    margin-bottom: 0.75rem;
-                    flex-shrink: 0;
-                }
-                .pc-fullscreen-badge {
-                    background: rgba(255, 255, 255, 0.14);
-                    color: #ffffff;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    padding: 0.35rem 0.8rem;
-                    border-radius: 999px;
-                }
-                .pc-fullscreen-close {
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 50%;
-                    background: rgba(255, 255, 255, 0.14);
-                    color: #ffffff;
-                    border: none;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    transition: background 0.15s;
-                }
-                .pc-fullscreen-close:hover { background: rgba(255, 255, 255, 0.25); }
-                .pc-fullscreen-body {
-                    position: relative;
-                    flex: 1;
-                    min-height: 0;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 0 3rem;
-                }
-                .pc-fullscreen-frame {
-                    max-width: 100%;
-                    max-height: 100%;
-                    background: #ffffff;
-                    border-radius: 0px;
-                    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
-                    overflow: hidden;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pc-fullscreen-img {
-                    max-width: 100%;
-                    max-height: calc(100vh - 96px);
-                    width: auto;
-                    height: auto;
-                    display: block;
-                    border-radius: 0px;
-                    user-select: none;
-                }
-                .pc-fs-arrow {
-                    position: absolute;
-                    top: 50%;
-                    transform: translateY(-50%);
-                    width: 38px;
-                    height: 38px;
-                    border-radius: 50%;
-                    background: rgba(255, 255, 255, 0.9);
-                    color: #0f172a;
-                    border: none;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    transition: transform 0.15s, opacity 0.15s;
-                }
-                .pc-fs-arrow.prev { left: 0.25rem; }
-                .pc-fs-arrow.next { right: 0.25rem; }
-                .pc-fs-arrow:hover:not(:disabled) { transform: translateY(-50%) scale(1.06); }
+                /* Fullscreen Lightbox */
+                .pc-fullscreen-overlay { position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(8px); display: flex; flex-direction: column; padding: 1rem; }
+                .pc-fullscreen-topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
+                .pc-fullscreen-badge { background: rgba(255, 255, 255, 0.14); color: #ffffff; padding: 0.35rem 0.8rem; border-radius: 999px; font-size: 0.76rem; font-weight: 550; }
+                .pc-fullscreen-close { width: 34px; height: 34px; border-radius: 999px; border: none; background: rgba(255, 255, 255, 0.16); color: #ffffff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+                .pc-fullscreen-body { flex: 1; display: flex; align-items: center; justify-content: center; gap: 0.75rem; min-height: 0; }
+                .pc-fullscreen-frame { flex: 1; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+                .pc-fullscreen-img { max-width: 100%; max-height: 82vh; object-fit: contain; background: #ffffff; }
+                .pc-fs-arrow { width: 38px; height: 38px; border-radius: 999px; border: none; background: rgba(255, 255, 255, 0.16); color: #ffffff; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
                 .pc-fs-arrow:disabled { opacity: 0.3; cursor: not-allowed; }
 
-                /* Creative Progress Modal */
-                .pc-modal-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.52);
-                    backdrop-filter: blur(8px);
-                    -webkit-backdrop-filter: blur(8px);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 1rem;
-                    z-index: 200000;
-                    animation: pcFadeIn 0.18s ease-out;
+                /* Post-Download Completion & Other Tools */
+                .pc-complete-wrap { width: 100%; max-width: 720px; margin: 0.75rem auto 0; display: flex; flex-direction: column; gap: 1.5rem; }
+                .pc-complete-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(254, 247, 247) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.16); border-radius: 22px; padding: 1.35rem;
+                    box-shadow: var(--pc-depth-card); display: flex; flex-direction: column; gap: 1rem;
                 }
-                @keyframes pcFadeIn {
-                    from { opacity: 0; }
-                    to { opacity: 1; }
+                .pc-complete-top { display: flex; flex-direction: column; align-items: flex-start; gap: 0.45rem; }
+                .pc-complete-badge { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.28rem 0.72rem; border-radius: 999px; background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.22); color: #059669; font-size: 0.72rem; font-weight: 550; }
+                .pc-complete-heading { margin: 0; font-size: 1.12rem; font-weight: 600; color: #0f172a; letter-spacing: -0.015em; }
+                .pc-final-file-well {
+                    background: linear-gradient(135deg, rgb(254, 242, 242) 0%, rgb(254, 226, 226) 52%, rgb(254, 236, 236) 100%);
+                    border: 1px solid rgba(239, 68, 68, 0.16); border-radius: 16px; padding: 0.85rem; box-shadow: var(--pc-depth-inset-lg);
                 }
-                .pc-upload-card {
-                    width: 100%;
-                    max-width: 370px;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.95);
-                    border-radius: 20px;
-                    padding: 1.85rem 1.65rem 1.5rem;
-                    text-align: center;
-                    box-shadow: 0 24px 50px rgba(15, 23, 42, 0.22),
-                                inset 0 1px 0 rgba(255, 255, 255, 1);
+                .pc-final-file-row { background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 0; padding: 0.7rem 0.85rem; display: flex; align-items: center; gap: 0.85rem; box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12); }
+                .pc-final-thumb { width: 44px; height: 58px; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 0; background: #f8fafc; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+                .pc-final-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+                .pc-final-meta-col { min-width: 0; flex: 1; }
+                .pc-final-filename { margin: 0 0 0.22rem; font-size: 0.92rem; font-weight: 600; color: #0f172a; word-break: break-word; }
+                .pc-final-specs { margin: 0; font-size: 0.74rem; font-weight: 450; color: #64748b; }
+                .pc-complete-actions { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+                .pc-download-again-btn { flex: 1; min-width: 170px; }
+                .pc-secondary-pill-btn {
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.32rem; padding: 0.72rem 1.05rem;
+                    border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.12); background: #ffffff; color: #334155;
+                    font-size: 0.8rem; font-weight: 550; cursor: pointer; transition: all 0.18s ease;
                 }
-                .pc-upload-visual {
-                    position: relative;
-                    width: 104px;
-                    height: 104px;
-                    margin: 0 auto 1.1rem;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pc-progress-ring {
-                    position: absolute;
-                    inset: 0;
-                    width: 100%;
-                    height: 100%;
-                    transform: rotate(-90deg);
-                }
-                .pc-ring-bg {
-                    fill: none;
-                    stroke: #e2e8f0;
-                    stroke-width: 5;
-                }
-                .pc-ring-fill {
-                    fill: none;
-                    stroke-width: 5;
-                    stroke-linecap: round;
-                    transition: stroke-dashoffset 0.25s ease;
-                    filter: drop-shadow(0 0 6px rgba(244, 63, 94, 0.35));
-                }
-                .pc-scan-doc {
-                    position: relative;
-                    width: 48px;
-                    height: 60px;
-                    background: #ffffff;
-                    border: 1px solid rgba(244, 63, 94, 0.22);
-                    border-radius: 7px;
-                    box-shadow: 4px 4px 10px rgba(163, 177, 198, 0.35),
-                                -3px -3px 8px rgba(255, 255, 255, 0.95);
-                    padding: 10px 8px;
-                    display: flex;
-                    flex-direction: column;
-                    justify-content: space-between;
-                    overflow: hidden;
-                }
-                .pc-scan-lines {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 4px;
-                }
-                .pc-scan-lines span {
-                    display: block;
-                    height: 3px;
-                    width: 100%;
-                    background: #e2e8f0;
-                    border-radius: 2px;
-                }
-                .pc-scan-lines span.short { width: 68%; }
-                .pc-scan-seal {
-                    align-self: center;
-                    font-size: 0.56rem;
-                    font-weight: 800;
-                    letter-spacing: 0.04em;
-                    color: #94a3b8;
-                    border: 1px dashed #cbd5e1;
-                    border-radius: 4px;
-                    padding: 2px 5px;
-                    transition: all 0.25s ease;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pc-scan-seal.is-stamped {
-                    color: #e11d48;
-                    background: #fff1f2;
-                    border: 1px solid rgba(244, 63, 94, 0.45);
-                    transform: scale(1.06);
-                }
-                .pc-scan-beam {
-                    position: absolute;
-                    left: 0;
-                    right: 0;
-                    height: 3px;
-                    background: linear-gradient(90deg, transparent, #f43f5e, transparent);
-                    box-shadow: 0 0 10px rgba(244, 63, 94, 0.75);
-                    animation: pcScanSweep 1.35s ease-in-out infinite;
-                }
-                @keyframes pcScanSweep {
-                    0% { top: 4px; opacity: 0.4; }
-                    50% { top: calc(100% - 7px); opacity: 1; }
-                    100% { top: 4px; opacity: 0.4; }
-                }
+                .pc-secondary-pill-btn:hover { border-color: rgba(239, 68, 68, 0.35); color: #ef4444; }
 
-                .pc-upload-badge-row {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    margin-bottom: 0.55rem;
+                .pc-other-tools-section { display: flex; flex-direction: column; gap: 0.72rem; }
+                .pc-other-tools-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+                .pc-other-tools-header h3 { margin: 0; font-size: 0.9rem; font-weight: 550; color: #0f172a; }
+                .pc-all-tools-link { display: inline-flex; align-items: center; gap: 0.28rem; border: none; background: transparent; color: #ef4444; font-size: 0.76rem; font-weight: 550; cursor: pointer; padding: 0.2rem 0.1rem; }
+                .pc-other-tools-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 0.65rem; }
+                .pc-other-tool-card {
+                    display: flex; align-items: center; gap: 0.65rem; padding: 0.72rem 0.85rem; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 16px;
+                    box-shadow: 0 6px 16px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff; cursor: pointer; text-align: left;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
                 }
-                .pc-upload-count,
-                .pc-upload-size {
-                    font-size: 0.68rem;
-                    font-weight: 700;
-                    padding: 0.18rem 0.55rem;
-                    border-radius: 999px;
-                }
-                .pc-upload-count { background: #fff1f2; color: #e11d48; }
-                .pc-upload-size { background: #f1f5f9; color: #475569; }
-                .pc-upload-title {
-                    font-size: 1.02rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                }
-                .pc-upload-status {
-                    font-size: 0.78rem;
-                    color: #64748b;
-                    margin: 0 0 1.15rem 0;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .pc-depth-progress-wrap {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.65rem;
-                }
-                .pc-depth-progress-track {
-                    flex: 1;
-                    height: 10px;
-                    background: #eef2f6;
-                    border-radius: 999px;
-                    box-shadow: inset 2px 2px 4px rgba(163, 177, 198, 0.35),
-                                inset -2px -2px 4px rgba(255, 255, 255, 0.9);
-                    overflow: hidden;
-                    padding: 1.5px;
-                }
-                .pc-depth-progress-fill {
-                    position: relative;
-                    height: 100%;
-                    border-radius: 999px;
-                    background: linear-gradient(90deg, #f43f5e 0%, #e11d48 100%);
-                    transition: width 0.2s ease;
-                    overflow: hidden;
-                }
-                .pc-depth-progress-glow {
-                    position: absolute;
-                    top: 0;
-                    right: 0;
-                    width: 18px;
-                    height: 100%;
-                    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65));
-                }
-                .pc-depth-progress-pct {
-                    font-size: 0.78rem;
-                    font-weight: 700;
-                    color: #e11d48;
-                    min-width: 36px;
-                    text-align: right;
-                    font-variant-numeric: tabular-nums;
-                }
-                .pc-upload-stages {
-                    margin-top: 1.15rem;
-                    padding-top: 0.9rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.8);
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 0.45rem;
-                }
-                .pc-stage-pill {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.35rem;
-                    padding: 0.35rem 0.45rem;
-                    border-radius: 8px;
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #94a3b8;
-                    background: #f8fafc;
-                    box-shadow: inset 1px 1px 3px rgba(163, 177, 198, 0.2),
-                                inset -1px -1px 3px rgba(255, 255, 255, 0.85);
-                    transition: all 0.2s;
-                }
-                .pc-stage-dot {
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 50%;
-                    background: #e2e8f0;
-                    color: #64748b;
-                    font-size: 0.62rem;
-                    font-weight: 700;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .pc-stage-pill.is-current { color: #be123c; background: #fff1f2; }
-                .pc-stage-pill.is-current .pc-stage-dot { background: #e11d48; color: #ffffff; }
-                .pc-stage-pill.is-done { color: #059669; background: #ecfdf5; }
-                .pc-stage-pill.is-done .pc-stage-dot { background: #10b981; color: #ffffff; }
+                .pc-other-tool-card:hover { transform: translateY(-2px); border-color: rgba(239, 68, 68, 0.3); box-shadow: 0 10px 22px -10px rgba(239, 68, 68, 0.22); }
+                .pc-other-tool-icon { width: 34px; height: 34px; border-radius: 10px; background: rgba(239, 68, 68, 0.1); color: #ef4444; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+                .pc-other-tool-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+                .pc-other-tool-text strong { font-size: 0.78rem; font-weight: 550; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-other-tool-text span { font-size: 0.67rem; font-weight: 450; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .pc-other-tool-arrow { color: #94a3b8; flex-shrink: 0; }
 
-                .spin { animation: pc-spin 1s linear infinite; }
-                @keyframes pc-spin {
-                    from { transform: rotate(0deg); }
-                    to { transform: rotate(360deg); }
-                }
+                .error-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); background: #ffffff; padding: 0.85rem 1.35rem; border-radius: 14px; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14); display: flex; align-items: center; gap: 10px; z-index: 10000; border: 1px solid #fee2e2; font-size: 0.82rem; }
+                .success-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); color: #ffffff; padding: 0.78rem 1.35rem; border-radius: 999px; display: flex; align-items: center; gap: 10px; z-index: 10000; font-size: 0.82rem; font-weight: 550; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2); background: #0f172a; }
+                .toast-close-btn { background: none; border: none; color: #94a3b8; cursor: pointer; }
+                .spin { animation: spin 1s linear infinite; }
+                @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-                /* Tablet & Mobile Responsiveness */
                 @media (max-width: 768px) {
-                    .pc-page { padding: 0.5rem 0.75rem 3rem; }
-                    .pc-header {
-                        position: sticky;
-                        top: 0.5rem;
-                        z-index: 50;
-                        height: 44px;
-                        margin-bottom: 0.75rem;
-                    }
-                    .pc-title { font-size: 0.9rem; }
-                    .pc-clear-btn span { display: none; }
-                    .pc-clear-btn {
-                        width: 30px;
-                        padding: 0;
-                        justify-content: center;
-                    }
-                    .pc-dropzone { height: 185px; }
-                    .pc-capabilities {
-                        grid-template-columns: 1fr;
-                        gap: 0.55rem;
-                    }
-                    .pc-compare-grid {
-                        grid-template-columns: 1fr;
-                        gap: 0.85rem;
-                    }
-                    .pc-optimized-panel.is-pending {
-                        display: none;
-                    }
-                    .pc-deck-stage { height: 210px; }
-                    .pc-pages-grid {
-                        gap: 0.55rem;
-                    }
-                    .pc-deck-sheet { flex: 0 0 94px; }
-                    .pc-deck-sheet img { height: 118px; }
-                    .pc-fullscreen-body { padding: 0 0.5rem; }
-                    .pc-fs-arrow { width: 32px; height: 32px; }
-                    .pc-action-row.has-two {
-                        display: grid;
-                        grid-template-columns: 1fr 1fr;
-                        gap: 0.55rem;
-                    }
-                    .pc-action-row.has-two .pc-primary-btn,
-                    .pc-action-row.has-two .pc-download-btn {
-                        height: 40px;
-                        font-size: 0.78rem;
-                    }
+                    .pdf-compressor-container { padding-top: 0 !important; padding-bottom: 5.5rem !important; }
+                    .pc-header { margin: 0 -0.75rem 0.85rem; padding: calc(env(safe-area-inset-top, 0px) + 0.65rem) 0.75rem 0.65rem; }
+                    .pc-title { font-size: 0.94rem; }
+                    .pc-dropzone { height: 148px; }
+                    .pc-cap-item { padding: 0.38rem 0.42rem; gap: 0.3rem; }
+                    .pc-cap-text h3 { font-size: 0.66rem; }
+                    .pc-files-well, .pc-preview-well { padding: 0.62rem; border-radius: 16px; }
+                    .pc-deck-sheet { flex: 0 0 116px; width: 116px; border-radius: 0; }
+                    .pc-summary-card { position: static; margin-top: 0.25rem; padding: 1rem; }
+                    .pc-complete-card { padding: 1rem; border-radius: 18px; }
+                    .pc-other-tools-grid { grid-template-columns: 1fr; }
                 }
             `}</style>
         </main>

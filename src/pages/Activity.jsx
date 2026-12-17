@@ -3,25 +3,136 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/firebase';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
-    TrendingUp, Eye, Download, Star,
-    BarChart3, Users, Award, BookOpen, ExternalLink,
-    ShieldCheck, Info, Sparkles, ChevronRight, ChevronLeft, Calendar as CalendarIcon,
-    History, Zap, Flame, Rocket, Search, X, SlidersHorizontal, ArrowUpDown, ArrowLeft
+    ArrowUpDown,
+    Award,
+    BarChart3,
+    BookOpen,
+    Calendar as CalendarIcon,
+    ChevronLeft,
+    ChevronRight,
+    Download,
+    Eye,
+    Flame,
+    Search,
+    Sparkles,
+    Star,
+    TrendingUp,
+    Upload,
+    X
 } from 'lucide-react';
 import { ActivitySkeleton } from '../components/Skeleton';
 import SEO from '../components/SEO';
 import { cacheService } from '../services/cacheService';
 import { useDebounce } from '../hooks/useDebounce';
+import { createFastTouchNavProps } from '../utils/mobileNav';
+
+const LEVEL_FILTERS = [
+    { key: 'All',      label: 'All Notes', Icon: BarChart3,  color: '#475569' },
+    { key: 'Emerging', label: 'Emerging',  Icon: BookOpen,   color: '#64748b' },
+    { key: 'Rising',   label: 'Rising',    Icon: TrendingUp, color: '#059669' },
+    { key: 'Elite',    label: 'Elite',     Icon: Award,      color: '#6366f1' },
+    { key: 'Iconic',   label: 'Iconic',    Icon: Flame,      color: '#d97706' }
+];
+
+const SORT_OPTIONS = [
+    { key: 'downloads', label: 'Downloads', Icon: Download },
+    { key: 'views',     label: 'Views',     Icon: Eye },
+    { key: 'rating',    label: 'Rating',    Icon: Star }
+];
+
+const buildActivityFromNotes = (rawNotes = []) => {
+    let totalV = 0;
+    let totalD = 0;
+    let totalR = 0;
+    let ratedNotes = 0;
+    const datesMap = {};
+
+    const analytics = rawNotes.map((data) => {
+        const views = data.viewCount || 0;
+        const downloads = data.downloadCount || 0;
+
+        if (data.createdAt) {
+            const parsedDate = data.createdAt?.toDate ? data.createdAt.toDate() : new Date(data.createdAt);
+            if (!Number.isNaN(parsedDate.getTime())) {
+                const dStr = parsedDate.toDateString();
+                if (!datesMap[dStr]) datesMap[dStr] = [];
+                datesMap[dStr].push({
+                    id: data.id,
+                    slug: data.slug || null,
+                    title: data.title,
+                    subject: data.subject,
+                    views,
+                    downloads
+                });
+            }
+        }
+
+        const ratingValues = Object.values(data.ratings || {});
+        const avg = ratingValues.length
+            ? ratingValues.reduce((a, b) => a + b, 0) / ratingValues.length
+            : 0;
+        totalV += views;
+        totalD += downloads;
+        if (avg > 0) {
+            totalR += avg;
+            ratedNotes++;
+        }
+
+        let level = 'Emerging';
+        let levelIcon = BookOpen;
+        let levelColor = '#64748b';
+        if (downloads > 10)  { level = 'Rising'; levelIcon = TrendingUp; levelColor = '#059669'; }
+        if (downloads > 50)  { level = 'Elite';  levelIcon = Award;      levelColor = '#6366f1'; }
+        if (downloads > 100) { level = 'Iconic'; levelIcon = Flame;      levelColor = '#d97706'; }
+
+        return {
+            id: data.id,
+            slug: data.slug || null,
+            title: data.title,
+            subject: data.subject,
+            views,
+            downloads,
+            avgRating: avg.toFixed(1),
+            ratingCount: ratingValues.length,
+            level,
+            levelIcon,
+            levelColor
+        };
+    });
+
+    analytics.sort((a, b) => (b.downloads + b.views) - (a.downloads + a.views));
+
+    return {
+        noteAnalytics: analytics,
+        uploadDates: datesMap,
+        globalStats: {
+            totalViews: totalV,
+            totalDownloads: totalD,
+            avgRating: ratedNotes > 0 ? (totalR / ratedNotes).toFixed(1) : '0.0',
+            impactScore: totalD
+        }
+    };
+};
 
 const Activity = () => {
-    const { currentUser, userProfile } = useAuth();
+    const { currentUser } = useAuth();
     const navigate = useNavigate();
 
-    // Cache lookup for instant page render
+    const fastButtonNav = (to) => createFastTouchNavProps(navigate, to, () => navigate(to));
+
     const cacheKey = currentUser ? `activity:${currentUser.uid}` : null;
-    const cached = cacheKey ? cacheService.get(cacheKey) : null;
+    const cached = useMemo(() => {
+        if (!currentUser) return null;
+        const direct = cacheService.get(cacheKey);
+        if (direct) return direct;
+        const profileCached = cacheService.get(`profile:${currentUser.uid}`);
+        if (Array.isArray(profileCached?.allNotes)) {
+            const ownNotes = profileCached.allNotes.filter((n) => n.uploadedBy === currentUser.uid);
+            return buildActivityFromNotes(ownNotes);
+        }
+        return null;
+    }, [currentUser, cacheKey]);
 
     const [loading, setLoading] = useState(!cached);
     const [noteAnalytics, setNoteAnalytics] = useState(cached?.noteAnalytics || []);
@@ -37,84 +148,51 @@ const Activity = () => {
     const [globalStats, setGlobalStats] = useState(cached?.globalStats || {
         totalViews: 0,
         totalDownloads: 0,
-        avgRating: 0,
+        avgRating: '0.0',
         impactScore: 0
     });
     const [selectedNotes, setSelectedNotes] = useState(null);
 
-    // Real-time listener with automatic in-memory caching
+    // Real-time listener with in-memory caching
     useEffect(() => {
         if (!currentUser) return;
         const q = query(collection(db, 'notes'), where('uploadedBy', '==', currentUser.uid));
         const unsub = onSnapshot(q, (snap) => {
-            let totalV = 0, totalD = 0, totalR = 0, ratedNotes = 0;
-            const datesMap = {};
-            const analytics = snap.docs.map(docSnap => {
-                const data = docSnap.data();
-                const views = data.viewCount || 0;
-                const downloads = data.downloadCount || 0;
-                if (data.createdAt) {
-                    const dStr = data.createdAt.toDate().toDateString();
-                    if (!datesMap[dStr]) datesMap[dStr] = [];
-                    datesMap[dStr].push({ id: docSnap.id, title: data.title, subject: data.subject, views, downloads });
-                }
-                const ratings = data.ratings || {};
-                const ratingValues = Object.values(ratings);
-                const avg = ratingValues.length ? ratingValues.reduce((a, b) => a + b, 0) / ratingValues.length : 0;
-                totalV += views; totalD += downloads;
-                if (avg > 0) { totalR += avg; ratedNotes++; }
-                let level = 'Emerging', levelIcon = BookOpen, levelColor = 'var(--text-muted)';
-                if (downloads > 10)  { level = 'Rising';  levelIcon = TrendingUp; levelColor = '#10b981'; }
-                if (downloads > 50)  { level = 'Elite';   levelIcon = Award;      levelColor = '#6366f1'; }
-                if (downloads > 100) { level = 'Iconic';  levelIcon = Flame;      levelColor = '#f59e0b'; }
-                return { id: docSnap.id, title: data.title, subject: data.subject, views, downloads, avgRating: avg.toFixed(1), ratingCount: ratingValues.length, level, levelIcon, levelColor };
-            });
-            analytics.sort((a, b) => (b.downloads + b.views) - (a.downloads + a.views));
+            const payload = buildActivityFromNotes(
+                snap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+            );
 
-            const stats = {
-                totalViews: totalV,
-                totalDownloads: totalD,
-                avgRating: ratedNotes > 0 ? (totalR / ratedNotes).toFixed(1) : '0.0',
-                impactScore: totalD
-            };
-
-            setNoteAnalytics(analytics);
-            setUploadDates(datesMap);
-            setGlobalStats(stats);
+            setNoteAnalytics(payload.noteAnalytics);
+            setUploadDates(payload.uploadDates);
+            setGlobalStats(payload.globalStats);
             setLoading(false);
 
-            // Cache for subsequent tab switches
-            cacheService.set(`activity:${currentUser.uid}`, {
-                noteAnalytics: analytics,
-                uploadDates: datesMap,
-                globalStats: stats
-            }, 2 * 60 * 1000);
-        }, err => {
+            cacheService.set(`activity:${currentUser.uid}`, payload, 2 * 60 * 1000);
+        }, (err) => {
             console.error('Realtime listener error:', err);
             setLoading(false);
         });
+
         return () => unsub();
     }, [currentUser]);
 
-    // Close sort menu on outside click
+    // Close sort menu on outside pointerdown
     useEffect(() => {
+        if (!showSortMenu) return undefined;
         const handler = (e) => {
             if (sortMenuRef.current && !sortMenuRef.current.contains(e.target)) {
                 setShowSortMenu(false);
             }
         };
-        document.addEventListener('mousedown', handler);
-        return () => document.removeEventListener('mousedown', handler);
-    }, []);
-
-    const daysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
-    const startDayOfMonth = (year, month) => new Date(year, month, 1).getDay();
+        document.addEventListener('pointerdown', handler, true);
+        return () => document.removeEventListener('pointerdown', handler, true);
+    }, [showSortMenu]);
 
     const calendarGrid = useMemo(() => {
         const year = currentMonth.getFullYear();
         const month = currentMonth.getMonth();
-        const days = daysInMonth(year, month);
-        const start = startDayOfMonth(year, month);
+        const days = new Date(year, month + 1, 0).getDate();
+        const start = new Date(year, month, 1).getDay();
 
         const grid = [];
         for (let i = 0; i < start; i++) grid.push(null);
@@ -124,29 +202,16 @@ const Activity = () => {
         return grid;
     }, [currentMonth]);
 
-    const LEVEL_FILTERS = [
-        { key: 'All',      label: 'All Notes',  desc: 'Show everything',          range: '',               Icon: BarChart3,  color: '#6b7280',  bg: '#f3f4f6' },
-        { key: 'Emerging', label: 'Emerging',   desc: 'Just getting started',     range: '< 10 downloads', Icon: BookOpen,   color: '#6b7280',  bg: '#f3f4f6' },
-        { key: 'Rising',   label: 'Rising',     desc: 'Gaining momentum',         range: '10+ downloads',  Icon: TrendingUp, color: '#10b981',  bg: '#d1fae5' },
-        { key: 'Elite',    label: 'Elite',      desc: 'Top performing notes',     range: '50+ downloads',  Icon: Award,      color: '#6366f1',  bg: '#ede9fe' },
-        { key: 'Iconic',   label: 'Iconic',     desc: 'Community favourites',     range: '100+ downloads', Icon: Flame,      color: '#f59e0b',  bg: '#fef3c7' },
-    ];
-    const SORT_OPTIONS = [
-        { key: 'downloads', label: 'Downloads', Icon: Download },
-        { key: 'views',     label: 'Views',     Icon: Eye      },
-        { key: 'rating',    label: 'Rating',    Icon: Star     },
-    ];
-
     const filteredNotes = useMemo(() => {
         let result = [...noteAnalytics];
         if (debouncedSearch.trim()) {
             const q = debouncedSearch.toLowerCase();
             result = result.filter(
-                n => n.title.toLowerCase().includes(q) || (n.subject && n.subject.toLowerCase().includes(q))
+                (n) => n.title?.toLowerCase().includes(q) || n.subject?.toLowerCase().includes(q)
             );
         }
         if (activeFilter !== 'All') {
-            result = result.filter(n => n.level === activeFilter);
+            result = result.filter((n) => n.level === activeFilter);
         }
         result.sort((a, b) => {
             if (sortBy === 'downloads') return b.downloads - a.downloads;
@@ -172,500 +237,929 @@ const Activity = () => {
         return count;
     }, [uploadDates, currentMonth]);
 
+    const targetProgress = Math.min((notesThisMonth / 5) * 100, 100);
+
     if (loading) return <ActivitySkeleton />;
 
     return (
-        <div style={{ maxWidth: '1280px', margin: '0 auto', padding: '1rem 1rem 5rem', fontFamily: "'Outfit', sans-serif" }}>
-            <SEO title="My Activity – Noteground" description="Track your activity, uploads, downloads, and contributions on Noteground." />
+        <div className="perf-page-shell">
+            <SEO title="Performance Hub" description="Track your activity, uploads, downloads, and contributions on Noteground." noindex={true} />
+
             <style>{`
-                @keyframes pulse-ring {
-                    0% { transform: scale(0.9); opacity: 0.3; }
-                    50% { transform: scale(1.3); opacity: 0.1; }
-                    100% { transform: scale(0.9); opacity: 0.3; }
+                .perf-page-shell {
+                    background: radial-gradient(circle at 85% 0%, rgba(124, 58, 237, 0.05) 0%, transparent 45%), #f8fafc;
+                    padding: 0 0 1.5rem;
+                    font-family: var(--font-main, 'Outfit', sans-serif);
                 }
-                .modal-note-list::-webkit-scrollbar {
-                    width: 3px;
+
+                .perf-topbar {
+                    position: sticky;
+                    top: 0;
+                    z-index: 100;
+                    background: rgba(248, 250, 252, 0.88);
+                    backdrop-filter: blur(16px);
+                    -webkit-backdrop-filter: blur(16px);
                 }
-                .modal-note-list::-webkit-scrollbar-track {
-                    background: rgba(0, 0, 0, 0.02);
-                    border-radius: 10px;
-                }
-                .modal-note-list::-webkit-scrollbar-thumb {
-                    background: rgba(99, 102, 241, 0.25);
-                    border-radius: 0px;
-                    transition: all 0.2s ease;
-                }
-                .modal-note-list::-webkit-scrollbar-thumb:hover {
-                    background: rgba(99, 102, 241, 0.45);
-                }
-                .activity-layout { display: flex; flex-direction: column; gap: 1.5rem; }
-                .notes-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.75rem; }
-                @media (min-width: 640px) {
-                    .notes-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1rem; }
-                }
-                .perf-card {
-                    background: #fff;
-                    border-radius: 20px;
-                    padding: 0.9rem;
-                    box-shadow: var(--shadow-dark), var(--shadow-light);
-                    transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-                    border: 1px solid rgba(0,0,0,0.01);
-                    position: relative;
-                    overflow: hidden;
-                }
-                .perf-card:hover {
-                    transform: translateY(-4px);
-                    box-shadow: 0 15px 35px rgba(0,0,0,0.08);
-                }
-                .stat-box {
-                    background: var(--bg-main);
-                    padding: 0.38rem 0.2rem;
-                    border-radius: 12px;
-                    text-align: center;
-                    border: 1px solid rgba(0,0,0,0.02);
-                    box-shadow: var(--shadow-inset);
-                }
-                .calendar-circle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 50%;
+
+                .perf-topbar-inner {
+                    max-width: 1220px;
+                    margin: 0 auto;
+                    padding: 0.85rem 1.25rem;
                     display: flex;
                     align-items: center;
-                    justify-content: center;
-                    font-size: 0.7rem;
-                    font-weight: 950;
-                    transition: all 0.3s ease;
-                    position: relative;
-                    box-shadow: var(--shadow-dark), var(--shadow-light);
-                    background: var(--bg-main);
-                    border: 1px solid rgba(255,255,255,0.8);
+                    justify-content: space-between;
+                    gap: 0.75rem;
                 }
-                .cal-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 2rem; width: 100%; }
-                .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; justify-items: center; max-width: 100%; margin: 0 auto; }
-                .cal-consistency { margin-top: 2.5rem; padding: 1.25rem; background: var(--bg-main); border-radius: 22px; box-shadow: var(--shadow-inset); max-width: 100%; margin: 0 auto; }
-                .cal-consistency-header { display: flex; justify-content: center; align-items: center; gap: 12px; margin-bottom: 0.75rem; }
 
-                .perf-filter-container {
+                .perf-back-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    background: transparent;
+                    border: none;
+                    padding: 0.2rem 0.4rem 0.2rem 0;
+                    color: #0f172a;
+                    cursor: pointer;
+                    touch-action: manipulation;
+                    transition: color 0.16s ease;
+                }
+
+                .perf-back-btn:hover {
+                    color: #4f46e5;
+                }
+
+                .perf-page-title {
+                    font-size: 1.05rem;
+                    font-weight: 650;
+                    margin: 0;
+                    letter-spacing: -0.02em;
+                    color: #0f172a;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                }
+
+                .perf-upload-cta {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.4rem;
+                    padding: 0.44rem 0.95rem;
+                    border-radius: 999px;
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                    color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.22);
+                    font-size: 0.75rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    box-shadow: 0 6px 16px -4px rgba(124, 58, 237, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+                    touch-action: manipulation;
+                    transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+                }
+
+                .perf-upload-cta:hover {
+                    transform: translateY(-1px);
+                    background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
+                    box-shadow: 0 8px 20px -4px rgba(124, 58, 237, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+                }
+
+                .perf-container {
+                    max-width: 1220px;
+                    margin: 0.4rem auto 0;
+                    padding: 0 1.25rem;
+                }
+
+                /* KPI Strip — Recessed Bounties Gradient Depth Well + Raised Cards */
+                .perf-kpi-grid {
+                    display: grid;
+                    grid-template-columns: repeat(4, minmax(0, 1fr));
+                    gap: 0.7rem;
+                    margin-bottom: 1.2rem;
+                    padding: 0.7rem;
+                    border-radius: 20px;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                    border: 1.5px solid rgba(124, 58, 237, 0.16);
+                    box-shadow: inset 0 5px 12px rgba(124, 58, 237, 0.09), inset 0 -5px 12px rgba(255, 255, 255, 0.88), 0 8px 22px -12px rgba(124, 58, 237, 0.16);
+                }
+
+                .perf-kpi-card {
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border-radius: 14px;
+                    padding: 0.85rem 1rem;
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    box-shadow: 0 4px 10px rgba(124, 58, 237, 0.07), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.65rem;
+                }
+
+                .perf-kpi-label {
+                    font-size: 0.7rem;
+                    font-weight: 500;
+                    color: #64748b;
+                    margin-bottom: 0.2rem;
+                }
+
+                .perf-kpi-value {
+                    font-size: 1.22rem;
+                    font-weight: 650;
+                    color: #0f172a;
+                    line-height: 1.15;
+                    letter-spacing: -0.02em;
+                }
+
+                .perf-kpi-icon {
+                    flex-shrink: 0;
+                    opacity: 0.9;
+                }
+
+                /* Main 2-column Grid */
+                .activity-layout {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.25rem;
+                }
+
+                @media (min-width: 1024px) {
+                    .activity-layout {
+                        display: grid;
+                        grid-template-columns: minmax(0, 1fr) 340px;
+                        gap: 1.35rem;
+                        align-items: start;
+                    }
+                    .activity-sidebar-col {
+                        grid-column: 2;
+                        position: sticky;
+                        top: 68px;
+                    }
+                    .activity-main-col {
+                        grid-column: 1;
+                        grid-row: 1;
+                    }
+                }
+
+                /* Search & Filter Toolbar */
+                .perf-toolbar {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.7rem;
+                    margin-bottom: 1rem;
+                }
+
+                .perf-search-wrap {
+                    position: relative;
+                    display: flex;
+                    align-items: center;
+                }
+
+                .perf-search-input {
+                    width: 100%;
+                    padding: 0.68rem 2.5rem 0.68rem 2.5rem;
+                    border-radius: 14px;
+                    border: 1px solid rgba(124, 58, 237, 0.14);
+                    background: linear-gradient(180deg, #ffffff 0%, #fcfaff 100%);
+                    font-size: 0.84rem;
+                    font-weight: 450;
+                    color: #0f172a;
+                    outline: none;
+                    font-family: inherit;
+                    box-shadow: inset 0 2px 5px rgba(124, 58, 237, 0.05), 0 4px 12px -6px rgba(15, 23, 42, 0.06);
+                    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+                }
+
+                .perf-search-input::placeholder {
+                    font-size: 0.75rem;
+                    font-weight: 400;
+                    color: rgba(148, 163, 184, 0.8);
+                    opacity: 1;
+                }
+
+                .perf-search-input:focus {
+                    background: #ffffff;
+                    border-color: rgba(124, 58, 237, 0.42);
+                    box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
+                }
+
+                .perf-filter-row {
                     display: flex;
                     align-items: center;
                     gap: 0.5rem;
                     width: 100%;
                 }
+
                 .perf-filter-scroll {
                     display: flex;
-                    gap: 0.5rem;
+                    gap: 0.4rem;
                     overflow-x: auto;
                     flex: 1;
-                    padding: 4px 2px;
-                    scrollbar-width: none; /* Firefox */
-                    -ms-overflow-style: none;  /* IE and Edge */
-                    -webkit-overflow-scrolling: touch;
+                    padding: 2px 0;
+                    scrollbar-width: none;
+                    -ms-overflow-style: none;
                 }
+
                 .perf-filter-scroll::-webkit-scrollbar {
-                    display: none; /* Chrome, Safari, Opera */
+                    display: none;
                 }
 
                 .perf-filter-chip {
                     display: inline-flex;
                     align-items: center;
-                    gap: 6px;
-                    padding: 5px 14px 5px 8px;
-                    border-radius: 50px;
-                    font-size: 0.65rem;
-                    font-weight: 850;
+                    gap: 0.35rem;
+                    padding: 0.4rem 0.82rem;
+                    border-radius: 999px;
+                    font-size: 0.74rem;
+                    font-weight: 550;
                     cursor: pointer;
-                    font-family: 'Outfit', sans-serif;
-                    text-transform: uppercase;
-                    letter-spacing: 0.5px;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                    background: #fff;
-                    border: 1.5px solid rgba(0,0,0,0.04);
-                    color: var(--text-muted);
-                    box-shadow: var(--shadow-dark), var(--shadow-light);
+                    font-family: inherit;
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    color: #475569;
+                    white-space: nowrap;
                     flex-shrink: 0;
+                    box-shadow: 0 2px 6px rgba(124, 58, 237, 0.05), inset 0 1px 0 #ffffff;
+                    touch-action: manipulation;
+                    transition: all 0.16s ease;
                 }
+
                 .perf-filter-chip:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 0 6px 15px rgba(0,0,0,0.06);
-                    border-color: rgba(0,0,0,0.1);
-                    color: var(--text-main);
+                    border-color: rgba(124, 58, 237, 0.28);
+                    color: #0f172a;
                 }
-                .perf-filter-chip:active {
-                    transform: translateY(0);
+
+                .perf-filter-chip.active {
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                    border-color: rgba(255, 255, 255, 0.2);
+                    color: #ffffff;
+                    font-weight: 600;
+                    box-shadow: 0 5px 12px -3px rgba(124, 58, 237, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.22);
                 }
 
                 .perf-sort-btn {
                     display: inline-flex;
                     align-items: center;
-                    gap: 6px;
-                    padding: 6px 14px;
-                    border-radius: 50px;
-                    border: 1.5px solid rgba(0,0,0,0.04);
-                    background: #fff;
+                    gap: 0.35rem;
+                    padding: 0.42rem 0.8rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    background: #ffffff;
                     cursor: pointer;
-                    font-family: 'Outfit', sans-serif;
-                    font-size: 0.65rem;
-                    font-weight: 850;
-                    color: var(--text-muted);
-                    box-shadow: var(--shadow-dark), var(--shadow-light);
-                    transition: all 0.25s ease;
-                    text-transform: uppercase;
-                    letter-spacing: 0.5px;
+                    font-family: inherit;
+                    font-size: 0.74rem;
+                    font-weight: 550;
+                    color: #334155;
                     flex-shrink: 0;
+                    touch-action: manipulation;
+                    transition: border-color 0.16s ease, color 0.16s ease;
                 }
+
                 .perf-sort-btn:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 0 6px 15px rgba(0,0,0,0.06);
-                    border-color: rgba(0,0,0,0.1);
-                    color: var(--text-main);
+                    border-color: rgba(99, 102, 241, 0.3);
+                    color: #4f46e5;
                 }
-                @media (min-width: 1024px) {
-                    .activity-layout { grid-template-columns: 1fr 380px; display: grid; align-items: start; gap: 2rem; }
-                    .activity-layout > div:first-child { grid-column: 2; }
-                    .activity-layout > div:last-child { grid-column: 1; grid-row: 1; }
-                    .sticky-sidebar { position: sticky; top: 1.5rem; }
-                    .cal-header { align-items: center; }
-                    .cal-grid { margin: 0; }
-                    .cal-consistency { margin-left: 0; }
-                    .cal-consistency-header { justify-content: flex-start; }
+
+                .perf-sort-menu {
+                    position: absolute;
+                    right: 0;
+                    top: calc(100% + 6px);
+                    background: #ffffff;
+                    border-radius: 14px;
+                    padding: 0.3rem;
+                    box-shadow: 0 14px 32px -8px rgba(15, 23, 42, 0.16);
+                    z-index: 40;
+                    min-width: 142px;
+                    border: 1px solid rgba(15, 23, 42, 0.06);
+                }
+
+                .perf-sort-option {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.5rem;
+                    width: 100%;
+                    text-align: left;
+                    padding: 0.42rem 0.65rem;
+                    border-radius: 9px;
+                    border: none;
+                    cursor: pointer;
+                    font-family: inherit;
+                    font-size: 0.76rem;
+                    font-weight: 550;
+                    background: transparent;
+                    color: #334155;
+                    transition: background 0.14s ease, color 0.14s ease;
+                }
+
+                .perf-sort-option:hover,
+                .perf-sort-option.active {
+                    background: rgba(99, 102, 241, 0.08);
+                    color: #4f46e5;
+                }
+
+                /* Note Analytics Cards */
+                .perf-notes-grid {
+                    display: grid;
+                    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+                    gap: 0.9rem;
+                }
+
+                .perf-card {
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border-radius: 18px;
+                    padding: 0.95rem 1rem;
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    box-shadow: 0 6px 16px -6px rgba(124, 58, 237, 0.1), 0 2px 4px rgba(15, 23, 42, 0.03), inset 0 1px 0 #ffffff;
+                    display: flex;
+                    flex-direction: column;
+                    justify-content: space-between;
+                    gap: 0.7rem;
+                    cursor: pointer;
+                    min-width: 0;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+                }
+
+                .perf-card:hover {
+                    transform: translateY(-2px);
+                    border-color: rgba(124, 58, 237, 0.28);
+                    box-shadow: 0 14px 28px -10px rgba(124, 58, 237, 0.2), inset 0 1px 0 #ffffff;
+                }
+
+                .perf-card-stats {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 0.35rem;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    box-shadow: inset 0 2px 6px rgba(124, 58, 237, 0.08), inset 0 -2px 5px rgba(255, 255, 255, 0.85);
+                    border-radius: 12px;
+                    padding: 0.45rem 0.35rem;
+                }
+
+                .perf-card-stat {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.25rem;
+                    font-size: 0.72rem;
+                    font-weight: 600;
+                    color: #334155;
+                }
+
+                .perf-empty-card {
+                    grid-column: 1 / -1;
+                    text-align: center;
+                    padding: 2rem 1.25rem;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                    border-radius: 20px;
+                    border: 1.5px solid rgba(124, 58, 237, 0.18);
+                    box-shadow: inset 0 6px 14px rgba(124, 58, 237, 0.1), inset 0 -6px 14px rgba(255, 255, 255, 0.88), 0 10px 26px -14px rgba(124, 58, 237, 0.16);
+                }
+
+                /* Timeline Card */
+                .perf-timeline-card {
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border-radius: 20px;
+                    padding: 1.15rem;
+                    border: 1.5px solid rgba(124, 58, 237, 0.14);
+                    box-shadow: 0 12px 28px -12px rgba(124, 58, 237, 0.16), 0 2px 6px rgba(15, 23, 42, 0.03), inset 0 1px 0 #ffffff;
+                }
+
+                .cal-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    margin-bottom: 0.95rem;
+                }
+
+                .cal-month-nav {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.14);
+                    box-shadow: inset 0 2px 5px rgba(124, 58, 237, 0.08), inset 0 -1px 3px rgba(255, 255, 255, 0.9);
+                    padding: 0.28rem 0.55rem;
+                    border-radius: 999px;
+                }
+
+                .cal-month-btn {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 50%;
+                    border: none;
+                    background: transparent;
+                    color: #5b21b6;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    transition: background 0.14s ease, color 0.14s ease;
+                }
+
+                .cal-month-btn:hover {
+                    background: #ffffff;
+                    color: #4c1d95;
+                }
+
+                .cal-grid {
+                    display: grid;
+                    grid-template-columns: repeat(7, minmax(0, 1fr));
+                    gap: 0.32rem;
+                    justify-items: center;
+                    padding: 0.65rem 0.55rem;
+                    border-radius: 16px;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.12);
+                    box-shadow: inset 0 4px 10px rgba(124, 58, 237, 0.08), inset 0 -4px 10px rgba(255, 255, 255, 0.85);
+                }
+
+                .calendar-day {
+                    width: 33px;
+                    height: 33px;
+                    border-radius: 10px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 0.74rem;
+                    font-weight: 550;
+                    position: relative;
+                    color: #334155;
+                    background: linear-gradient(180deg, #ffffff 0%, #fcfaff 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.09);
+                    box-shadow: 0 2px 5px rgba(124, 58, 237, 0.05), inset 0 1px 0 #ffffff;
+                    transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+                }
+
+                .calendar-day.today {
+                    border-color: #7c3aed;
+                    color: #6d28d9;
+                    background: #ffffff;
+                    box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.14), inset 0 1px 0 #ffffff;
+                    font-weight: 650;
+                }
+
+                .calendar-day.uploaded {
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                    border-color: rgba(255, 255, 255, 0.22);
+                    color: #ffffff;
+                    font-weight: 650;
+                    cursor: pointer;
+                    box-shadow: 0 6px 14px -4px rgba(124, 58, 237, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+                }
+
+                .calendar-day.uploaded:hover {
+                    transform: translateY(-1px);
+                }
+
+                .cal-goal-box {
+                    margin-top: 0.95rem;
+                    padding: 0.8rem 0.95rem;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+                    border: 1px solid rgba(124, 58, 237, 0.14);
+                    box-shadow: inset 0 3px 8px rgba(124, 58, 237, 0.08), inset 0 -3px 8px rgba(255, 255, 255, 0.85);
+                    border-radius: 14px;
+                }
+
+                .cal-goal-track {
+                    width: 100%;
+                    height: 6px;
+                    background: rgba(15, 23, 42, 0.07);
+                    border-radius: 999px;
+                    overflow: hidden;
+                }
+
+                .cal-goal-fill {
+                    height: 100%;
+                    border-radius: 999px;
+                    transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+                }
+
+                @media (max-width: 768px) {
+                    .perf-page-shell {
+                        margin-top: -70px;
+                    }
+                    .perf-topbar {
+                        backdrop-filter: none;
+                        -webkit-backdrop-filter: none;
+                        background: rgba(248, 250, 252, 0.97);
+                    }
+                    .perf-topbar-inner {
+                        padding: 0.75rem 0.95rem;
+                    }
+                    .perf-container {
+                        padding: 0 0.85rem;
+                    }
+                    .perf-kpi-grid {
+                        grid-template-columns: repeat(2, minmax(0, 1fr));
+                        gap: 0.65rem;
+                    }
+                    .perf-kpi-card {
+                        padding: 0.8rem 0.9rem;
+                    }
+                }
+
+                @media (max-width: 640px) {
+                    .perf-page-shell {
+                        padding-bottom: 4.5rem;
+                    }
+                    .perf-notes-grid {
+                        grid-template-columns: repeat(2, minmax(0, 1fr));
+                        gap: 0.65rem;
+                    }
+                    .perf-card {
+                        padding: 0.8rem;
+                        border-radius: 15px;
+                    }
                 }
             `}</style>
 
-            {/* Compact Header Bar */}
-            <div style={{ display: 'flex', marginBottom: '2rem' }}>
-                <motion.div
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    style={{
-                        width: '100%', maxWidth: '640px',
-                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                        padding: '1rem 1.75rem', borderRadius: '50px',
-                        background: 'linear-gradient(135deg, #000 0%, #222 100%)',
-                        color: 'white', boxShadow: '0 15px 35px rgba(0,0,0,0.2)',
-                        border: '1px solid rgba(255,255,255,0.08)'
-                    }}
-                >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            {/* Clean Top Bar */}
+            <header className="perf-topbar">
+                <div className="perf-topbar-inner">
+                    <button
+                        type="button"
+                        {...fastButtonNav('/profile')}
+                        className="perf-back-btn"
+                        aria-label="Back to Profile"
+                    >
+                        <ChevronLeft size={20} strokeWidth={2.2} />
+                        <h1 className="perf-page-title">
+                            <span>Performance Hub</span>
+                        </h1>
+                    </button>
 
-                        <div>
-                            <h1 style={{ fontSize: '1.2rem', fontWeight: '950', margin: 0 }}>Performance Hub</h1>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <Sparkles size={12} color="#10b981" />
-                                <p style={{ fontSize: '0.6rem', color: '#10b981', fontWeight: '900', textTransform: 'uppercase' }}>{globalStats.impactScore} Students Helped</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'center' }}>
-                        <div style={{ textAlign: 'right' }}>
-                            <div style={{ fontSize: '1.1rem', fontWeight: '950', lineHeight: 1 }}>{globalStats.totalViews}</div>
-                            <div style={{ fontSize: '0.5rem', fontWeight: '800', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase' }}>Total Views</div>
-                        </div>
-                        <div style={{ textAlign: 'right' }}>
-                            <div style={{ fontSize: '1.1rem', fontWeight: '950', color: '#f59e0b', lineHeight: 1 }}>{globalStats.avgRating}</div>
-                            <div style={{ fontSize: '0.5rem', fontWeight: '800', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase' }}>Rating</div>
-                        </div>
-                    </div>
-                </motion.div>
-            </div>
-
-            <div className="activity-layout">
-                {/* COLUMN 2: CALENDAR (TOP ON MOBILE / RIGHT ON DESKTOP) */}
-                <div className="sticky-sidebar">
-                    <div style={{
-                        background: 'white', borderRadius: '35px', padding: '2rem',
-                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                        border: '1px solid rgba(0,0,0,0.01)'
-                    }}>
-                        <div className="cal-header">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <div style={{ color: 'var(--text-main)', display: 'flex', alignItems: 'center' }}>
-                                    <CalendarIcon size={20} />
-                                </div>
-                                <h3 style={{ fontSize: '1rem', fontWeight: '950', color: 'var(--text-main)', margin: 0, whiteSpace: 'nowrap' }}>Timeline</h3>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', background: 'var(--bg-main)', padding: '0.4rem 1rem', borderRadius: '50px', boxShadow: 'var(--shadow-inset)', width: 'fit-content' }}>
-                                <button onClick={() => changeMonth(-1)} style={{ padding: '4px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex' }}><ChevronLeft size={16} /></button>
-                                <span style={{ fontSize: '0.7rem', fontWeight: '950', color: 'var(--text-main)', textTransform: 'uppercase', letterSpacing: '0.5px', whiteSpace: 'nowrap' }}>
-                                    {currentMonth.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}
-                                </span>
-                                <button onClick={() => changeMonth(1)} style={{ padding: '4px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex' }}><ChevronRight size={16} /></button>
-                            </div>
-                        </div>
-
-                        <div className="cal-grid">
-                            {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, idx) => (
-                                <div key={`${d}-${idx}`} style={{ fontSize: '0.65rem', fontWeight: '950', color: 'var(--text-muted)', paddingBottom: '8px', opacity: 0.5 }}>{d}</div>
-                            ))}
-                            {calendarGrid.map((date, i) => {
-                                if (!date) return <div key={`empty-${i}`} />;
-                                const uploadData = uploadDates[date.toDateString()] || [];
-                                const uploadCount = uploadData.length;
-                                const isUploaded = uploadCount > 0;
-                                const isToday = date.toDateString() === new Date().toDateString();
-
-                                return (
-                                    <div
-                                        key={date.toDateString()}
-                                        className="calendar-circle"
-                                        onClick={() => isUploaded && setSelectedNotes({ date: date.toDateString(), notes: uploadData })}
-                                        style={{
-                                            background: isUploaded ? 'var(--primary-accent)' : 'var(--bg-main)',
-                                            color: isUploaded ? 'white' : (isToday ? 'var(--primary-accent)' : 'var(--text-main)'),
-                                            boxShadow: isUploaded
-                                                ? '0 8px 20px rgba(99, 102, 241, 0.4), var(--shadow-dark), var(--shadow-light)'
-                                                : 'var(--shadow-dark), var(--shadow-light)',
-                                            border: isToday ? '2px solid var(--primary-accent)' : '1px solid rgba(255,255,255,0.8)',
-                                            cursor: isUploaded ? 'pointer' : 'default'
-                                        }}
-                                    >
-                                        {date.getDate()}
-                                        {isUploaded && uploadCount > 1 && (
-                                            <div style={{ position: 'absolute', top: '-5px', right: '-5px', background: '#f59e0b', color: 'white', fontSize: '0.45rem', width: '15px', height: '15px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '950', border: '1.5px solid white' }}>
-                                                {uploadCount}
-                                            </div>
-                                        )}
-                                        {isToday && (
-                                            <div style={{ position: 'absolute', inset: '-4px', borderRadius: '50%', border: '1.5px solid var(--primary-accent)', animation: 'pulse-ring 2s infinite linear' }} />
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-
-                        <div className="cal-consistency">
-                            <div className="cal-consistency-header">
-                                <span style={{ fontSize: '0.65rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Target to Achieve</span>
-                                <div style={{ width: '4px', height: '4px', borderRadius: '50%', background: 'rgba(0,0,0,0.1)' }} />
-                                <span style={{ fontSize: '0.75rem', fontWeight: '950', color: notesThisMonth >= 5 ? '#10b981' : '#f59e0b' }}>{notesThisMonth} / 5 Notes</span>
-                            </div>
-                            <div style={{ width: '100%', height: '5px', background: 'rgba(0,0,0,0.05)', borderRadius: '50px', position: 'relative', overflow: 'hidden' }}>
-                                <motion.div
-                                    initial={{ width: 0 }}
-                                    animate={{ width: `${Math.min((notesThisMonth / 5) * 100, 100)}%` }}
-                                    transition={{ duration: 1, ease: 'easeOut' }}
-                                    style={{ position: 'absolute', left: 0, top: 0, height: '100%', background: notesThisMonth >= 5 ? '#10b981' : '#f59e0b', borderRadius: '50px' }}
-                                />
-                            </div>
-                        </div>
-                    </div>
+                    <button
+                        type="button"
+                        {...fastButtonNav('/upload')}
+                        className="perf-upload-cta"
+                    >
+                        <Upload size={13} strokeWidth={2.3} />
+                        <span>Share Note</span>
+                    </button>
                 </div>
+            </header>
 
-                {/* COLUMN 1: ANALYTICS (BOTTOM ON MOBILE / LEFT ON DESKTOP) */}
-                <div>
-
-                    {/* ── Search & Filter Bar ── */}
-                    <div style={{ marginBottom: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-
-                        {/* Search input */}
-                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                            <Search
-                                size={16}
-                                style={{
-                                    position: 'absolute', left: '1rem',
-                                    color: 'var(--text-muted)', pointerEvents: 'none', flexShrink: 0
-                                }}
-                            />
-                            <input
-                                id="perf-search-input"
-                                type="text"
-                                placeholder="Search notes by title or subject…"
-                                value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
-                                style={{
-                                    width: '100%', padding: '0.75rem 2.75rem 0.75rem 2.75rem',
-                                    borderRadius: '50px', border: '1px solid rgba(0,0,0,0.06)',
-                                    background: '#f9fafb', fontSize: '0.82rem', fontWeight: '700',
-                                    color: 'var(--text-main)', outline: 'none', fontFamily: "'Outfit', sans-serif",
-                                    boxShadow: 'var(--shadow-inset)',
-                                    transition: 'all 0.25s ease'
-                                }}
-                                onFocus={e => {
-                                    e.target.style.boxShadow = 'var(--shadow-inset), 0 0 0 3.5px rgba(99,102,241,0.15)';
-                                    e.target.style.background = '#fff';
-                                }}
-                                onBlur={e => {
-                                    e.target.style.boxShadow = 'var(--shadow-inset)';
-                                    e.target.style.background = '#f9fafb';
-                                }}
-                            />
-                            {searchQuery && (
-                                <button
-                                    onClick={() => setSearchQuery('')}
-                                    style={{
-                                        position: 'absolute', right: '1rem', background: 'none',
-                                        border: 'none', cursor: 'pointer', padding: '2px',
-                                        display: 'flex', color: 'var(--text-muted)'
-                                    }}
-                                >
-                                    <X size={14} />
-                                </button>
-                            )}
+            <div className="perf-container">
+                {/* Clean Light 4-Metric KPI Strip */}
+                <section className="perf-kpi-grid" aria-label="Performance Summary">
+                    <div className="perf-kpi-card">
+                        <div>
+                            <div className="perf-kpi-label">Shared Notes</div>
+                            <div className="perf-kpi-value">{noteAnalytics.length}</div>
                         </div>
+                        <BookOpen size={19} color="#6366f1" strokeWidth={1.9} className="perf-kpi-icon" aria-hidden="true" />
+                    </div>
 
-                        {/* ── Unified Filter Chips & Sort Options (Responsive Scrollable on Mobile) ── */}
-                        <div className="perf-filter-container">
-                            <div className="perf-filter-scroll">
-                                {LEVEL_FILTERS.map(({ key, label, Icon, color, bg }) => {
-                                    const isActive = activeFilter === key;
+                    <div className="perf-kpi-card">
+                        <div>
+                            <div className="perf-kpi-label">Students Helped</div>
+                            <div className="perf-kpi-value">{globalStats.impactScore}</div>
+                        </div>
+                        <Sparkles size={19} color="#10b981" strokeWidth={1.9} className="perf-kpi-icon" aria-hidden="true" />
+                    </div>
+
+                    <div className="perf-kpi-card">
+                        <div>
+                            <div className="perf-kpi-label">Total Views</div>
+                            <div className="perf-kpi-value">{globalStats.totalViews}</div>
+                        </div>
+                        <Eye size={19} color="#3b82f6" strokeWidth={1.9} className="perf-kpi-icon" aria-hidden="true" />
+                    </div>
+
+                    <div className="perf-kpi-card">
+                        <div>
+                            <div className="perf-kpi-label">Avg Rating</div>
+                            <div className="perf-kpi-value" style={{ color: '#d97706' }}>{globalStats.avgRating}</div>
+                        </div>
+                        <Star size={19} color="#f59e0b" fill="#f59e0b" strokeWidth={1.8} className="perf-kpi-icon" aria-hidden="true" />
+                    </div>
+                </section>
+
+                <div className="activity-layout">
+                    {/* Column 2: Timeline Calendar Card */}
+                    <aside className="activity-sidebar-col">
+                        <div className="perf-timeline-card">
+                            <div className="cal-header">
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                    <CalendarIcon size={17} color="#6366f1" strokeWidth={2.1} aria-hidden="true" />
+                                    <h2 style={{ fontSize: '0.94rem', fontWeight: '650', color: '#0f172a', margin: 0 }}>
+                                        Timeline
+                                    </h2>
+                                </div>
+
+                                <div className="cal-month-nav">
+                                    <button
+                                        type="button"
+                                        onClick={() => changeMonth(-1)}
+                                        className="cal-month-btn"
+                                        aria-label="Previous month"
+                                    >
+                                        <ChevronLeft size={14} />
+                                    </button>
+                                    <span style={{ fontSize: '0.72rem', fontWeight: '600', color: '#0f172a', minWidth: '66px', textAlign: 'center' }}>
+                                        {currentMonth.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => changeMonth(1)}
+                                        className="cal-month-btn"
+                                        aria-label="Next month"
+                                    >
+                                        <ChevronRight size={14} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="cal-grid">
+                                {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, idx) => (
+                                    <div key={`${d}-${idx}`} style={{ fontSize: '0.66rem', fontWeight: '600', color: '#94a3b8', paddingBottom: '4px' }}>
+                                        {d}
+                                    </div>
+                                ))}
+
+                                {calendarGrid.map((date, i) => {
+                                    if (!date) return <div key={`empty-${i}`} />;
+                                    const uploadData = uploadDates[date.toDateString()] || [];
+                                    const uploadCount = uploadData.length;
+                                    const isUploaded = uploadCount > 0;
+                                    const isToday = date.toDateString() === new Date().toDateString();
+
                                     return (
                                         <button
-                                            key={key}
-                                            onClick={() => setActiveFilter(key)}
-                                            className={`perf-filter-chip ${isActive ? 'active' : ''}`}
-                                            style={{
-                                                borderColor: isActive ? color : undefined,
-                                                background: isActive ? bg : undefined,
-                                                color: color,
-                                                boxShadow: isActive ? `0 6px 16px ${color}25` : undefined,
-                                                transform: isActive ? 'scale(1.03)' : undefined
-                                            }}
+                                            key={date.toDateString()}
+                                            type="button"
+                                            disabled={!isUploaded}
+                                            onClick={() => isUploaded && setSelectedNotes({ date: date.toDateString(), notes: uploadData })}
+                                            className={`calendar-day ${isUploaded ? 'uploaded' : ''} ${isToday && !isUploaded ? 'today' : ''}`}
+                                            aria-label={`${date.toDateString()}${isUploaded ? `, ${uploadCount} notes shared` : ''}`}
                                         >
-                                            <span style={{
-                                                width: 18, height: 18, borderRadius: '50%',
-                                                background: isActive ? 'rgba(255,255,255,0.6)' : bg,
-                                                display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-                                                border: isActive ? `1.5px solid ${color}20` : 'none'
-                                            }}>
-                                                <Icon size={10} color={color} />
-                                            </span>
-                                            {label}
+                                            {date.getDate()}
+                                            {isUploaded && uploadCount > 1 && (
+                                                <span
+                                                    style={{
+                                                        position: 'absolute',
+                                                        top: '-4px',
+                                                        right: '-4px',
+                                                        background: '#f59e0b',
+                                                        color: '#ffffff',
+                                                        fontSize: '0.52rem',
+                                                        width: '15px',
+                                                        height: '15px',
+                                                        borderRadius: '50%',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        fontWeight: '700',
+                                                        border: '1.5px solid #ffffff'
+                                                    }}
+                                                >
+                                                    {uploadCount}
+                                                </span>
+                                            )}
                                         </button>
                                     );
                                 })}
                             </div>
 
-                            {/* Sort dropdown */}
-                            <div ref={sortMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
-                                <button
-                                    onClick={() => setShowSortMenu(v => !v)}
-                                    className="perf-sort-btn"
-                                >
-                                    <ArrowUpDown size={11} />
-                                    {SORT_OPTIONS.find(s => s.key === sortBy)?.label}
-                                </button>
-                                {showSortMenu && (
-                                    <div style={{
-                                        position: 'absolute', right: 0, top: 'calc(100% + 8px)',
-                                        background: '#fff', borderRadius: '18px', padding: '0.5rem',
-                                        boxShadow: '0 10px 30px rgba(0,0,0,0.12)', zIndex: 999,
-                                        minWidth: '140px', border: '1px solid rgba(0,0,0,0.04)'
-                                    }}>
-                                        {SORT_OPTIONS.map(({ key: k, label: lbl, Icon }) => (
-                                            <button
-                                                key={k}
-                                                onClick={() => { setSortBy(k); setShowSortMenu(false); }}
-                                                style={{
-                                                    display: 'flex', alignItems: 'center', gap: '8px',
-                                                    width: '100%', textAlign: 'left',
-                                                    padding: '0.5rem 0.75rem', borderRadius: '12px',
-                                                    border: 'none', cursor: 'pointer',
-                                                    fontFamily: "'Outfit', sans-serif",
-                                                    fontSize: '0.72rem', fontWeight: '800',
-                                                    background: sortBy === k ? 'rgba(99,102,241,0.08)' : 'transparent',
-                                                    color: sortBy === k ? 'var(--primary-accent)' : 'var(--text-main)',
-                                                    transition: 'background 0.2s'
-                                                }}
-                                            >
-                                                <Icon size={13} /> {lbl}
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
+                            <div className="cal-goal-box">
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                                    <span style={{ fontSize: '0.7rem', fontWeight: '600', color: '#64748b' }}>Monthly Target</span>
+                                    <span style={{ fontSize: '0.75rem', fontWeight: '650', color: notesThisMonth >= 5 ? '#059669' : '#d97706' }}>
+                                        {notesThisMonth} / 5 Notes
+                                    </span>
+                                </div>
+                                <div className="cal-goal-track">
+                                    <div
+                                        className="cal-goal-fill"
+                                        style={{
+                                            width: `${targetProgress}%`,
+                                            background: notesThisMonth >= 5
+                                                ? 'linear-gradient(90deg, #10b981, #059669)'
+                                                : 'linear-gradient(90deg, #f59e0b, #d97706)'
+                                        }}
+                                    />
+                                </div>
                             </div>
                         </div>
+                    </aside>
 
-                        {/* Results count */}
-                        {(searchQuery || activeFilter !== 'All') && (
-                            <p style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--text-muted)', margin: 0, paddingLeft: '4px' }}>
-                                {filteredNotes.length} result{filteredNotes.length !== 1 ? 's' : ''} found
-                            </p>
-                        )}
-                    </div>
-
-                    <div className="notes-grid">
-                        <AnimatePresence>
-                            {filteredNotes.length > 0 ? (
-                                filteredNotes.map((note, i) => (
-                                    <motion.div
-                                        initial={{ opacity: 0, y: 15 }}
-                                        animate={{ opacity: 1, y: 0 }}
-                                        transition={{ delay: i * 0.04 }}
-                                        key={note.id}
-                                        onClick={() => navigate(note.slug ? `/notes/${note.slug}` : `/note/${note.id}`)}
-                                        className="perf-card"
+                    {/* Column 1: Search, Filters & Analytics Grid */}
+                    <main className="activity-main-col">
+                        <div className="perf-toolbar">
+                            <div className="perf-search-wrap">
+                                <Search
+                                    size={15}
+                                    style={{ position: 'absolute', left: '0.9rem', color: '#94a3b8', pointerEvents: 'none', flexShrink: 0 }}
+                                    aria-hidden="true"
+                                />
+                                <input
+                                    id="perf-search-input"
+                                    type="text"
+                                    placeholder="Search your notes by title or subject..."
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    className="perf-search-input"
+                                />
+                                {searchQuery && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSearchQuery('')}
+                                        aria-label="Clear search"
                                         style={{
-                                            borderLeft: `3.5px solid ${note.levelColor}`,
+                                            position: 'absolute',
+                                            right: '0.85rem',
+                                            background: 'none',
+                                            border: 'none',
+                                            cursor: 'pointer',
+                                            padding: '4px',
                                             display: 'flex',
-                                            flexDirection: 'column',
-                                            justifyContent: 'space-between',
-                                            height: '100%'
+                                            color: '#94a3b8'
                                         }}
                                     >
-                                        <div>
-                                            {/* Eyebrow Row: Subject & Level Badge */}
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem', gap: '0.5rem' }}>
-                                                <span style={{ fontSize: '0.5rem', fontWeight: '750', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
-                                                    {note.subject}
-                                                </span>
-                                                <div style={{ background: `${note.levelColor}12`, color: note.levelColor, padding: '2px 8px', borderRadius: '50px', display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0, border: `1px solid ${note.levelColor}18` }}>
-                                                    <note.levelIcon size={8} />
-                                                    <span style={{ fontSize: '0.45rem', fontWeight: '950', textTransform: 'uppercase', letterSpacing: '0.3px' }}>{note.level}</span>
-                                                </div>
-                                            </div>
+                                        <X size={14} />
+                                    </button>
+                                )}
+                            </div>
 
-                                            {/* Note Title */}
-                                            <h4 style={{ fontSize: '0.78rem', fontWeight: '800', color: 'var(--text-main)', margin: '0 0 0.6rem 0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: '1.2' }}>
-                                                {note.title}
-                                            </h4>
+                            <div className="perf-filter-row">
+                                <div className="perf-filter-scroll">
+                                    {LEVEL_FILTERS.map((item) => {
+                                        const isActive = activeFilter === item.key;
+                                        const FilterIcon = item.Icon;
+                                        return (
+                                            <button
+                                                key={item.key}
+                                                type="button"
+                                                onClick={() => setActiveFilter(item.key)}
+                                                className={`perf-filter-chip ${isActive ? 'active' : ''}`}
+                                            >
+                                                <FilterIcon size={12} color={isActive ? '#ffffff' : item.color} strokeWidth={2} aria-hidden="true" />
+                                                <span>{item.label}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+
+                                <div ref={sortMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowSortMenu((v) => !v)}
+                                        className="perf-sort-btn"
+                                    >
+                                        <ArrowUpDown size={12} />
+                                        <span>{SORT_OPTIONS.find((s) => s.key === sortBy)?.label}</span>
+                                    </button>
+                                    {showSortMenu && (
+                                        <div className="perf-sort-menu" role="menu">
+                                            {SORT_OPTIONS.map((opt) => {
+                                                const SortIcon = opt.Icon;
+                                                return (
+                                                    <button
+                                                        key={opt.key}
+                                                        type="button"
+                                                        onClick={() => { setSortBy(opt.key); setShowSortMenu(false); }}
+                                                        className={`perf-sort-option ${sortBy === opt.key ? 'active' : ''}`}
+                                                    >
+                                                        <SortIcon size={13} />
+                                                        <span>{opt.label}</span>
+                                                    </button>
+                                                );
+                                            })}
                                         </div>
+                                    )}
+                                </div>
+                            </div>
 
-                                        <div>
-                                            {/* Stats Row */}
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-main)', padding: '0.45rem 0.65rem', borderRadius: '12px', boxShadow: 'var(--shadow-inset)' }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, justifyContent: 'center' }}>
-                                                    <Eye size={11} style={{ color: 'var(--text-muted)' }} />
-                                                    <span style={{ fontSize: '0.7rem', fontWeight: '800', color: 'var(--text-main)' }}>{note.views}</span>
+                            {(searchQuery || activeFilter !== 'All') && (
+                                <p style={{ fontSize: '0.72rem', fontWeight: '500', color: '#64748b', margin: 0 }}>
+                                    {filteredNotes.length} result{filteredNotes.length !== 1 ? 's' : ''} found
+                                </p>
+                            )}
+                        </div>
+
+                        <div className="perf-notes-grid">
+                            {filteredNotes.length > 0 ? (
+                                filteredNotes.map((note) => {
+                                    const LevelIcon = note.levelIcon;
+                                    const targetHref = note.slug ? `/notes/${note.slug}` : `/note/${note.id}`;
+                                    return (
+                                        <article
+                                            key={note.id}
+                                            {...fastButtonNav(targetHref)}
+                                            className="perf-card"
+                                        >
+                                            <div>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem', gap: '0.4rem' }}>
+                                                    <span
+                                                        style={{
+                                                            fontSize: '0.62rem',
+                                                            fontWeight: '600',
+                                                            color: '#64748b',
+                                                            textTransform: 'uppercase',
+                                                            letterSpacing: '0.04em',
+                                                            whiteSpace: 'nowrap',
+                                                            overflow: 'hidden',
+                                                            textOverflow: 'ellipsis',
+                                                            flex: 1
+                                                        }}
+                                                    >
+                                                        {note.subject}
+                                                    </span>
+                                                    <span
+                                                        style={{
+                                                            background: `${note.levelColor}14`,
+                                                            color: note.levelColor,
+                                                            padding: '2px 8px',
+                                                            borderRadius: '999px',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '3px',
+                                                            flexShrink: 0,
+                                                            fontSize: '0.62rem',
+                                                            fontWeight: '600'
+                                                        }}
+                                                    >
+                                                        <LevelIcon size={10} />
+                                                        <span>{note.level}</span>
+                                                    </span>
                                                 </div>
-                                                <div style={{ width: '1px', height: '10px', background: 'rgba(0,0,0,0.06)' }} />
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, justifyContent: 'center' }}>
-                                                    <Download size={11} style={{ color: note.levelColor }} />
-                                                    <span style={{ fontSize: '0.7rem', fontWeight: '850', color: note.levelColor }}>{note.downloads}</span>
-                                                </div>
-                                                <div style={{ width: '1px', height: '10px', background: 'rgba(0,0,0,0.06)' }} />
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, justifyContent: 'center' }}>
-                                                    <Star size={11} style={{ color: '#f59e0b' }} />
-                                                    <span style={{ fontSize: '0.7rem', fontWeight: '800', color: 'var(--text-main)' }}>{note.avgRating || '0.0'}</span>
-                                                </div>
+
+                                                <h3
+                                                    style={{
+                                                        fontSize: '0.84rem',
+                                                        fontWeight: '600',
+                                                        color: '#0f172a',
+                                                        margin: 0,
+                                                        display: '-webkit-box',
+                                                        WebkitLineClamp: 2,
+                                                        WebkitBoxOrient: 'vertical',
+                                                        overflow: 'hidden',
+                                                        lineHeight: 1.35
+                                                    }}
+                                                >
+                                                    {note.title}
+                                                </h3>
                                             </div>
 
-                                            {/* Footer Row */}
-                                            <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', opacity: 0.85 }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                    <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: note.levelColor, display: 'inline-block', boxShadow: `0 0 5px ${note.levelColor}` }} />
-                                                    <span style={{ fontSize: '0.55rem', fontWeight: '750', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.3px' }}>Analysis Active</span>
+                                            <div>
+                                                <div className="perf-card-stats">
+                                                    <div className="perf-card-stat" title="Views">
+                                                        <Eye size={12} color="#64748b" />
+                                                        <span>{note.views}</span>
+                                                    </div>
+                                                    <div className="perf-card-stat" style={{ color: note.levelColor }} title="Downloads">
+                                                        <Download size={12} color={note.levelColor} />
+                                                        <span>{note.downloads}</span>
+                                                    </div>
+                                                    <div className="perf-card-stat" title="Average rating">
+                                                        <Star size={12} color="#f59e0b" fill={Number(note.avgRating) > 0 ? '#f59e0b' : 'none'} />
+                                                        <span>{note.avgRating || '0.0'}</span>
+                                                    </div>
                                                 </div>
-                                                <ChevronRight size={11} style={{ color: 'var(--text-muted)' }} className="perf-arrow" />
+
+                                                <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                                    <span style={{ fontSize: '0.66rem', fontWeight: '500', color: '#64748b' }}>
+                                                        Open Note
+                                                    </span>
+                                                    <ChevronRight size={13} color="#94a3b8" />
+                                                </div>
                                             </div>
-                                        </div>
-                                    </motion.div>
-                                ))
+                                        </article>
+                                    );
+                                })
                             ) : (
-                                <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '4rem 2rem', background: 'var(--bg-main)', borderRadius: '40px', boxShadow: 'var(--shadow-inset)' }}>
-                                    <BookOpen size={48} style={{ opacity: 0.1, marginBottom: '1.5rem' }} />
+                                <div className="perf-empty-card">
+                                    <BookOpen size={32} color="#7c3aed" strokeWidth={1.7} style={{ margin: '0 auto 0.7rem', opacity: 0.8 }} />
                                     {noteAnalytics.length === 0 ? (
                                         <>
-                                            <h3 style={{ fontSize: '1.1rem', fontWeight: '950', color: 'var(--text-muted)' }}>No shared assets found</h3>
-                                            <button onClick={() => navigate('/upload')} className="btn-pill btn-dark" style={{ marginTop: '1.5rem', padding: '0.75rem 2rem' }}>Share First Note</button>
+                                            <h3 style={{ fontSize: '1rem', fontWeight: '650', color: '#0f172a', margin: '0 0 0.35rem' }}>
+                                                No shared notes yet
+                                            </h3>
+                                            <p style={{ fontSize: '0.78rem', color: '#64748b', margin: '0 0 1.25rem' }}>
+                                                Upload study PDFs to track views, downloads, and student ratings here.
+                                            </p>
+                                            <button
+                                                type="button"
+                                                {...fastButtonNav('/upload')}
+                                                className="perf-upload-cta"
+                                                style={{ padding: '0.62rem 1.35rem', fontSize: '0.82rem' }}
+                                            >
+                                                <Upload size={14} />
+                                                <span>Share Your First Note</span>
+                                            </button>
                                         </>
                                     ) : (
                                         <>
-                                            <h3 style={{ fontSize: '1.1rem', fontWeight: '950', color: 'var(--text-muted)' }}>No notes match your search</h3>
-                                            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0.5rem 0 0' }}>Try a different keyword or filter</p>
+                                            <h3 style={{ fontSize: '1rem', fontWeight: '650', color: '#0f172a', margin: '0 0 0.35rem' }}>
+                                                No notes match your search
+                                            </h3>
+                                            <p style={{ fontSize: '0.78rem', color: '#64748b', margin: '0 0 1.15rem' }}>
+                                                Try another keyword or reset the tier filter.
+                                            </p>
                                             <button
+                                                type="button"
                                                 onClick={() => { setSearchQuery(''); setActiveFilter('All'); }}
-                                                className="btn-pill btn-dark"
-                                                style={{ marginTop: '1.5rem', padding: '0.75rem 2rem' }}
+                                                className="perf-upload-cta"
+                                                style={{ padding: '0.58rem 1.25rem', fontSize: '0.8rem' }}
                                             >
                                                 Clear Filters
                                             </button>
@@ -673,179 +1167,121 @@ const Activity = () => {
                                     )}
                                 </div>
                             )}
-                        </AnimatePresence>
-                    </div>
+                        </div>
+                    </main>
                 </div>
+            </div>
 
-                                      {/* Note Detail Modal */}
-                        <AnimatePresence>
-                            {selectedNotes && (
-                                <motion.div 
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    onClick={() => setSelectedNotes(null)}
-                                    style={{ 
-                                        position: 'fixed', inset: 0, 
-                                        background: 'rgba(15, 23, 42, 0.45)', 
-                                        backdropFilter: 'blur(8px)',
-                                        WebkitBackdropFilter: 'blur(8px)',
-                                        zIndex: 200000, 
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem'
-                                    }}
-                                >
-                                    <motion.div 
-                                        initial={{ scale: 0.95, opacity: 0, y: 20 }}
-                                        animate={{ scale: 1, opacity: 1, y: 0 }}
-                                        exit={{ scale: 0.95, opacity: 0, y: 20 }}
-                                        onClick={e => e.stopPropagation()}
-                                        style={{ 
-                                            background: '#fff', width: '100%', maxWidth: '420px', 
-                                            borderRadius: '0px', padding: '1.5rem', 
-                                            boxShadow: '0 25px 60px -15px rgba(15, 23, 42, 0.35)',
-                                            maxHeight: '80vh', display: 'flex', flexDirection: 'column',
-                                            position: 'relative', overflow: 'hidden',
-                                            borderTop: '4px solid var(--primary-accent)'
+            {/* Selected Calendar Date Modal */}
+            {selectedNotes && (
+                <div
+                    onClick={() => setSelectedNotes(null)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        background: 'rgba(15, 23, 42, 0.42)',
+                        zIndex: 200000,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '1.25rem'
+                    }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            background: '#ffffff',
+                            width: '100%',
+                            maxWidth: '420px',
+                            borderRadius: '22px',
+                            padding: '1.35rem',
+                            border: '1px solid rgba(15, 23, 42, 0.08)',
+                            boxShadow: '0 24px 56px -14px rgba(15, 23, 42, 0.28)',
+                            maxHeight: '80vh',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '1rem'
+                        }}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                <CalendarIcon size={18} color="#6366f1" />
+                                <div>
+                                    <h3 style={{ fontSize: '0.96rem', fontWeight: '650', margin: 0, color: '#0f172a' }}>
+                                        Notes Shared
+                                    </h3>
+                                    <p style={{ fontSize: '0.72rem', fontWeight: '450', color: '#64748b', margin: 0 }}>
+                                        {new Date(selectedNotes.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => setSelectedNotes(null)}
+                                aria-label="Close modal"
+                                style={{
+                                    width: '30px',
+                                    height: '30px',
+                                    borderRadius: '50%',
+                                    border: '1px solid rgba(15, 23, 42, 0.08)',
+                                    background: '#f8fafc',
+                                    color: '#475569',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                <X size={15} />
+                            </button>
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', overflowY: 'auto' }}>
+                            {selectedNotes.notes.map((note) => {
+                                const targetHref = note.slug ? `/notes/${note.slug}` : `/note/${note.id}`;
+                                return (
+                                    <button
+                                        key={note.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setSelectedNotes(null);
+                                            navigate(targetHref);
+                                        }}
+                                        style={{
+                                            width: '100%',
+                                            textAlign: 'left',
+                                            padding: '0.85rem 0.95rem',
+                                            background: '#f8fafc',
+                                            borderRadius: '14px',
+                                            border: '1px solid rgba(15, 23, 42, 0.06)',
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.75rem',
+                                            fontFamily: 'inherit',
+                                            transition: 'border-color 0.15s ease, background 0.15s ease'
                                         }}
                                     >
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexShrink: 0, position: 'relative', zIndex: 1 }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                <div style={{ width: '36px', height: '36px', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                    <History size={18} color="var(--primary-accent)" />
-                                                </div>
-                                                <div>
-                                                    <h3 style={{ fontSize: '1rem', fontWeight: '950', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.3px' }}>Assets Shared</h3>
-                                                    <p style={{ fontSize: '0.62rem', fontWeight: '800', color: 'var(--text-muted)', margin: 0, textTransform: 'uppercase', letterSpacing: '0.5px' }}>{new Date(selectedNotes.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                                                </div>
+                                        <BookOpen size={17} color="#6366f1" style={{ flexShrink: 0 }} />
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <div style={{ fontSize: '0.84rem', fontWeight: '600', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginBottom: '4px' }}>
+                                                {note.title}
                                             </div>
-                                            <button 
-                                                onClick={() => setSelectedNotes(null)} 
-                                                style={{ 
-                                                    padding: '8px', 
-                                                    borderRadius: '50%', 
-                                                    border: 'none', 
-                                                    cursor: 'pointer', 
-                                                    color: 'var(--text-main)', 
-                                                    display: 'flex', 
-                                                    transition: 'all 0.2s ease'
-                                                }}
-                                                onMouseEnter={e => {
-                                                    e.currentTarget.style.background = 'rgba(0, 0, 0, 0.08)';
-                                                    e.currentTarget.style.transform = 'scale(1.05)';
-                                                }}
-                                                onMouseLeave={e => {
-                                                    e.currentTarget.style.background = 'rgba(0, 0, 0, 0.04)';
-                                                    e.currentTarget.style.transform = 'scale(1)';
-                                                }}
-                                            >
-                                                <X size={16} />
-                                            </button>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.68rem', color: '#64748b' }}>
+                                                <span style={{ color: '#4f46e5', fontWeight: '600' }}>{note.subject}</span>
+                                                <span>• {note.views} views</span>
+                                                <span style={{ color: '#059669', fontWeight: '600' }}>• {note.downloads} downloads</span>
+                                            </div>
                                         </div>
-
-                                        <div className="modal-note-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', overflowY: 'auto', padding: '4px 6px 0.75rem 4px', position: 'relative', zIndex: 1 }}>
-                                            {selectedNotes.notes.map((note, idx) => (
-                                                <motion.div 
-                                                    key={note.id} 
-                                                    initial={{ opacity: 0, y: 8 }}
-                                                    animate={{ opacity: 1, y: 0 }}
-                                                    transition={{ delay: idx * 0.05 }}
-                                                    onClick={() => {
-                                                        setSelectedNotes(null);
-                                                        navigate(note.slug ? `/notes/${note.slug}` : `/note/${note.id}`);
-                                                    }}
-                                                    style={{ 
-                                                        padding: '1rem', background: '#fff', 
-                                                        borderRadius: '0px', cursor: 'pointer',
-                                                        border: '1px solid rgba(0,0,0,0.01)',
-                                                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                                                        display: 'flex', alignItems: 'center', gap: '0.85rem',
-                                                        transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)'
-                                                    }}
-                                                    onMouseEnter={e => {
-                                                        e.currentTarget.style.transform = 'translateY(-3px)';
-                                                        e.currentTarget.style.boxShadow = '0 10px 25px rgba(0,0,0,0.06), var(--shadow-dark)';
-                                                    }}
-                                                    onMouseLeave={e => {
-                                                        e.currentTarget.style.transform = 'translateY(0)';
-                                                        e.currentTarget.style.boxShadow = 'var(--shadow-dark), var(--shadow-light)';
-                                                    }}
-                                                >
-                                                    <div style={{ 
-                                                        background: 'rgba(99, 102, 241, 0.06)', 
-                                                        width: '40px', 
-                                                        height: '40px', 
-                                                        borderRadius: '12px', 
-                                                        display: 'flex', 
-                                                        alignItems: 'center', 
-                                                        justifyContent: 'center', 
-                                                        flexShrink: 0, 
-                                                        boxShadow: 'var(--shadow-inset)' 
-                                                    }}>
-                                                        <BookOpen size={18} color="var(--primary-accent)" />
-                                                    </div>
-                                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                                        <h4 style={{ 
-                                                            fontSize: '0.85rem', 
-                                                            fontWeight: '950', 
-                                                            margin: '0 0 6px 0', 
-                                                            color: 'var(--text-main)', 
-                                                            lineHeight: 1.25,
-                                                            whiteSpace: 'nowrap',
-                                                            overflow: 'hidden',
-                                                            textOverflow: 'ellipsis'
-                                                        }}>{note.title}</h4>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                                            <span style={{ 
-                                                                fontSize: '0.55rem', 
-                                                                fontWeight: '900', 
-                                                                background: 'rgba(99, 102, 241, 0.08)', 
-                                                                color: 'var(--primary-accent)', 
-                                                                padding: '2px 8px', 
-                                                                borderRadius: '50px', 
-                                                                textTransform: 'uppercase',
-                                                                letterSpacing: '0.5px'
-                                                            }}>{note.subject}</span>
-                                                            
-                                                            <div style={{ 
-                                                                display: 'flex', 
-                                                                alignItems: 'center', 
-                                                                gap: '4px', 
-                                                                fontSize: '0.62rem', 
-                                                                fontWeight: '800', 
-                                                                color: 'var(--text-muted)',
-                                                                background: 'rgba(0,0,0,0.03)',
-                                                                padding: '2px 6px',
-                                                                borderRadius: '4px'
-                                                            }}>
-                                                                <Eye size={11} /> {note.views}
-                                                            </div>
-                                                            <div style={{ 
-                                                                display: 'flex', 
-                                                                alignItems: 'center', 
-                                                                gap: '4px', 
-                                                                fontSize: '0.62rem', 
-                                                                fontWeight: '800', 
-                                                                color: '#10b981',
-                                                                background: 'rgba(16, 185, 129, 0.05)',
-                                                                padding: '2px 6px',
-                                                                borderRadius: '4px'
-                                                            }}>
-                                                                <Download size={11} /> {note.downloads}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                    <div style={{ color: 'var(--primary-accent)', opacity: 0.7, paddingLeft: '4px' }}>
-                                                        <ChevronRight size={16} />
-                                                    </div>
-                                                </motion.div>
-                                            ))}
-                                        </div>
-                                    </motion.div>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-
-            </div>
+                                        <ChevronRight size={15} color="#94a3b8" style={{ flexShrink: 0 }} />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

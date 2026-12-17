@@ -18,7 +18,7 @@ const Maintenance = () => {
       textAlign: 'center',
       fontFamily: "'Outfit', sans-serif"
     }}>
-      <SEO title="Maintenance Underway – Noteground" description="Noteground is currently undergoing scheduled maintenance. We will be back online shortly." />
+      <SEO title="Maintenance Underway" description="Noteground is currently undergoing scheduled maintenance. We will be back online shortly." noindex={true} />
       <motion.div
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}

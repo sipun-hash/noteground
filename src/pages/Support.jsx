@@ -1,4 +1,5 @@
 import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
@@ -42,7 +43,7 @@ const SupportSelect = ({ value, onChange, options }) => {
             >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-main)' }}>
                     <SelectedIcon size={16} color="var(--primary-accent)" />
-                    <span style={{ fontSize: '0.86rem', fontWeight: '800', color: 'var(--text-main)' }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-main)' }}>
                         {selected.label}
                     </span>
                 </div>
@@ -103,8 +104,8 @@ const SupportSelect = ({ value, onChange, options }) => {
                                     >
                                         <OptIcon size={15} color={isSelected ? 'var(--primary-accent)' : 'var(--text-muted)'} />
                                         <span style={{
-                                            fontSize: '0.82rem',
-                                            fontWeight: isSelected ? '900' : '700',
+                                            fontSize: '0.78rem',
+                                            fontWeight: isSelected ? '650' : '500',
                                             color: isSelected ? 'var(--primary-accent)' : 'var(--text-main)'
                                         }}>
                                             {opt.label}
@@ -122,12 +123,20 @@ const SupportSelect = ({ value, onChange, options }) => {
 
 const FAQS = [
     {
+        q: "How do credits work — how do I earn and spend them?",
+        a: "Every new account starts with +5 credits. You earn credits immediately when you upload a note (+5 by default, deducted back if you delete it) or fulfill someone's Note Bounty (+5 to +50, plus upload credits if you share a new PDF). Downloading another student's note costs 1 credit once per unique note; re-downloads and your own uploads are free."
+    },
+    {
+        q: "When are bounty rewards paid, and what if my request isn't fulfilled?",
+        a: "Staked bounty credits are reserved when you post a request and paid to the classmate immediately as soon as they fulfill it. Open requests do not auto-expire — if nobody fulfills your request, go to Note Bounties -> My Requests and click 'Cancel Request (Refund)' at any time for an instant 100% refund."
+    },
+    {
         q: "How quickly will you reply?",
         a: "We usually reply in under 2 hours. If it's a bigger issue, we work hard to fix it on the same day."
     },
     {
         q: "Can I ask for specific study notes?",
-        a: "Yes! Choose 'Ask for notes' and let us know what subject you need. Our team and community will help find or add it."
+        a: "Yes! Visit Note Bounties or choose 'Ask for notes' here to let our community know what subject and exam material you need."
     },
     {
         q: "How do I report notes that shouldn't be here?",
@@ -135,7 +144,7 @@ const FAQS = [
     },
     {
         q: "What files can I upload?",
-        a: "You can upload clear PDF files up to 50MB."
+        a: "You can upload clear PDF files up to 5MB per document."
     }
 ];
 
@@ -166,8 +175,8 @@ const FAQAccordionItem = ({ q, a, isLast }) => {
                 }}
             >
                 <span style={{
-                    fontSize: '0.86rem',
-                    fontWeight: isOpen ? '850' : '750',
+                    fontSize: '0.8rem',
+                    fontWeight: isOpen ? '650' : '550',
                     color: isOpen ? 'var(--primary-accent)' : 'var(--text-main)',
                     lineHeight: 1.4,
                     transition: 'color 0.2s ease'
@@ -188,11 +197,11 @@ const FAQAccordionItem = ({ q, a, isLast }) => {
                         style={{ overflow: 'hidden' }}
                     >
                         <div style={{
-                            padding: '0 1.25rem 1.15rem 1.25rem',
-                            fontSize: '0.8rem',
+                            padding: '0 1.25rem 1.05rem 1.25rem',
+                            fontSize: '0.76rem',
                             color: 'var(--text-muted)',
-                            lineHeight: 1.6,
-                            fontWeight: '550'
+                            lineHeight: 1.55,
+                            fontWeight: '450'
                         }}>
                             {a}
                         </div>
@@ -246,13 +255,32 @@ const Support = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!formData.message.trim()) return;
+        const trimmedMessage = formData.message.trim();
+        if (!trimmedMessage) return;
+
+        if (!currentUser?.uid) {
+            setErrorAlert({
+                isOpen: true,
+                message: 'Please sign in to submit a support query.'
+            });
+            return;
+        }
+
+        if (trimmedMessage.length < 3 || trimmedMessage.length > 2000) {
+            setErrorAlert({
+                isOpen: true,
+                message: 'Message must be between 3 and 2000 characters.'
+            });
+            return;
+        }
 
         setLoading(true);
         try {
             await addDoc(collection(db, 'queries'), {
                 ...formData,
-                uid: currentUser?.uid || 'anonymous',
+                message: trimmedMessage,
+                userId: currentUser.uid,
+                uid: currentUser.uid,
                 createdAt: serverTimestamp(),
                 status: 'pending',
                 replied: false
@@ -274,7 +302,19 @@ const Support = () => {
 
     return (
         <div className="support-page-wrapper">
-            <SEO title="Support Center – Contact Noteground" description="Need help with Noteground? Contact our support team for help, note requests, or questions. Average reply time under 2 hours." />
+            <SEO
+                title="Support Center – Contact Noteground"
+                description="Need help with Noteground? Contact our support team for help, note requests, or questions. Average reply time under 2 hours."
+                canonicalPath="/support"
+                structuredData={[
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'WebPage',
+                        name: 'Support Center – Contact Noteground | Noteground',
+                        url: 'https://noteground.in/support'
+                    }
+                ]}
+            />
             
             {/* Ambient Background Gradients */}
             <div style={{
@@ -297,34 +337,32 @@ const Support = () => {
                     zIndex: 1000,
                     background: 'rgba(255, 255, 255, 0.95)',
                     backdropFilter: 'blur(16px)',
-                    WebkitBackdropFilter: 'blur(16px)',
-                    borderBottom: '1px solid rgba(0,0,0,0.06)'
+                    WebkitBackdropFilter: 'blur(16px)'
                 }}
             >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
                     <button
+                        type="button"
                         onClick={() => navigate(-1)}
                         className="support-back-btn"
                         title="Go back"
+                        aria-label="Go back"
                         style={{
-                            width: '38px',
-                            height: '38px',
-                            borderRadius: '50%',
-                            background: '#fff',
+                            background: 'transparent',
                             border: 'none',
+                            padding: '4px',
                             cursor: 'pointer',
                             color: 'var(--text-main)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                            transition: 'all 0.2s ease',
+                            transition: 'transform 0.2s ease',
                             flexShrink: 0
                         }}
                     >
-                        <ArrowLeft size={16} />
+                        <ArrowLeft size={18} strokeWidth={2} />
                     </button>
-                    <span style={{ fontSize: '1.1rem', fontWeight: '950', color: 'var(--text-main)', letterSpacing: '-0.3px', whiteSpace: 'nowrap' }}>
+                    <span style={{ fontSize: '0.96rem', fontWeight: '650', color: 'var(--text-main)', letterSpacing: '-0.2px', whiteSpace: 'nowrap' }}>
                         Support Center
                     </span>
                 </div>
@@ -343,45 +381,43 @@ const Support = () => {
                         alignItems: 'center', 
                         gap: '7px', 
                         background: '#fff', 
-                        padding: '0.42rem 0.9rem', 
+                        padding: '0.38rem 0.85rem', 
                         borderRadius: '999px', 
                         boxShadow: 'var(--shadow-dark), var(--shadow-light)', 
-                        border: '1px solid rgba(0,0,0,0.02)',
+                        border: '1px solid rgba(0,0,0,0.03)',
                         cursor: 'pointer',
                         transition: 'all 0.2s ease',
                         fontFamily: 'var(--font-main, "Outfit", sans-serif)',
                         flexShrink: 0
                     }}
                 >
-                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px rgba(16, 185, 129, 0.6)', display: 'inline-block', flexShrink: 0 }} />
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-main)', fontWeight: '800' }}>
+                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 6px rgba(16, 185, 129, 0.6)', display: 'inline-block', flexShrink: 0 }} />
+                    <span style={{ fontSize: '0.68rem', color: 'var(--text-main)', fontWeight: '550' }}>
                         support@noteground.in
                     </span>
                 </button>
 
-                {/* Mobile Circular 38px 3D Email Button */}
+                {/* Mobile Clean Icon Email Button */}
                 <a
                     href="mailto:support@noteground.in"
                     className="support-header-email-mobile"
                     title="Email Support directly"
+                    aria-label="Email Support directly"
                     style={{
-                        width: '38px',
-                        height: '38px',
-                        borderRadius: '50%',
-                        background: '#fff',
+                        background: 'transparent',
                         border: 'none',
+                        padding: '4px',
                         cursor: 'pointer',
                         color: 'var(--text-main)',
                         display: 'none',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        boxShadow: 'var(--shadow-dark), var(--shadow-light)',
-                        transition: 'all 0.2s ease',
+                        transition: 'color 0.2s ease, transform 0.2s ease',
                         textDecoration: 'none',
                         flexShrink: 0
                     }}
                 >
-                    <Mail size={16} />
+                    <Mail size={18} strokeWidth={2} />
                 </a>
             </nav>
 
@@ -390,11 +426,8 @@ const Support = () => {
                 
                 {/* Mobile-Only Header */}
                 <div className="support-mobile-hero">
-                    <h1 style={{ fontSize: '1.75rem', fontWeight: '950', color: 'var(--text-main)', letterSpacing: '-0.6px', margin: '0 0 0.35rem 0', lineHeight: 1.2 }}>
+                    <p style={{ fontSize: '1.35rem', fontWeight: '650', color: 'var(--text-main)', letterSpacing: '-0.4px', margin: 0, lineHeight: 1.2 }}>
                         How can we help?
-                    </h1>
-                    <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', fontWeight: '600', margin: 0, lineHeight: 1.5 }}>
-                        Send us a message and we'll reply soon, or check quick answers below.
                     </p>
                 </div>
 
@@ -403,17 +436,14 @@ const Support = () => {
                     {/* Left Section (Desktop): Hero Title + Grouped FAQ Card + Email Card */}
                     <div className="support-left-section">
                         <div className="support-desktop-hero">
-                            <h1 style={{ fontSize: '2.2rem', fontWeight: '950', color: 'var(--text-main)', letterSpacing: '-0.8px', margin: '0 0 0.4rem 0', lineHeight: 1.15 }}>
+                            <h1 style={{ fontSize: '1.6rem', fontWeight: '650', color: 'var(--text-main)', letterSpacing: '-0.5px', margin: 0, lineHeight: 1.2 }}>
                                 How can we help?
                             </h1>
-                            <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: '600', margin: 0, lineHeight: 1.5, maxWidth: '440px' }}>
-                                Send us a message and we'll reply soon, or check quick answers below.
-                            </p>
                         </div>
 
                         {/* Common Questions - Grouped in Single Sleek 3D Card */}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                            <div style={{ fontSize: '0.72rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', paddingLeft: '4px' }}>
+                            <div style={{ fontSize: '0.66rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', paddingLeft: '4px' }}>
                                 Common Questions
                             </div>
                             
@@ -467,10 +497,10 @@ const Support = () => {
                                     <Mail size={16} />
                                 </div>
                                 <div>
-                                    <div style={{ fontSize: '0.78rem', fontWeight: '850', color: 'var(--text-main)' }}>
+                                    <div style={{ fontSize: '0.74rem', fontWeight: '600', color: 'var(--text-main)' }}>
                                         Prefer direct email?
                                     </div>
-                                    <div style={{ fontSize: '0.7rem', fontWeight: '600', color: 'var(--text-muted)' }}>
+                                    <div style={{ fontSize: '0.68rem', fontWeight: '450', color: 'var(--text-muted)' }}>
                                         support@noteground.in
                                     </div>
                                 </div>
@@ -492,8 +522,8 @@ const Support = () => {
                                         border: '1px solid rgba(0,0,0,0.06)',
                                         boxShadow: 'var(--shadow-dark), var(--shadow-light)',
                                         color: 'var(--text-main)',
-                                        fontSize: '0.72rem',
-                                        fontWeight: '800',
+                                        fontSize: '0.7rem',
+                                        fontWeight: '600',
                                         cursor: 'pointer',
                                         display: 'inline-flex',
                                         alignItems: 'center',
@@ -517,8 +547,8 @@ const Support = () => {
                                         color: '#fff',
                                         border: 'none',
                                         boxShadow: '0 4px 12px rgba(45, 52, 54, 0.2)',
-                                        fontSize: '0.72rem',
-                                        fontWeight: '850',
+                                        fontSize: '0.7rem',
+                                        fontWeight: '600',
                                         cursor: 'pointer',
                                         display: 'inline-flex',
                                         alignItems: 'center',
@@ -568,10 +598,10 @@ const Support = () => {
                                     >
                                         <CheckCircle2 size={32} />
                                     </motion.div>
-                                    <h2 style={{ fontSize: '1.5rem', fontWeight: '950', color: 'var(--text-main)', marginBottom: '0.4rem' }}>
+                                    <h2 style={{ fontSize: '1.25rem', fontWeight: '650', color: 'var(--text-main)', marginBottom: '0.4rem' }}>
                                         Message Sent
                                     </h2>
-                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: '650', lineHeight: 1.5, maxWidth: '320px', margin: '0 auto' }}>
+                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: '500', lineHeight: 1.5, maxWidth: '320px', margin: '0 auto' }}>
                                         Thank you for reaching out. We have received your message and will reply shortly.
                                     </p>
                                 </div>
@@ -580,7 +610,7 @@ const Support = () => {
                                     
                                     {/* Topic Selector */}
                                     <div>
-                                        <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                        <label style={{ display: 'block', fontSize: '0.64rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
                                             Topic
                                         </label>
                                         <SupportSelect
@@ -594,7 +624,7 @@ const Support = () => {
                                     {!currentUser && (
                                         <div className="support-inputs-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
                                             <div>
-                                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                                <label style={{ display: 'block', fontSize: '0.64rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
                                                     Your Name
                                                 </label>
                                                 <input
@@ -606,9 +636,9 @@ const Support = () => {
                                                     className="support-input"
                                                     style={{
                                                         width: '100%',
-                                                        padding: '0.8rem 1rem',
-                                                        fontSize: '0.86rem',
-                                                        fontWeight: '600',
+                                                        padding: '0.75rem 0.95rem',
+                                                        fontSize: '0.8rem',
+                                                        fontWeight: '500',
                                                         color: 'var(--text-main)',
                                                         background: '#fff',
                                                         borderRadius: '14px',
@@ -621,7 +651,7 @@ const Support = () => {
                                                 />
                                             </div>
                                             <div>
-                                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                                <label style={{ display: 'block', fontSize: '0.64rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
                                                     Your Email
                                                 </label>
                                                 <input
@@ -633,9 +663,9 @@ const Support = () => {
                                                     className="support-input"
                                                     style={{
                                                         width: '100%',
-                                                        padding: '0.8rem 1rem',
-                                                        fontSize: '0.86rem',
-                                                        fontWeight: '600',
+                                                        padding: '0.75rem 0.95rem',
+                                                        fontSize: '0.8rem',
+                                                        fontWeight: '500',
                                                         color: 'var(--text-main)',
                                                         background: '#fff',
                                                         borderRadius: '14px',
@@ -652,7 +682,7 @@ const Support = () => {
 
                                     {/* Message Textarea */}
                                     <div>
-                                        <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
+                                        <label style={{ display: 'block', fontSize: '0.64rem', fontWeight: '650', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '0.4rem', paddingLeft: '2px' }}>
                                             Your Message
                                         </label>
                                         <textarea
@@ -664,9 +694,9 @@ const Support = () => {
                                             className="support-textarea"
                                             style={{
                                                 width: '100%',
-                                                padding: '0.95rem 1.15rem',
-                                                fontSize: '0.88rem',
-                                                fontWeight: '550',
+                                                padding: '0.85rem 1rem',
+                                                fontSize: '0.82rem',
+                                                fontWeight: '450',
                                                 color: 'var(--text-main)',
                                                 background: '#fcfcfd',
                                                 borderRadius: '16px',
@@ -689,10 +719,10 @@ const Support = () => {
                                             className="support-submit-btn"
                                             style={{
                                                 width: '100%',
-                                                padding: '0.9rem 1.5rem',
-                                                fontSize: '0.88rem',
-                                                fontWeight: '950',
-                                                letterSpacing: '0.3px',
+                                                padding: '0.82rem 1.4rem',
+                                                fontSize: '0.82rem',
+                                                fontWeight: '650',
+                                                letterSpacing: '0.2px',
                                                 borderRadius: '14px',
                                                 display: 'inline-flex',
                                                 alignItems: 'center',
@@ -722,8 +752,8 @@ const Support = () => {
                                             justifyContent: 'center',
                                             gap: '6px',
                                             color: 'var(--text-muted)',
-                                            fontSize: '0.75rem',
-                                            fontWeight: '700'
+                                            fontSize: '0.7rem',
+                                            fontWeight: '500'
                                         }}>
                                             <Zap size={13} color="var(--primary-accent)" />
                                             <span>Usually replies in &lt; 2 hours</span>
@@ -764,10 +794,10 @@ const Support = () => {
                     >
                         <CheckCircle2 size={16} color="#10b981" />
                         <div style={{ flex: 1 }}>
-                            <p style={{ margin: 0, fontSize: '0.78rem', fontWeight: '800' }}>
+                            <p style={{ margin: 0, fontSize: '0.74rem', fontWeight: '650' }}>
                                 Copied to Clipboard
                             </p>
-                            <p style={{ margin: '0.1rem 0 0', fontSize: '0.68rem', opacity: 0.8, fontWeight: '600' }}>
+                            <p style={{ margin: '0.1rem 0 0', fontSize: '0.66rem', opacity: 0.8, fontWeight: '450' }}>
                                 support@noteground.in
                             </p>
                         </div>
@@ -819,7 +849,7 @@ const Support = () => {
                     background: rgba(255, 255, 255, 0.95) !important;
                     backdrop-filter: blur(16px) !important;
                     -webkit-backdrop-filter: blur(16px) !important;
-                    border-bottom: 1px solid rgba(0,0,0,0.06) !important;
+                    border-bottom: none !important;
                 }
                 .support-main-content {
                     width: 100%;
@@ -829,8 +859,8 @@ const Support = () => {
                 }
                 .support-textarea {
                     font-family: var(--font-main, 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif) !important;
-                    font-size: 0.88rem !important;
-                    font-weight: 550 !important;
+                    font-size: 0.82rem !important;
+                    font-weight: 450 !important;
                     color: var(--text-main) !important;
                     line-height: 1.55 !important;
                 }
@@ -841,12 +871,11 @@ const Support = () => {
                 .support-textarea::placeholder, .support-input::placeholder {
                     font-family: var(--font-main, 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif) !important;
                     color: #9ca3af !important;
-                    font-size: 0.86rem !important;
-                    font-weight: 450 !important;
+                    font-size: 0.8rem !important;
+                    font-weight: 400 !important;
                 }
                 .support-back-btn:hover {
                     transform: translateX(-2px);
-                    box-shadow: 0 6px 16px rgba(0,0,0,0.08) !important;
                 }
                 .support-back-btn:active {
                     transform: translateX(-1px) scale(0.96);
@@ -859,8 +888,7 @@ const Support = () => {
                     transform: translateY(0.5px);
                 }
                 .support-header-email-mobile:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 0 6px 16px rgba(0,0,0,0.08) !important;
+                    transform: translateY(-1px);
                     color: var(--primary-accent) !important;
                 }
                 .support-header-email-mobile:active {

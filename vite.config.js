@@ -5,21 +5,24 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
+    host: true,
     allowedHosts: true,
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-          if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
-          if (id.includes('pdf-lib')) return 'vendor-pdf-lib';
-          if (id.includes('jszip')) return 'vendor-jszip';
-          if (id.includes('@pdfsmaller')) return 'vendor-pdf-crypto';
-          if (id.includes('firebase')) return 'vendor-firebase';
-          if (id.includes('framer-motion')) return 'vendor-motion';
-          if (id.includes('react-router')) return 'vendor-router';
-          return undefined;
+        codeSplitting: {
+          groups: [
+            { name: 'vite-preload', test: /preload-helper/, priority: 40 },
+            { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-pdfjs', test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/, priority: 20 },
+            { name: 'vendor-pdf-lib', test: /[\\/]node_modules[\\/]pdf-lib[\\/]/, priority: 20 },
+            { name: 'vendor-jszip', test: /[\\/]node_modules[\\/]jszip[\\/]/, priority: 20 },
+            { name: 'vendor-pdf-crypto', test: /[\\/]node_modules[\\/]@pdfsmaller[\\/]/, priority: 20 },
+            { name: 'vendor-firebase', test: /[\\/]node_modules[\\/]firebase[\\/]/, priority: 20 },
+            { name: 'vendor-motion', test: /[\\/]node_modules[\\/]framer-motion[\\/]/, priority: 20 },
+            { name: 'vendor-router', test: /[\\/]node_modules[\\/]react-router/, priority: 20 }
+          ]
         }
       }
     }

@@ -2,6 +2,7 @@
 
 export const CHAIN_TOOLS = [
     { id: 'pdf-viewer', label: 'Open in Viewer', route: '/workspace/pdf-viewer', acceptsMulti: false },
+    { id: 'pdf-crop', label: 'Crop Pages', route: '/workspace/pdf-crop', acceptsMulti: false },
     { id: 'pdf-compressor', label: 'Compress', route: '/workspace/pdf-compressor', acceptsMulti: false },
     { id: 'pdf-watermark', label: 'Watermark', route: '/workspace/pdf-watermark', acceptsMulti: true },
     { id: 'pdf-protect', label: 'Protect', route: '/workspace/pdf-protect', acceptsMulti: true },

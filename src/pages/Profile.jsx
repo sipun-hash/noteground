@@ -2,11 +2,11 @@ import SEO from '../components/SEO';
 import React, { useEffect, useState, useMemo } from 'react';
 
 import { useAuth } from '../context/AuthContext';
-import { collection, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc, setDoc, increment, arrayUnion } from 'firebase/firestore';
+import { collection, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc, setDoc, increment, runTransaction } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { uploadToCloudinary } from '../services/cloudinary';
 import { db } from '../services/firebase';
-import { User, Trash2, Download, Clock, BookOpenCheck, Edit3, Camera, Award, ShieldCheck, MapPin, GraduationCap, Bookmark, Bell, Sparkles, Zap, AlertTriangle, Star, Flag, CheckCircle, Check, Eye, Loader2, ChevronRight, Search, ChevronLeft, UploadCloud, FileText, X, Archive, MoreVertical, BarChart3, ArrowRight, LogOut, Quote, Shield, Target, HardDrive, BookOpen } from 'lucide-react';
+import { User, Trash2, Download, Clock, BookOpenCheck, Edit3, Award, ShieldCheck, MapPin, GraduationCap, Bookmark, Bell, Sparkles, Zap, AlertTriangle, Star, Flag, CheckCircle, Check, Eye, Loader2, ChevronRight, Search, ChevronLeft, UploadCloud, FileText, X, Archive, MoreVertical, BarChart3, ArrowRight, LogOut, Quote, Shield, Target, HardDrive, BookOpen, Settings } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { ConfirmModal, AlertModal } from '../components/Feedback';
@@ -16,10 +16,17 @@ import { downloadFile } from '../services/download';
 import { usePersistentState } from '../hooks/usePersistentState';
 import DeleteAccountModal from '../components/DeleteAccountModal';
 import { deleteNoteWithReconciliation } from '../services/noteActions';
+import { syncPublicProfile } from '../services/publicProfile';
+import { buildCloudinaryPageUrl, isCloudinaryPdfUrl, MAX_DISCOVERY_PAGES } from '../utils/cloudinaryPageUrls';
 import { cacheService } from '../services/cacheService';
 import { useNotesCache } from '../context/NotesContext';
+import { isAdminUser } from '../utils/adminAuth';
 import { useConfig } from '../context/ConfigContext';
 import { listOfflineNotes, removeOfflineNote, clearOfflineLibrary, formatOfflineSize } from '../services/offlineLibrary';
+import EditProfileView from '../components/EditProfileView';
+import { resolveAvatarSrc } from '../utils/profileAvatars';
+import { createFastTouchNavProps } from '../utils/mobileNav';
+import { prefetchRoute } from '../routes/routeLoaders';
 
 const Profile = () => {
     const config = useConfig();
@@ -55,6 +62,11 @@ const Profile = () => {
         return initialTab;
     });
     const [activeMenuId, setActiveMenuId] = useState(null);
+
+    useEffect(() => {
+        prefetchRoute('/settings');
+        prefetchRoute('/activity');
+    }, []);
 
     // Close menu when clicking outside
     useEffect(() => {
@@ -119,24 +131,73 @@ const Profile = () => {
 
     const handleProfileSave = async (e) => {
         e.preventDefault();
+        const cleanName = (editForm.displayName || '').trim();
+        if (!cleanName) {
+            setAlertConfig({
+                isOpen: true,
+                title: 'Name Required',
+                message: 'Please enter a display name before saving your profile.',
+                type: 'warning'
+            });
+            return;
+        }
         setSavingProfile(true);
         try {
-            await updateProfile(currentUser, { displayName: editForm.displayName, photoURL: editForm.photoURL });
+            const payload = {
+                displayName: cleanName.slice(0, 80),
+                bio: (editForm.bio || '').trim().slice(0, 500),
+                college: (editForm.college || '').trim().slice(0, 120),
+                major: (editForm.major || '').trim().slice(0, 120),
+                photoURL: (editForm.photoURL || '').trim()
+            };
+            await updateProfile(currentUser, { displayName: payload.displayName, photoURL: payload.photoURL });
             await setDoc(doc(db, 'users', currentUser.uid), {
-                uid: currentUser.uid, name: editForm.displayName, email: currentUser.email,
-                bio: editForm.bio, college: editForm.college, major: editForm.major,
-                photoURL: editForm.photoURL, updatedAt: new Date()
+                uid: currentUser.uid,
+                name: payload.displayName,
+                email: currentUser.email,
+                bio: payload.bio,
+                college: payload.college,
+                major: payload.major,
+                photoURL: payload.photoURL,
+                updatedAt: new Date()
             }, { merge: true });
+            await syncPublicProfile(currentUser.uid, {
+                name: payload.displayName,
+                displayName: payload.displayName,
+                bio: payload.bio,
+                college: payload.college,
+                major: payload.major,
+                photoURL: payload.photoURL
+            });
             setIsEditing(false);
             closeModals();
             clearProfileDraft();
-        } catch (err) { console.error(err); }
-        finally { setSavingProfile(false); }
+        } catch (err) {
+            console.error(err);
+            setAlertConfig({
+                isOpen: true,
+                title: 'Could Not Save Profile',
+                message: 'Please check your connection and try again.',
+                type: 'error'
+            });
+        } finally {
+            setSavingProfile(false);
+        }
     };
 
     const handleAvatarChange = async (e) => {
         const file = e.target.files[0];
         if (!file) return;
+        const allowedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+        if (!allowedImageTypes.includes(file.type) || file.size > 5 * 1024 * 1024) {
+            setAlertConfig({
+                isOpen: true,
+                title: 'Invalid Image',
+                message: 'Please select a JPG, PNG, WebP, or GIF image under 5 MB.',
+                type: 'warning'
+            });
+            return;
+        }
         setUploadingPhoto(true);
         try {
             const { url } = await uploadToCloudinary(file);
@@ -264,11 +325,21 @@ const Profile = () => {
             return;
         }
 
+        if (!isCloudinaryPdfUrl(noteToEdit.fileURL)) {
+            setEditMaxPage(1);
+            setEditIsDiscovering(false);
+            return;
+        }
+
         let isMounted = true;
         const checkPage = (p) => {
             return new Promise(resolve => {
+                const url = buildCloudinaryPageUrl(noteToEdit.fileURL, p, 'w_10,c_limit,q_10,f_auto');
+                if (!url) {
+                    resolve(false);
+                    return;
+                }
                 const img = new Image();
-                const url = noteToEdit.fileURL.replace('.pdf', '.jpg').replace('/upload/', `/upload/w_10,c_limit,pg_${p},q_10,f_auto/`);
                 img.onload = () => resolve(true);
                 img.onerror = () => resolve(false);
                 img.src = url;
@@ -278,13 +349,15 @@ const Profile = () => {
         const discoverPages = async () => {
             let currentBase = 1;
             const BATCH_SIZE = 5;
-            while (isMounted) {
-                const batch = Array.from({ length: BATCH_SIZE }, (_, i) => currentBase + i + 1);
+            while (isMounted && currentBase < MAX_DISCOVERY_PAGES) {
+                const batch = Array.from({ length: BATCH_SIZE }, (_, i) => currentBase + i + 1)
+                    .filter((p) => p <= MAX_DISCOVERY_PAGES);
+                if (batch.length === 0) break;
                 const results = await Promise.all(batch.map(p => checkPage(p)));
                 if (!isMounted) break;
                 const firstFalseIndex = results.indexOf(false);
                 if (firstFalseIndex === -1) {
-                    currentBase += BATCH_SIZE;
+                    currentBase = batch[batch.length - 1];
                     setEditMaxPage(currentBase);
                 } else {
                     currentBase += firstFalseIndex;
@@ -293,6 +366,7 @@ const Profile = () => {
                     break;
                 }
             }
+            if (isMounted) setEditIsDiscovering(false);
         };
         discoverPages();
         return () => { isMounted = false; };
@@ -409,7 +483,7 @@ const Profile = () => {
     const currentNotes = getTabContent();
 
     const badges = [];
-    if (currentUser?.email === 'mrsipun476@gmail.com') badges.push({ icon: ShieldCheck, label: 'Support', clr: '#f59e0b' });
+    if (isAdminUser(currentUser)) badges.push({ icon: ShieldCheck, label: 'Support', clr: '#f59e0b' });
 
     // Use uploadCount from userProfile for instant badges
     const uploadCount = userProfile?.uploadCount || 0;
@@ -437,8 +511,8 @@ const Profile = () => {
             console.error('Failed to delete note:', err);
             setAlertConfig({
                 isOpen: true,
-                title: 'Error',
-                message: 'Failed to delete note. Please try again.',
+                title: 'Cannot Delete Note',
+                message: err?.message || 'Failed to delete note. Please try again.',
                 type: 'error'
             });
         }
@@ -457,10 +531,11 @@ const Profile = () => {
             };
 
             if (editNoteFile) {
-                const { url, publicId, pages } = await uploadToCloudinary(editNoteFile);
+                const { url, publicId, pages } = await uploadToCloudinary(editNoteFile, { expectPdf: true });
                 updateData.fileURL = url;
                 updateData.publicId = publicId;
                 updateData.pages = pages || 1;
+                updateData.verified = false;
             }
 
             await updateDoc(doc(db, 'notes', noteToEdit.id), updateData);
@@ -513,33 +588,13 @@ const Profile = () => {
     const handleWithdrawReport = async () => {
         if (!reportToWithdraw) return;
         const reportId = reportToWithdraw.id;
-        const uploaderId = reportToWithdraw.uploaderId;
         
         try {
-            // 1. Primary action: Delete the report document
+            // Delete the report document (admin reviews strikes directly; users cannot mutate other users' reports count)
             await deleteDoc(doc(db, 'reports', reportId));
             
-            // 2. Update local UI immediately
+            // Update local UI immediately
             setUserReports(p => p.filter(r => r.id !== reportId));
-            
-            // 3. Optional: Decrement uploader's report count and notify them (may fail due to security rules)
-            if (uploaderId) {
-                try {
-                    await setDoc(doc(db, 'users', uploaderId), { 
-                        reports: increment(-1),
-                        notifications: arrayUnion({
-                            id: 'wd_' + Date.now() + Math.random().toString(36).substr(2, 5),
-                            type: 'info',
-                            title: 'Report Withdrawn',
-                            message: `Good News: A community report against your note "${reportToWithdraw.noteTitle || 'Recent Note'}" has been withdrawn. Your compliance standing has improved.`,
-                            time: new Date().toISOString(),
-                            read: false
-                        })
-                    }, { merge: true });
-                } catch (e) {
-                    console.warn("Note: Uploader update skipped (expected restriction or sync delay):", e);
-                }
-            }
 
             setAlertConfig({ 
                 isOpen: true, 
@@ -582,20 +637,33 @@ const Profile = () => {
         
         setLoading(true);
         try {
-            // Refund the credits
+            const reqRef = doc(db, 'requests', bounty.id);
             const userRef = doc(db, 'users', currentUser.uid);
-            await updateDoc(userRef, {
-                credits: increment(bounty.bountyAmount)
-            });
+            let refundedAmount = Number(bounty.bountyAmount || 0);
 
-            // Delete the request document
-            await deleteDoc(doc(db, 'requests', bounty.id));
+            await runTransaction(db, async (transaction) => {
+                const reqSnap = await transaction.get(reqRef);
+                if (!reqSnap.exists()) {
+                    throw new Error('Request no longer exists or was already cancelled.');
+                }
+                const reqData = reqSnap.data();
+                if (reqData.fulfilled) {
+                    throw new Error('Cannot cancel a request that has already been fulfilled.');
+                }
+                refundedAmount = Number(reqData.bountyAmount || bounty.bountyAmount || 0);
+                transaction.update(userRef, {
+                    credits: increment(refundedAmount),
+                    lastBountyActionId: reqRef.id,
+                    lastCreditAction: `bounty_refund:${reqRef.id}`
+                });
+                transaction.delete(reqRef);
+            });
             
             setUserBounties(p => p.filter(b => b.id !== bounty.id));
             setAlertConfig({
                 isOpen: true,
                 title: 'Bounty Cancelled',
-                message: `Successfully cancelled the bounty request and refunded +${bounty.bountyAmount} credits to your account.`,
+                message: `Successfully cancelled the bounty request and refunded +${refundedAmount} credits to your account.`,
                 type: 'success'
             });
         } catch (err) {
@@ -603,7 +671,7 @@ const Profile = () => {
             setAlertConfig({
                 isOpen: true,
                 title: 'Cancellation Failed',
-                message: 'Failed to cancel the bounty. Please try again later.',
+                message: err.message || 'Failed to cancel the bounty. Please try again later.',
                 type: 'error'
             });
         } finally {
@@ -615,7 +683,7 @@ const Profile = () => {
 
     return (
         <div className="container profile-page-container">
-            <SEO title="My Profile – Notes Dashboard" description="View and manage your uploaded notes, saved bookmarks, download history, and recommended content on your Noteground personal dashboard." />
+            <SEO title="My Profile – Notes Dashboard" description="View and manage your uploaded notes, saved bookmarks, download history, and recommended content on your Noteground personal dashboard." noindex={true} />
             <div className="profile-layout">
                 {/* ── Left Sidebar: Profile & Stats ── */}
                 <div className="profile-sidebar">
@@ -626,99 +694,115 @@ const Profile = () => {
                         className="soft-card"
                         style={{ padding: '1.25rem', marginBottom: '1.25rem', position: 'relative' }}
                     >
-                        {/* Top corner settings action */}
-                        <div style={{ position: 'absolute', top: '1.25rem', right: '1.25rem' }}>
-                            <button 
-                                onClick={() => navigate('/settings')} 
-                                title="Account Settings" 
-                                style={{ 
-                                    color: 'black', 
-                                    width: '32px', height: '32px',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center', 
-                                    cursor: 'pointer', border: 'none',
-                                    transition: 'all 0.2s ease',
-                                    opacity: 0.6
-                                }} 
-                                onMouseOver={e => { e.currentTarget.style.opacity = 1; e.currentTarget.style.transform = 'scale(1.1)'; }} 
-                                onMouseOut={e => { e.currentTarget.style.opacity = 0.6; e.currentTarget.style.transform = 'scale(1)'; }}
+                        {/* Top corner clearly labeled Settings action */}
+                        <div style={{ position: 'absolute', top: '1rem', right: '1rem', zIndex: 5 }}>
+                            <button
+                                type="button"
+                                {...createFastTouchNavProps(navigate, '/settings', () => navigate('/settings'))}
+                                title="Account Settings"
+                                aria-label="Account Settings"
+                                className="profile-settings-trigger"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '5px 10px',
+                                    borderRadius: '999px',
+                                    background: '#ffffff',
+                                    border: '1px solid rgba(15, 23, 42, 0.1)',
+                                    color: 'var(--text-main)',
+                                    fontSize: '0.68rem',
+                                    fontWeight: '600',
+                                    cursor: 'pointer',
+                                    boxShadow: '0 2px 6px rgba(15, 23, 42, 0.06)',
+                                    touchAction: 'manipulation',
+                                    transition: 'transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease'
+                                }}
                             >
-                                <MoreVertical size={18} strokeWidth={2.5} />
+                                <Settings size={13} strokeWidth={2} />
+                                <span>Settings</span>
                             </button>
                         </div>
                         {/* 1. Header Section */}
-                        <div className="profile-header-tile" style={{ marginBottom: '1.25rem' }}>
+                        <div className="profile-header-tile" style={{ marginBottom: '1.15rem', paddingTop: '0.25rem' }}>
                             <div style={{ position: 'relative', flexShrink: 0 }}>
                                 <div style={{
-                                    width: '82px', height: '82px',
+                                    width: '76px', height: '76px',
                                     borderRadius: '50%', background: 'var(--bg-main)',
                                     boxShadow: 'var(--shadow-dark), var(--shadow-light)',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                    overflow: 'hidden', border: '2px solid black'
+                                    overflow: 'hidden', border: '1.5px solid rgba(15, 23, 42, 0.75)'
                                 }}>
-                                    {currentUser?.photoURL ? (
-                                        <img src={currentUser.photoURL} alt={currentUser?.displayName ? `${currentUser.displayName}'s profile picture` : "User profile picture"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
+                                    {(userProfile?.photoURL || currentUser?.photoURL) ? (
+                                        <img src={resolveAvatarSrc(userProfile?.photoURL || currentUser?.photoURL)} alt={currentUser?.displayName ? `${currentUser.displayName}'s profile picture` : "User profile picture"} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
                                     ) : (
-                                        <User size={40} color="var(--primary)" strokeWidth={1.5} />
+                                        <User size={36} color="var(--primary)" strokeWidth={1.6} />
                                     )}
                                 </div>
-                                <button onClick={() => { setIsEditing(true); openModal('edit_profile'); }}
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIsEditing(true);
+                                        openModal('edit_profile');
+                                    }}
                                     title="Edit Profile"
-                                    style={{ position: 'absolute', bottom: '0', right: '0', background: 'var(--primary)', color: '#fff', borderRadius: '50%', width: '28px', height: '28px', border: '2px solid var(--bg-main)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(252, 7, 7, 0.1)', cursor: 'pointer', transition: 'transform 0.2s' }}
-                                    onMouseOver={e => e.currentTarget.style.transform = 'scale(1.1)'}
+                                    aria-label="Edit Profile"
+                                    style={{ position: 'absolute', bottom: '0', right: '0', background: 'var(--primary)', color: '#fff', borderRadius: '50%', width: '25px', height: '25px', border: '2px solid var(--bg-main)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 3px 8px rgba(15, 23, 42, 0.15)', cursor: 'pointer', transition: 'transform 0.2s' }}
+                                    onMouseOver={e => e.currentTarget.style.transform = 'scale(1.08)'}
                                     onMouseOut={e => e.currentTarget.style.transform = 'scale(1)'}>
-                                    <Edit3 size={12} />
+                                    <Edit3 size={11} />
                                 </button>
                             </div>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                                <h1 style={{ fontSize: '1.25rem', fontWeight: '950', lineHeight: 1.1, color: 'var(--text-main)', marginBottom: '6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            <div style={{ flex: 1, minWidth: 0, paddingRight: '4.5rem' }}>
+                                <h1 style={{ fontSize: '1.05rem', fontWeight: '650', lineHeight: 1.2, color: 'var(--text-main)', marginBottom: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                     {currentUser?.displayName || 'Student'}
                                 </h1>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.7rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px', opacity: 0.8 }}>
+                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.68rem', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '5px', opacity: 0.85, margin: 0 }}>
                                         {(() => {
                                             if (!currentUser?.email) return '';
                                             const [user, domain] = currentUser.email.split('@');
                                             return `${user.substring(0, Math.min(3, user.length))}***@${domain}`;
                                         })()}
-                                        <span style={{ opacity: 0.3 }}>•</span>
-                                        <span style={{ display: 'flex', alignItems: 'center', gap: '3px', opacity: 0.6 }}>
-                                            <Clock size={11} /> {new Date(currentUser?.metadata?.creationTime).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}
+                                        <span style={{ opacity: 0.35 }}>•</span>
+                                        <span style={{ display: 'flex', alignItems: 'center', gap: '3px', opacity: 0.75 }}>
+                                            <Clock size={10} /> {new Date(currentUser?.metadata?.creationTime).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}
                                         </span>
                                     </p>
                                     
-                                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
                                         {userProfile?.college && (
-                                            <span style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--primary)', background: 'white', border: '1px solid rgba(var(--primary-rgb, 16, 185, 129), 0.1)', padding: '3px 10px', borderRadius: '100px', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '3px 3px 4px rgba(62, 62, 62, 0.18), inset 1px 2px 4px rgba(255,255,255,0.3)' }}>
-                                                <GraduationCap size={11} /> {userProfile.college}
+                                            <span style={{ fontSize: '0.63rem', fontWeight: '550', color: 'var(--primary)', background: 'white', border: '1px solid rgba(var(--primary-rgb, 16, 185, 129), 0.12)', padding: '2px 9px', borderRadius: '100px', display: 'flex', alignItems: 'center', gap: '4px', boxShadow: '0 2px 6px rgba(15, 23, 42, 0.05)' }}>
+                                                <GraduationCap size={10} /> {userProfile.college}
                                             </span>
                                         )}
                                         {userProfile?.major && (
-                                            <span style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--primary)', background: 'white', border: '1px solid rgba(var(--primary-rgb, 16, 185, 129), 0.1)', padding: '3px 10px', borderRadius: '100px', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '3px 3px 4px rgba(62, 62, 62, 0.18), inset 1px 2px 4px rgba(255,255,255,0.3)' }}>
-                                                <BookOpenCheck size={11} /> {userProfile.major}
+                                            <span style={{ fontSize: '0.63rem', fontWeight: '550', color: 'var(--primary)', background: 'white', border: '1px solid rgba(var(--primary-rgb, 16, 185, 129), 0.12)', padding: '2px 9px', borderRadius: '100px', display: 'flex', alignItems: 'center', gap: '4px', boxShadow: '0 2px 6px rgba(15, 23, 42, 0.05)' }}>
+                                                <BookOpenCheck size={10} /> {userProfile.major}
                                             </span>
                                         )}
                                     </div>
 
                                     {userProfile?.bio && (
                                         <div style={{ 
-                                            marginTop: '12px', padding: '12px 16px', 
+                                            marginTop: '10px', padding: '10px 14px', 
                                             background: 'white', 
-                                            borderRadius: '20px', 
+                                            borderRadius: '16px', 
                                             border: '1px solid rgba(239, 239, 239, 0.92)',
-                                            boxShadow: `3px 3px 4px rgba(62, 62, 62, 0.18), inset 1px 2px 4px rgba(255,255,255,0.3)`,
+                                            boxShadow: `0 2px 8px rgba(15, 23, 42, 0.05)`,
                                             position: 'relative',
                                             overflow: 'hidden'
                                         }}>
                                             <div style={{ position: 'absolute', top: '-10px', left: '-10px', opacity: 0.05 }}>
-                                                <Quote size={40} color="var(--primary)" fill="currentColor" />
+                                                <Quote size={36} color="var(--primary)" fill="currentColor" />
                                             </div>
                                             <p style={{ 
-                                                fontSize: '0.78rem', 
-                                                fontWeight: '700', 
+                                                fontSize: '0.73rem', 
+                                                fontWeight: '450', 
                                                 color: 'var(--text-main)', 
                                                 opacity: 0.85, 
                                                 fontStyle: 'italic', 
-                                                lineHeight: 1.5, 
+                                                lineHeight: 1.45, 
                                                 margin: 0,
                                                 position: 'relative',
                                                 zIndex: 1,
@@ -733,131 +817,135 @@ const Profile = () => {
                         </div>
 
                         {/* 2. Badge Row */}
-                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '4px' }}>
                             {badges.length > 0 ? badges.map((b, i) => (
                                 <div key={i} title={b.label} style={{
                                     background: `linear-gradient(135deg, ${b.clr}, ${b.clr}dd)`,
                                     color: '#fff',
-                                    padding: '5px 12px',
+                                    padding: '4px 10px',
                                     borderRadius: '50px',
-                                    fontSize: '0.55rem',
-                                    fontWeight: '950',
+                                    fontSize: '0.56rem',
+                                    fontWeight: '650',
                                     display: 'flex',
                                     alignItems: 'center',
-                                    gap: '5px',
-                                    boxShadow: `3px 3px 4px ${b.clr}44, inset 0 2px 4px rgba(255,255,255,0.3)`,
+                                    gap: '4px',
+                                    boxShadow: `0 2px 6px ${b.clr}33, inset 0 1px 2px rgba(255,255,255,0.28)`,
                                     textTransform: 'uppercase',
-                                    letterSpacing: '0.8px',
-                                    border: '1px solid rgba(255, 255, 255, 0.92)'
+                                    letterSpacing: '0.5px',
+                                    border: '1px solid rgba(255, 255, 255, 0.85)'
                                 }}>
-                                    <b.icon size={10} strokeWidth={3} /> {b.label}
+                                    <b.icon size={10} strokeWidth={2.3} /> {b.label}
                                 </div>
                             )) : (
-                                <div style={{ background: 'linear-gradient(135deg, #10b981, #059669)', color: '#fff', padding: '5px 12px', borderRadius: '50px', fontSize: '0.55rem', fontWeight: '950', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3), inset 0 2px 4px rgba(255,255,255,0.3)' }}>
-                                    <Award size={10} strokeWidth={3} /> CONTRIBUTOR
+                                <div style={{ background: 'linear-gradient(135deg, #10b981, #059669)', color: '#fff', padding: '4px 10px', borderRadius: '50px', fontSize: '0.56rem', fontWeight: '650', letterSpacing: '0.5px', display: 'flex', alignItems: 'center', gap: '4px', boxShadow: '0 3px 8px rgba(16, 185, 129, 0.25), inset 0 1px 2px rgba(255,255,255,0.28)' }}>
+                                    <Award size={10} strokeWidth={2.3} /> CONTRIBUTOR
                                 </div>
                             )}
                         </div>
 
                         {/* 3. Compact Stats Bar */}
                         <div style={{ 
-                            marginTop: '16px', paddingTop: '16px', 
+                            marginTop: '14px', paddingTop: '14px', 
                             borderTop: '1.5px dashed rgba(0,0,0,0.06)', 
-                            display: 'flex', gap: '12px',
+                            display: 'flex', gap: '10px',
                             justifyContent: 'flex-start'
                         }}>
                             <motion.div 
-                                whileHover={{ y: -2, scale: 1.02 }}
+                                whileHover={{ y: -2, scale: 1.01 }}
                                 style={{ 
-                                    display: 'flex', alignItems: 'center', gap: '10px', 
-                                    padding: '8px 14px', borderRadius: '16px',
+                                    display: 'flex', alignItems: 'center', gap: '9px', 
+                                    padding: '7px 12px', borderRadius: '14px',
                                     boxShadow: 'var(--shadow-dark), var(--shadow-light)',
                                     border: '1px solid rgba(255,255,255,0.6)'
                                 }}
                             >
                                 <div style={{ 
                                     background: 'rgba(var(--primary-rgb, 16, 185, 129), 0.12)', 
-                                    width: '32px', height: '32px',
+                                    width: '28px', height: '28px',
                                     borderRadius: '50%',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     boxShadow: 'inset 2px 2px 4px rgba(0,0,0,0.05)'
                                 }}>
-                                    <Sparkles size={16} color="var(--primary)" strokeWidth={2.5} />
+                                    <Sparkles size={14} color="var(--primary)" strokeWidth={2} />
                                 </div>
                                 <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1 }}>
-                                    <span style={{ fontSize: '1.1rem', fontWeight: '1000', color: 'var(--text-main)', letterSpacing: '-0.5px' }}>{userNotes.length}</span>
-                                    <span style={{ fontSize: '0.52rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', marginTop: '3px', opacity: 0.7 }}>Shared</span>
+                                    <span style={{ fontSize: '0.95rem', fontWeight: '700', color: 'var(--text-main)', letterSpacing: '-0.3px' }}>{userNotes.length}</span>
+                                    <span style={{ fontSize: '0.54rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginTop: '3px', opacity: 0.75 }}>Shared</span>
                                 </div>
                             </motion.div>
 
                             <motion.div 
-                                whileHover={{ y: -2, scale: 1.02 }}
+                                whileHover={{ y: -2, scale: 1.01 }}
                                 style={{ 
-                                    display: 'flex', alignItems: 'center', gap: '10px', 
-                                    padding: '8px 14px', borderRadius: '16px',
+                                    display: 'flex', alignItems: 'center', gap: '9px', 
+                                    padding: '7px 12px', borderRadius: '14px',
                                     boxShadow: 'var(--shadow-dark), var(--shadow-light)',
                                     border: '1px solid rgba(255,255,255,0.6)'
                                 }}
                             >
                                 <div style={{ 
                                     background: 'rgba(245, 158, 11, 0.12)', 
-                                    width: '32px', height: '32px',
+                                    width: '28px', height: '28px',
                                     borderRadius: '50%',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     boxShadow: 'inset 2px 2px 4px rgba(0,0,0,0.05)'
                                 }}>
-                                    <Zap size={16} color="#f59e0b" strokeWidth={2.5} />
+                                    <Zap size={14} color="#f59e0b" strokeWidth={2} />
                                 </div>
                                 <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1 }}>
-                                    <span style={{ fontSize: '1.1rem', fontWeight: '1000', color: 'var(--text-main)', letterSpacing: '-0.5px' }}>{totalDownloads}</span>
-                                    <span style={{ fontSize: '0.52rem', fontWeight: '900', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', marginTop: '3px', opacity: 0.7 }}>Downloads</span>
+                                    <span style={{ fontSize: '0.95rem', fontWeight: '700', color: 'var(--text-main)', letterSpacing: '-0.3px' }}>{totalDownloads}</span>
+                                    <span style={{ fontSize: '0.54rem', fontWeight: '600', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.6px', marginTop: '3px', opacity: 0.75 }}>Downloads</span>
                                 </div>
                             </motion.div>
                         </div>
                     </motion.div>
 
 
-                    <motion.div
-                        initial={{ opacity: 0, y: 16 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="soft-card"
-                        style={{ 
-                            marginTop: '1.25rem', padding: '1.2rem', 
-                            display: 'flex', alignItems: 'center', gap: '1.15rem',
-                            cursor: 'pointer', transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                    <button
+                        type="button"
+                        className="soft-card profile-perf-hub-btn"
+                        {...createFastTouchNavProps(navigate, '/activity', () => navigate('/activity'))}
+                        style={{
+                            width: '100%',
+                            textAlign: 'left',
+                            marginTop: '1.25rem',
+                            padding: '1.2rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '1.15rem',
+                            cursor: 'pointer',
+                            touchAction: 'manipulation',
                             border: '1px solid rgba(255,255,255,0.7)',
-                            boxShadow: 'var(--shadow-dark), var(--shadow-light)'
+                            boxShadow: 'var(--shadow-dark), var(--shadow-light)',
+                            transition: 'transform 0.12s ease'
                         }}
-                        onClick={() => navigate('/activity')}
-                        whileHover={{ y: -2 }}
-                        whileTap={{ scale: 0.985 }}
                     >
                         <div style={{ 
                             background: '#1a1a1a', 
-                            width: '44px', height: '44px', 
+                            width: '38px', height: '38px', 
                             borderRadius: '50%', 
                             color: '#fff', 
                             display: 'flex', alignItems: 'center', justifyContent: 'center', 
-                            boxShadow: 'inset 2px 2px 5px rgba(255,255,255,0.1), 0 10px 20px rgba(0,0,0,0.15)', 
+                            boxShadow: 'inset 2px 2px 5px rgba(255,255,255,0.1), 0 8px 16px rgba(0,0,0,0.12)', 
                             flexShrink: 0 
                         }}>
-                            <BarChart3 size={20} strokeWidth={2.5} />
+                            <BarChart3 size={17} strokeWidth={2} />
                         </div>
                         <div style={{ flex: 1 }}>
-                            <h4 style={{ fontSize: '0.88rem', fontWeight: '1000', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.2px' }}>Performance Hub</h4>
-                            <p style={{ fontSize: '0.62rem', fontWeight: '900', color: 'var(--text-muted)', margin: '2px 0 0 0', textTransform: 'uppercase', letterSpacing: '0.8px', opacity: 0.7 }}>View Insights & Targets</p>
+                            <h4 style={{ fontSize: '0.82rem', fontWeight: '650', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.15px' }}>Performance Hub</h4>
+                            <p style={{ fontSize: '0.58rem', fontWeight: '550', color: 'var(--text-muted)', margin: '2px 0 0 0', textTransform: 'uppercase', letterSpacing: '0.6px', opacity: 0.75 }}>View Insights & Targets</p>
                         </div>
                         <div style={{ 
                             display: 'flex', alignItems: 'center', justifyContent: 'center',
                             color: 'black', 
                             opacity: 0.6,
-                            transition: 'all 0.2s ease'
+                            transition: 'transform 0.12s ease'
                         }}
                         className="arrow-btn"
                         >
-                            <ArrowRight size={16} strokeWidth={3} />
+                            <ArrowRight size={15} strokeWidth={2.2} />
                         </div>
-                    </motion.div>
+                    </button>
                 </div>
 
                 {/* ── Right Content: Tabs & Notes ── */}
@@ -897,7 +985,7 @@ const Profile = () => {
                         {activeTab === 'bounties' ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', gridColumn: '1/-1' }}>
                                 <div>
-                                    <h3 style={{ fontSize: '0.9rem', fontWeight: '900', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
+                                    <h3 style={{ fontSize: '0.84rem', fontWeight: '650', marginBottom: '0.85rem', display: 'flex', alignItems: 'center', gap: '7px', color: 'var(--primary)' }}>
                                         <Target size={18} /> My Note Bounties
                                     </h3>
                                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1.25rem' }}>
@@ -985,10 +1073,10 @@ const Profile = () => {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem', width: '100%', gridColumn: '1/-1' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
                                     <div>
-                                        <h3 style={{ fontSize: '0.95rem', fontWeight: '900', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
-                                            <HardDrive size={18} /> Offline Library
+                                        <h3 style={{ fontSize: '0.86rem', fontWeight: '650', margin: 0, display: 'flex', alignItems: 'center', gap: '7px', color: 'var(--primary)' }}>
+                                            <HardDrive size={16} /> Offline Library
                                         </h3>
-                                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 500 }}>
                                             {offlineLibrary.items.length} {offlineLibrary.items.length === 1 ? 'note' : 'notes'} pinned · {formatOfflineSize(offlineLibrary.totalBytes)} stored on device
                                         </p>
                                     </div>
@@ -1066,117 +1154,278 @@ const Profile = () => {
                                 )}
                             </div>
                         ) : activeTab === 'reports' ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', gridColumn: '1/-1' }}>
-                                {/* Reports Submitted by me */}
-                                <div>
-                                    <h3 style={{ fontSize: '0.9rem', fontWeight: '900', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
-                                        <ShieldCheck size={18} /> My Submitted Reports
-                                    </h3>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                                        {userReports.length > 0 ? userReports.map(report => (
-                                            <div key={report.id} className="soft-card" style={{ padding: '1rem', borderLeft: '4px solid var(--primary-accent)', borderRadius: 0 }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem' }}>
-                                                    <div>
-                                                        <h4 style={{ fontSize: '0.82rem', fontWeight: '800' }}>Note: {report.noteTitle}</h4>
-                                                        <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '600' }}>Reason: {report.reason}</p>
-                                                        <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '4px' }}>{new Date(report.timestamp).toLocaleDateString()}</p>
-                                                    </div>
-                                                    <button onClick={() => { setReportToWithdraw(report); openModal('withdraw_report', report.id); }} style={{ color: '#dc2626', fontSize: '0.65rem', fontWeight: '800', background: 'none', border: 'none', cursor: 'pointer' }}>
-                                                        Withdraw
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        )) : (
-                                            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '1rem', background: 'white', borderRadius: '12px', textAlign: 'center' }}>No reports submitted.</p>
-                                        )}
-                                    </div>
-                                </div>
+                            <div className="profile-reports-view">
+                                {(() => {
+                                    const strikeCount = reportsAgainstMe.length;
+                                    const safetyTone = strikeCount >= 4
+                                        ? {
+                                            accent: '#dc2626',
+                                            accentSoft: 'rgba(220, 38, 38, 0.1)',
+                                            accentBorder: 'rgba(220, 38, 38, 0.22)',
+                                            badgeBg: 'linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%)',
+                                            badgeColor: '#b91c1c',
+                                            wellBg: 'linear-gradient(135deg, #fff5f5 0%, #fef2f2 55%, #ffe4e6 100%)',
+                                            dotColor: '#dc2626',
+                                            label: 'Critical risk'
+                                        }
+                                        : strikeCount >= 1
+                                            ? {
+                                                accent: '#d97706',
+                                                accentSoft: 'rgba(245, 158, 11, 0.12)',
+                                                accentBorder: 'rgba(245, 158, 11, 0.24)',
+                                                badgeBg: 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)',
+                                                badgeColor: '#b45309',
+                                                wellBg: 'linear-gradient(135deg, #fffbeb 0%, #fef9c3 55%, #fef3c7 100%)',
+                                                dotColor: '#f59e0b',
+                                                label: 'Action needed'
+                                            }
+                                            : {
+                                                accent: '#059669',
+                                                accentSoft: 'rgba(16, 185, 129, 0.11)',
+                                                accentBorder: 'rgba(124, 58, 237, 0.16)',
+                                                badgeBg: 'linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%)',
+                                                badgeColor: '#047857',
+                                                wellBg: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #ecfdf5 100%)',
+                                                dotColor: '#10b981',
+                                                label: 'Good standing'
+                                            };
 
-                                {/* Reports Against my notes with Roadmap View */}
-                                <div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '1rem' }}>
-                                        <h3 style={{ fontSize: '0.9rem', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '8px', color: '#dc2626', margin: 0 }}>
-                                            <AlertTriangle size={18} /> Reports Against My Content
-                                        </h3>
-                                        <div style={{ fontSize: '0.65rem', fontWeight: '950', color: reportsAgainstMe.length >= 3 ? '#dc2626' : 'var(--text-muted)', background: 'white', padding: '4px 8px', borderRadius: 0, boxShadow: 'var(--shadow-inset)' }}>
-                                            ACCOUNT SAFETY: {reportsAgainstMe.length} / 5
-                                        </div>
-                                    </div>
+                                    const safetyMessage = strikeCount === 0
+                                        ? 'Perfect! Your account is in good standing.'
+                                        : strikeCount <= 2
+                                            ? 'Account Warning: Please resolve the reports to avoid restriction.'
+                                            : strikeCount <= 4
+                                                ? 'Caution: High risk of account suspension. Take immediate action.'
+                                                : 'Critical: Account threshold reached. Restriction is imminent.';
 
-                                    {/* Roadmap Visualization */}
-                                    <div className="soft-card" style={{ padding: '1.25rem', marginBottom: '1.25rem', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', borderRadius: 0 }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                                            {[1, 2, 3, 4, 5].map(step => (
-                                                <div key={step} style={{ flex: 1, position: 'relative' }}>
-                                                    <div style={{
-                                                        height: '8px', borderRadius: 0,
-                                                        background: reportsAgainstMe.length >= step ? '#dc2626' : 'rgba(0,0,0,0.05)',
-                                                        boxShadow: reportsAgainstMe.length >= step ? '0 0 10px rgba(220, 38, 38, 0.4)' : 'inset 2px 2px 4px rgba(0,0,0,0.05)',
-                                                        transition: 'all 0.4s ease'
-                                                    }} />
-                                                    {reportsAgainstMe.length === step && (
-                                                        <div style={{ position: 'absolute', top: '-25px', left: '50%', transform: 'translateX(-50%)', background: '#dc2626', color: '#fff', fontSize: '0.55rem', fontWeight: '900', padding: '2px 6px', borderRadius: '4px', whiteSpace: 'nowrap' }}>
-                                                            HERE
+                                    return (
+                                        <>
+                                            {/* Section 1: My Submitted Reports */}
+                                            <section className="profile-reports-card" aria-labelledby="submitted-reports-heading">
+                                                <div className="profile-reports-card-header">
+                                                    <div className="profile-reports-title-group">
+                                                        <span className="profile-reports-icon-badge is-violet">
+                                                            <ShieldCheck size={17} strokeWidth={2.1} />
+                                                        </span>
+                                                        <div>
+                                                            <h3 id="submitted-reports-heading" className="profile-reports-heading">
+                                                                My Submitted Reports
+                                                            </h3>
+                                                            <p className="profile-reports-subheading">
+                                                                Track moderation flags you submitted on shared notes
+                                                            </p>
                                                         </div>
-                                                    )}
+                                                    </div>
+                                                    <span className="profile-reports-count-pill">
+                                                        {userReports.length} {userReports.length === 1 ? 'report' : 'reports'}
+                                                    </span>
                                                 </div>
-                                            ))}
-                                        </div>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                                            <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: reportsAgainstMe.length >= 4 ? '#dc2626' : reportsAgainstMe.length >= 1 ? '#f59e0b' : '#10b981', boxShadow: '0 0 8px currentColor' }} />
-                                            <p style={{ fontSize: '0.72rem', fontWeight: '800', color: 'var(--text-main)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flex: 1 }}>
-                                                <span>
-                                                    {reportsAgainstMe.length === 0 ? "Perfect! Your account is in good standing." :
-                                                        reportsAgainstMe.length <= 2 ? "Account Warning: Please resolve the reports to avoid restriction." :
-                                                            reportsAgainstMe.length <= 4 ? "Caution: High risk of account suspension. Take immediate action." :
-                                                                "Critical: Account threshold reached. Restriction is imminent."}
-                                                </span>
-                                                <button 
-                                                    onClick={() => navigate('/guidelines')}
-                                                    className="soft-card"
-                                                    style={{ 
-                                                        padding: '0.4rem 0.85rem', border: '1px solid var(--primary)', 
-                                                        background: 'white', color: 'var(--primary)', 
-                                                        fontSize: '0.6rem', fontWeight: '950', cursor: 'pointer', 
-                                                        display: 'flex', alignItems: 'center', gap: '6px', 
-                                                        whiteSpace: 'nowrap', borderRadius: '50px' 
+
+                                                {userReports.length > 0 ? (
+                                                    <div className="profile-reports-list">
+                                                        {userReports.map(report => (
+                                                            <article key={report.id} className="profile-report-item is-submitted">
+                                                                <div className="profile-report-item-main">
+                                                                    <div className="profile-report-item-top">
+                                                                        <h4 className="profile-report-note-title">
+                                                                            {report.noteTitle || 'Untitled Note'}
+                                                                        </h4>
+                                                                        <span className="profile-report-date">
+                                                                            <Clock size={12} />
+                                                                            {report.timestamp ? new Date(report.timestamp).toLocaleDateString() : 'Recent'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="profile-report-reason-chip is-violet">
+                                                                        <Flag size={12} />
+                                                                        <span>Reason: {report.reason || 'Policy review'}</span>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="profile-report-actions">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => { setReportToWithdraw(report); openModal('withdraw_report', report.id); }}
+                                                                        className="profile-report-btn is-danger-outline"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                        Withdraw
+                                                                    </button>
+                                                                </div>
+                                                            </article>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <div className="profile-reports-empty-well">
+                                                        <span className="profile-reports-empty-icon is-violet">
+                                                            <Flag size={18} strokeWidth={2} />
+                                                        </span>
+                                                        <div className="profile-reports-empty-copy">
+                                                            <p className="profile-reports-empty-title">No reports submitted.</p>
+                                                            <p className="profile-reports-empty-desc">
+                                                                Notes you flag for review will appear here with quick withdraw options.
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </section>
+
+                                            {/* Section 2: Reports Against My Content & Account Safety */}
+                                            <section className="profile-reports-card" aria-labelledby="received-reports-heading">
+                                                <div className="profile-reports-card-header">
+                                                    <div className="profile-reports-title-group">
+                                                        <span
+                                                            className="profile-reports-icon-badge"
+                                                            style={{
+                                                                background: strikeCount > 0 ? 'linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%)' : 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)',
+                                                                color: strikeCount > 0 ? '#dc2626' : '#6d28d9',
+                                                                borderColor: strikeCount > 0 ? 'rgba(220, 38, 38, 0.2)' : 'rgba(124, 58, 237, 0.2)'
+                                                            }}
+                                                        >
+                                                            <AlertTriangle size={17} strokeWidth={2.1} />
+                                                        </span>
+                                                        <div>
+                                                            <h3 id="received-reports-heading" className="profile-reports-heading">
+                                                                Reports Against My Content
+                                                            </h3>
+                                                            <p className="profile-reports-subheading">
+                                                                Keep strikes below 5 to maintain full publishing privileges
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    <div
+                                                        className="profile-safety-pill"
+                                                        style={{
+                                                            background: safetyTone.badgeBg,
+                                                            color: safetyTone.badgeColor,
+                                                            borderColor: safetyTone.accentBorder
+                                                        }}
+                                                    >
+                                                        <span>Account Safety: {strikeCount} / 5</span>
+                                                    </div>
+                                                </div>
+
+                                                {/* Recessed Showcase Well for 5-Strike Safety Gauge */}
+                                                <div
+                                                    className="profile-safety-well"
+                                                    style={{
+                                                        background: safetyTone.wellBg,
+                                                        borderColor: safetyTone.accentBorder
                                                     }}
                                                 >
-                                                    <ShieldCheck size={12} /> COMMUNITY GUIDELINES
-                                                </button>
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                                        {reportsAgainstMe.length > 0 ? reportsAgainstMe.map(report => (
-                                            <div key={report.id} className="soft-card" style={{ padding: '1rem', borderLeft: '4px solid #dc2626', borderRadius: 0 }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem' }}>
-                                                    <div style={{ flex: 1 }}>
-                                                        <h4 style={{ fontSize: '0.82rem', fontWeight: '800' }}>Note: {report.noteTitle}</h4>
-                                                        <div style={{ background: 'rgba(220,38,38,0.05)', padding: '0.6rem', borderRadius: '8px', margin: '4px 0' }}>
-                                                            <p style={{ fontSize: '0.72rem', color: '#dc2626', fontWeight: '700' }}>Report Reason: {report.reason}</p>
-                                                        </div>
-                                                        <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>{new Date(report.timestamp).toLocaleDateString()}</p>
+                                                    <div className="profile-safety-meter-row" role="progressbar" aria-valuenow={strikeCount} aria-valuemin={0} aria-valuemax={5}>
+                                                        {[1, 2, 3, 4, 5].map(step => {
+                                                            const isActive = strikeCount >= step;
+                                                            const isCurrent = strikeCount === step;
+                                                            return (
+                                                                <div key={step} className="profile-safety-segment-wrap">
+                                                                    {isCurrent && (
+                                                                        <span className="profile-safety-marker">
+                                                                            {step}/5
+                                                                        </span>
+                                                                    )}
+                                                                    <div
+                                                                        className={`profile-safety-segment${isActive ? ' is-active' : ''}`}
+                                                                        style={{
+                                                                            background: isActive
+                                                                                ? 'linear-gradient(90deg, #ef4444 0%, #dc2626 100%)'
+                                                                                : 'rgba(124, 58, 237, 0.1)',
+                                                                            boxShadow: isActive
+                                                                                ? '0 3px 10px rgba(220, 38, 38, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.3)'
+                                                                                : 'inset 0 1px 3px rgba(15, 23, 42, 0.08)'
+                                                                        }}
+                                                                    />
+                                                                </div>
+                                                            );
+                                                        })}
                                                     </div>
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                                        <button onClick={() => navigate(`/note/${report.noteId}`)} style={{ fontSize: '0.65rem', fontWeight: '900', color: 'var(--primary)', background: 'none', border: 'none', cursor: 'pointer' }}>View Detail</button>
-                                                        <button onClick={() => { setReportToResolve(report); openModal('resolve_report', report.id); }} style={{ fontSize: '0.65rem', fontWeight: '900', color: '#dc2626', background: 'none', border: 'none', cursor: 'pointer' }}>Resolve (Delete Note)</button>
+
+                                                    <div className="profile-safety-footer">
+                                                        <div className="profile-safety-status">
+                                                            <span
+                                                                className="profile-safety-dot"
+                                                                style={{
+                                                                    background: safetyTone.dotColor,
+                                                                    boxShadow: `0 0 0 4px ${safetyTone.accentSoft}`
+                                                                }}
+                                                            />
+                                                            <span className="profile-safety-message">{safetyMessage}</span>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => navigate('/guidelines')}
+                                                            className="profile-guidelines-btn"
+                                                        >
+                                                            <ShieldCheck size={14} />
+                                                            <span>Community Guidelines</span>
+                                                        </button>
                                                     </div>
                                                 </div>
-                                            </div>
-                                        )) : (
-                                            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '1rem', background: 'white', borderRadius: '12px', textAlign: 'center' }}>No reports against your content. Great job!</p>
-                                        )}
-                                    </div>
-                                </div>
+
+                                                {strikeCount > 0 ? (
+                                                    <div className="profile-reports-list" style={{ marginTop: '0.95rem' }}>
+                                                        {reportsAgainstMe.map(report => (
+                                                            <article key={report.id} className="profile-report-item is-received">
+                                                                <div className="profile-report-item-main">
+                                                                    <div className="profile-report-item-top">
+                                                                        <h4 className="profile-report-note-title">
+                                                                            {report.noteTitle || 'Reported Note'}
+                                                                        </h4>
+                                                                        <span className="profile-report-date">
+                                                                            <Clock size={12} />
+                                                                            {report.timestamp ? new Date(report.timestamp).toLocaleDateString() : 'Recent'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="profile-report-reason-chip is-danger">
+                                                                        <AlertTriangle size={12} />
+                                                                        <span>Report Reason: {report.reason || 'Under review'}</span>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="profile-report-actions">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => navigate(`/note/${report.noteId}`)}
+                                                                        className="profile-report-btn is-violet-outline"
+                                                                    >
+                                                                        <Eye size={13} />
+                                                                        View Detail
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => { setReportToResolve(report); openModal('resolve_report', report.id); }}
+                                                                        className="profile-report-btn is-danger-solid"
+                                                                    >
+                                                                        <Trash2 size={13} />
+                                                                        Resolve (Delete Note)
+                                                                    </button>
+                                                                </div>
+                                                            </article>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <div className="profile-reports-empty-well is-good" style={{ marginTop: '0.95rem' }}>
+                                                        <span className="profile-reports-empty-icon is-good">
+                                                            <CheckCircle size={18} strokeWidth={2} />
+                                                        </span>
+                                                        <div className="profile-reports-empty-copy">
+                                                            <p className="profile-reports-empty-title">
+                                                                No reports against your content. Great job!
+                                                            </p>
+                                                            <p className="profile-reports-empty-desc">
+                                                                All your uploaded notes currently comply with community standards.
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </section>
+                                        </>
+                                    );
+                                })()}
                             </div>
                         ) : (
                             <AnimatePresence mode="wait">
                                 {loading ? (
                                     <>
                                         {[...Array(6)].map((_, i) => (
-                                            <NoteCardSkeleton key={i} compact={true} />
+                                            <NoteCardSkeleton key={i} compact={true} index={i} />
                                         ))}
                                     </>
                                 ) : currentNotes.length > 0 ? (
@@ -1211,53 +1460,65 @@ const Profile = () => {
                                                 </div>
                                             </div>
 
-                                            <div style={{ padding: '0.6rem 0.85rem 0.85rem', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                                                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                                            <div style={{ padding: '0.5rem 0.75rem 0.65rem', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.28rem' }}>
+                                                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}>
                                                     <span style={{
                                                         background: 'var(--primary)', color: '#fff',
-                                                        padding: '0.2rem 0.6rem', borderRadius: '50px',
-                                                        fontSize: '0.52rem', fontWeight: '900', letterSpacing: '0.5px',
+                                                        padding: '0.16rem 0.5rem', borderRadius: '50px',
+                                                        fontSize: '0.52rem', fontWeight: '900', letterSpacing: '0.45px',
                                                         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                                                        maxWidth: '120px', display: 'inline-block'
+                                                        minWidth: 0, flexShrink: 1, display: 'inline-block'
                                                     }}>
                                                         {note.subject?.toUpperCase()}
                                                     </span>
-                                                    {note.verified && <VerifiedBadge size={12} />}
-                                                    {note.personalized && (
-                                                        <span style={{
-                                                            background: 'var(--accent-gradient)', color: '#fff',
-                                                            padding: '0.2rem 0.6rem', borderRadius: '50px',
-                                                            fontSize: '0.5rem', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '3px',
-                                                            boxShadow: '0 2px 6px rgba(99, 102, 241, 0.3)'
-                                                        }}>
-                                                            <Search size={10} strokeWidth={3} /> 
-                                                            <span className="hide-mobile">FOR YOU</span>
-                                                        </span>
-                                                    )}
+                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
+                                                        <VerifiedBadge verified={Boolean(note.verified)} size={11} />
+                                                        {note.personalized && (
+                                                            <span style={{
+                                                                background: 'var(--accent-gradient)', color: '#fff',
+                                                                padding: '0.16rem 0.45rem', borderRadius: '50px',
+                                                                fontSize: '0.5rem', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '3px',
+                                                                boxShadow: '0 2px 6px rgba(99, 102, 241, 0.3)'
+                                                            }}>
+                                                                <Search size={9} strokeWidth={3} /> 
+                                                                <span className="hide-mobile">FOR YOU</span>
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
                                                 <h3 style={{
-                                                    fontSize: '0.85rem', fontWeight: '800', lineHeight: 1.3,
-                                                    minHeight: '2.6em', // Reserve space for 2 lines
+                                                    fontSize: '0.8rem', fontWeight: '600', lineHeight: 1.25,
                                                     display: '-webkit-box', WebkitLineClamp: 2,
                                                     WebkitBoxOrient: 'vertical', overflow: 'hidden',
-                                                    margin: '0.1rem 0'
+                                                    margin: 0
                                                 }}>
                                                     {note.title}
                                                 </h3>
-                                                <div style={{ marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.4rem' }}>
-                                                    <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                                <div style={{ marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.35rem', borderTop: '1px solid rgba(0,0,0,0.04)' }}>
+                                                    <span style={{ fontSize: '0.62rem', color: 'var(--text-muted)', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '3px' }}>
                                                         <Clock size={11} /> {note.createdAt?.toDate ? note.createdAt.toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Just now'}
                                                     </span>
                                                     <div style={{ display: 'flex', gap: '0.3rem', alignItems: 'center' }}>
                                                         {note.uploadedBy !== currentUser?.uid ? (
-                                                            <button onClick={e => { e.stopPropagation(); downloadFile(note.fileURL, note.title); }}
+                                                            <button onClick={e => {
+                                                                e.stopPropagation();
+                                                                const isUnlocked = Boolean(
+                                                                    isAdminUser(currentUser) ||
+                                                                    userProfile?.downloadHistory?.includes(note.id)
+                                                                );
+                                                                if (isUnlocked) {
+                                                                    downloadFile(note.fileURL, note.title);
+                                                                } else {
+                                                                    navigate(note.slug ? `/notes/${note.slug}` : `/note/${note.id}`);
+                                                                }
+                                                            }}
                                                                 style={{ 
-                                                                    padding: '0.35rem 0.9rem', 
+                                                                    padding: '0.32rem 0.85rem', 
                                                                     borderRadius: '50px', 
                                                                     background: '#2d3436', 
                                                                     color: '#fff', 
-                                                                    fontSize: '0.75rem', 
-                                                                    fontWeight: '1000',
+                                                                    fontSize: '0.72rem', 
+                                                                    fontWeight: '650',
                                                                     border: 'none',
                                                                     cursor: 'pointer',
                                                                     display: 'flex',
@@ -1372,16 +1633,16 @@ const Profile = () => {
                                     </motion.div>
                                 ) : (
                                     <div style={{
-                                        gridColumn: '1/-1', textAlign: 'center', padding: '2.5rem 1rem',
-                                        background: 'white', borderRadius: '22px',
+                                        gridColumn: '1/-1', textAlign: 'center', padding: '2.25rem 1rem',
+                                        background: 'white', borderRadius: '20px',
                                         boxShadow: 'var(--shadow-inset)'
                                     }}>
-                                        <h3 style={{ fontWeight: '900', fontSize: '1.1rem' }}>No notes found</h3>
-                                        <p style={{ color: 'var(--text-muted)', margin: '0.4rem 0 1.25rem', fontSize: '0.825rem' }}>
+                                        <h3 style={{ fontWeight: '650', fontSize: '0.95rem', margin: 0 }}>No notes found</h3>
+                                        <p style={{ color: 'var(--text-muted)', margin: '0.35rem 0 1.1rem', fontSize: '0.76rem', fontWeight: '450' }}>
                                             This section is currently empty.
                                         </p>
                                         {activeTab === 'my_notes' && (
-                                            <button onClick={() => navigate('/upload')} className="btn-pill btn-dark">
+                                            <button onClick={() => navigate('/upload')} className="btn-pill btn-dark" style={{ fontSize: '0.78rem', fontWeight: '600', padding: '0.52rem 1.25rem' }}>
                                                 Upload Now
                                             </button>
                                         )}
@@ -1869,288 +2130,18 @@ const Profile = () => {
                 )}
             </AnimatePresence>
 
-            {/* ── 🎨 Minimal Neutral Claymorphic Edit Page ── */}
-            <AnimatePresence>
-                {isEditing && (
-                    <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        style={{
-                            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-                            zIndex: 10000, background: '#f8f9fa', overflowY: 'auto',
-                            overflowX: 'hidden',
-                            fontFamily: "'Outfit', sans-serif"
-                        }}
-                    >
-                        <style>{`
-                            @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap');
-                            
-                            * { box-sizing: border-box; }
-
-                            .profile-edit-card {
-                                background: #ffffff;
-                                border-radius: 16px;
-                                padding: 1.5rem 1.75rem;
-                                border: 1px solid rgba(255, 255, 255, 0.9);
-                                box-shadow: 10px 10px 28px #e2e5ea, -10px -10px 28px #ffffff;
-                                transition: all 0.3s ease;
-                                width: 100%;
-                            }
-                            .modern-input {
-                                width: 100%;
-                                background: #f8f9fa;
-                                border-radius: 10px;
-                                padding: 10px 14px;
-                                font-size: 0.86rem;
-                                font-weight: 450;
-                                color: var(--text-main);
-                                outline: none;
-                                border: 1px solid rgba(0,0,0,0.05);
-                                box-shadow: inset 2px 2px 4px #e5e8ec, inset -2px -2px 4px #ffffff;
-                                transition: all 0.2s ease;
-                                font-family: 'Outfit', sans-serif;
-                            }
-                            .modern-input:focus {
-                                background: #ffffff;
-                                border-color: var(--primary-accent);
-                                box-shadow: inset 1px 1px 3px #dee0e3, inset -1px -1px 3px #ffffff, 0 0 0 3px rgba(99, 102, 241, 0.12);
-                            }
-                            .modern-input::placeholder {
-                                color: var(--text-muted);
-                                opacity: 0.6;
-                                font-weight: 400;
-                            }
-                            .orb {
-                                position: absolute;
-                                border-radius: 50%;
-                                z-index: -1;
-                                pointer-events: none;
-                            }
-                            @keyframes spin {
-                                0% { transform: rotate(0deg); }
-                                100% { transform: rotate(360deg); }
-                            }
-                            .animate-spin {
-                                animation: spin 1s linear infinite;
-                            }
-                            .main-container {
-                                max-width: 780px;
-                                margin: 20px auto;
-                                padding: 0 16px 40px;
-                            }
-                            @media (max-width: 640px) {
-                                .main-container {
-                                    margin: 12px auto;
-                                    padding: 0 12px 40px;
-                                }
-                                .identity-row { flex-direction: column !important; text-align: center; gap: 1rem !important; }
-                                .profile-edit-card { padding: 1.25rem; border-radius: 14px; }
-                                .academic-grid { grid-template-columns: 1fr !important; }
-                            }
-                        `}</style>
-
-                        {/* Background Orbs (Neutral) */}
-                        <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: -1, pointerEvents: 'none', overflow: 'hidden' }}>
-                            <div className="orb" style={{ width: '30vw', height: '30vw', background: '#edf2f7', top: '-10%', left: '-10%', filter: 'blur(70px)', opacity: 0.6 }} />
-                            <div className="orb" style={{ width: '25vw', height: '25vw', background: '#e0f2fe', bottom: '-5%', right: '-5%', filter: 'blur(70px)', opacity: 0.5 }} />
-                        </div>
-
-                        {/* Full Width Sticky Header */}
-                        <div style={{ position: 'sticky', top: 0, zIndex: 110, background: 'rgba(255, 255, 255, 0.85)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
-                            <div style={{
-                                maxWidth: '780px', margin: '0 auto', padding: '12px 16px',
-                                display: 'flex', justifyContent: 'space-between', alignItems: 'center'
-                            }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                    <div style={{ background: 'rgba(99, 102, 241, 0.08)', width: '32px', height: '32px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                        <Edit3 size={15} color="var(--primary-accent)" strokeWidth={2} />
-                                    </div>
-                                    <h2 style={{ fontSize: '0.98rem', fontWeight: '600', color: 'var(--text-main)', margin: 0, letterSpacing: '-0.2px' }}>Edit Profile</h2>
-                                </div>
-                                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                                    <motion.button 
-                                        whileHover={{ y: -1, boxShadow: '3px 3px 8px rgba(0,0,0,0.06), -2px -2px 6px #ffffff' }}
-                                        whileTap={{ y: 1, scale: 0.98 }}
-                                        onClick={() => { setIsEditing(false); closeModals(); }} 
-                                        style={{ 
-                                            background: '#ffffff', 
-                                            border: '1px solid rgba(0, 0, 0, 0.08)', 
-                                            color: 'var(--text-muted)', 
-                                            fontSize: '0.8rem', 
-                                            fontWeight: '500', 
-                                            cursor: 'pointer',
-                                            padding: '8px 18px', 
-                                            borderRadius: '10px',
-                                            boxShadow: '2px 2px 5px rgba(0, 0, 0, 0.03), -2px -2px 5px #ffffff, inset 0 1px 0 rgba(255, 255, 255, 0.8)',
-                                            transition: 'all 0.2s ease'
-                                        }}
-                                        onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-main)'; }}
-                                        onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; }}
-                                    >
-                                        Discard
-                                    </motion.button>
-                                    <motion.button 
-                                        whileHover={{ y: -1.5, scale: 1.02, boxShadow: '0 6px 18px rgba(99, 102, 241, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.15)' }} 
-                                        whileTap={{ y: 1, scale: 0.98, boxShadow: '0 2px 6px rgba(99, 102, 241, 0.25), inset 0 2px 4px rgba(0, 0, 0, 0.2)' }} 
-                                        onClick={handleProfileSave} disabled={savingProfile}
-                                        style={{ 
-                                            background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)', 
-                                            color: '#ffffff', 
-                                            border: '1px solid rgba(255, 255, 255, 0.25)', 
-                                            padding: '8px 22px', 
-                                            borderRadius: '10px',
-                                            fontSize: '0.82rem', 
-                                            fontWeight: '600', 
-                                            letterSpacing: '0.2px',
-                                            cursor: savingProfile ? 'not-allowed' : 'pointer',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '7px',
-                                            boxShadow: '0 4px 14px rgba(99, 102, 241, 0.32), inset 0 1px 1px rgba(255, 255, 255, 0.35), inset 0 -2px 3px rgba(0, 0, 0, 0.12)',
-                                            transition: 'all 0.2s ease',
-                                            opacity: savingProfile ? 0.8 : 1
-                                        }}
-                                    >
-                                        {savingProfile ? (
-                                            <>
-                                                <Loader2 size={14} className="animate-spin" />
-                                                <span>Saving...</span>
-                                            </>
-                                        ) : (
-                                            <>
-                                                <Check size={15} strokeWidth={2.5} />
-                                                <span>Save Changes</span>
-                                            </>
-                                        )}
-                                    </motion.button>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="main-container">
-                            <motion.div
-                                initial={{ y: 12, opacity: 0 }}
-                                animate={{ y: 0, opacity: 1 }}
-                                className="profile-edit-card"
-                            >
-                                {/* ── Section 1: Avatar & Display Name ── */}
-                                <div className="identity-row" style={{ display: 'flex', gap: '1.25rem', alignItems: 'center' }}>
-                                    <div style={{ position: 'relative', width: '84px', height: '84px', flexShrink: 0, margin: '0 auto' }}>
-                                        <div style={{
-                                            width: '84px', height: '84px',
-                                            borderRadius: '50%',
-                                            background: '#f8f9fa',
-                                            border: '2px solid #ffffff',
-                                            padding: '4px',
-                                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                            overflow: 'hidden',
-                                            boxShadow: 'inset 3px 3px 6px #dee0e3, inset -3px -3px 6px #ffffff'
-                                        }}>
-                                            {uploadingPhoto ? (
-                                                <Loader2 size={24} className="animate-spin" color="var(--primary-accent)" />
-                                            ) : editForm.photoURL ? (
-                                                <img src={editForm.photoURL} alt={`${editForm?.displayName || 'User'}'s profile avatar preview`} style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }} loading="lazy" />
-                                            ) : (
-                                                <User size={34} color="var(--text-muted)" strokeWidth={1.5} />
-                                            )}
-                                        </div>
-                                        <motion.label
-                                            whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.92 }}
-                                            style={{
-                                                position: 'absolute', bottom: '0px', right: '0px', background: 'var(--text-main)', color: '#fff',
-                                                width: '26px', height: '26px', borderRadius: '50%', display: 'flex',
-                                                alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-                                                boxShadow: '2px 2px 6px rgba(0,0,0,0.18)', border: '2px solid #fff',
-                                                opacity: uploadingPhoto ? 0.5 : 1, pointerEvents: uploadingPhoto ? 'none' : 'auto',
-                                                zIndex: 2
-                                            }}
-                                            title="Upload new profile picture"
-                                        >
-                                            {uploadingPhoto ? <Loader2 size={11} className="animate-spin" /> : <Camera size={12} />}
-                                            <input type="file" accept="image/*" onChange={handleAvatarChange} style={{ display: 'none' }} disabled={uploadingPhoto} />
-                                        </motion.label>
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0, width: '100%' }}>
-                                        <div style={{ marginBottom: '6px' }}>
-                                            <label style={{ fontSize: '0.7rem', fontWeight: '500', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Display Name</label>
-                                            <input className="modern-input" value={editForm.displayName} onChange={e => setEditForm(p => ({ ...p, displayName: e.target.value }))} placeholder="Your name" />
-                                        </div>
-                                        {editForm.photoURL && (
-                                            <button 
-                                                onClick={() => setEditForm(p => ({ ...p, photoURL: '' }))} 
-                                                style={{ 
-                                                    background: 'transparent', 
-                                                    border: 'none', 
-                                                    color: '#ef4444', 
-                                                    fontSize: '0.7rem', 
-                                                    fontWeight: '500', 
-                                                    padding: '2px 0',
-                                                    cursor: 'pointer', 
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '5px',
-                                                    opacity: 0.85,
-                                                    transition: 'opacity 0.2s ease'
-                                                }}
-                                                onMouseEnter={e => { e.currentTarget.style.opacity = '1'; }}
-                                                onMouseLeave={e => { e.currentTarget.style.opacity = '0.85'; }}
-                                            >
-                                                <Trash2 size={12} /> Remove photo
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div style={{ height: '1px', background: 'rgba(0,0,0,0.06)', margin: '18px 0' }} />
-
-                                {/* ── Section 2: Academic Info ── */}
-                                <div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '12px' }}>
-                                        <GraduationCap size={15} color="var(--primary-accent)" strokeWidth={2} />
-                                        <span style={{ fontSize: '0.82rem', fontWeight: '600', color: 'var(--text-main)' }}>Academic Info</span>
-                                    </div>
-                                    <div className="academic-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-                                        <div>
-                                            <label style={{ fontSize: '0.7rem', fontWeight: '500', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Institution</label>
-                                            <input className="modern-input" value={editForm.college} onChange={e => setEditForm(p => ({ ...p, college: e.target.value }))} placeholder="University / College Name" />
-                                        </div>
-                                        <div>
-                                            <label style={{ fontSize: '0.7rem', fontWeight: '500', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Field of Study</label>
-                                            <input className="modern-input" value={editForm.major} onChange={e => setEditForm(p => ({ ...p, major: e.target.value }))} placeholder="Degree / Major" />
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div style={{ height: '1px', background: 'rgba(0,0,0,0.06)', margin: '18px 0' }} />
-
-                                {/* ── Section 3: Personal Bio ── */}
-                                <div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '10px' }}>
-                                        <Sparkles size={14} color="#f59e0b" strokeWidth={2} />
-                                        <label style={{ fontSize: '0.82rem', fontWeight: '600', color: 'var(--text-main)', margin: 0 }}>Personal Bio</label>
-                                    </div>
-                                    <textarea
-                                        className="modern-input"
-                                        style={{ minHeight: '90px', borderRadius: '10px', resize: 'vertical', lineHeight: 1.5 }}
-                                        value={editForm.bio}
-                                        onChange={e => setEditForm(p => ({ ...p, bio: e.target.value }))}
-                                        placeholder="Tell other students about yourself, what you study, or what notes you share..."
-                                    />
-                                </div>
-
-                                <div style={{ height: '1px', background: 'rgba(0,0,0,0.06)', margin: '18px 0' }} />
-
-                                {/* ── Section 4: Public Visibility Note ── */}
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '0.72rem', fontWeight: '450' }}>
-                                    <ShieldCheck size={14} color="#10b981" strokeWidth={2} />
-                                    <span>Your profile details are publicly visible on your published notes</span>
-                                </div>
-                            </motion.div>
-                        </div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+            {/* ── Redesigned Edit Profile View with Avatar Picker ── */}
+            {isEditing && (
+                <EditProfileView
+                    editForm={editForm}
+                    setEditForm={setEditForm}
+                    savingProfile={savingProfile}
+                    uploadingPhoto={uploadingPhoto}
+                    onAvatarUpload={handleAvatarChange}
+                    onSave={handleProfileSave}
+                    onDiscard={() => { setIsEditing(false); closeModals(); }}
+                />
+            )}
 
             <AlertModal
                 isOpen={alertConfig.isOpen}
@@ -2191,6 +2182,21 @@ export default Profile;
 
 /* ── Mobile Modal Overrides ── */
 const mobileModalStyles = `
+.profile-perf-hub-btn:active,
+.profile-settings-trigger:active {
+  transform: scale(0.98);
+}
+
+@media (hover: hover) {
+  .profile-perf-hub-btn:hover {
+    transform: translateY(-2px);
+  }
+  .profile-settings-trigger:hover {
+    border-color: rgba(79, 70, 229, 0.35) !important;
+    background: #f8fafc !important;
+  }
+}
+
 @media (max-width: 640px) {
   .profile-edit-modal {
     padding: 1.25rem !important;
@@ -2233,6 +2239,415 @@ const mobileModalStyles = `
 
 .animate-spin {
   animation: spin 1s linear infinite;
+}
+
+.profile-reports-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  width: 100%;
+  grid-column: 1 / -1;
+}
+
+.profile-reports-card {
+  background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+  border: 1px solid rgba(124, 58, 237, 0.13);
+  border-radius: 22px;
+  padding: 1.25rem 1.35rem;
+  box-shadow: 0 10px 26px -12px rgba(124, 58, 237, 0.14), inset 0 1px 0 #ffffff;
+}
+
+.profile-reports-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.profile-reports-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.profile-reports-icon-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(124, 58, 237, 0.18);
+  box-shadow: 0 4px 10px -4px rgba(124, 58, 237, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.profile-reports-icon-badge.is-violet {
+  background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+  color: #6d28d9;
+}
+
+.profile-reports-heading {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: #1e1b4b;
+  letter-spacing: -0.01em;
+}
+
+.profile-reports-subheading {
+  margin: 0.15rem 0 0;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: #64748b;
+}
+
+.profile-reports-count-pill,
+.profile-safety-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.36rem 0.8rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid rgba(124, 58, 237, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 3px 8px -4px rgba(15, 23, 42, 0.08);
+}
+
+.profile-reports-count-pill {
+  background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+  color: #6d28d9;
+}
+
+.profile-safety-well {
+  border-radius: 18px;
+  padding: 1.05rem 1.15rem;
+  border: 1.5px solid rgba(124, 58, 237, 0.16);
+  box-shadow: inset 0 4px 10px rgba(124, 58, 237, 0.08), inset 0 -4px 10px rgba(255, 255, 255, 0.88);
+}
+
+.profile-safety-meter-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.45rem;
+  align-items: center;
+  margin-bottom: 0.85rem;
+}
+
+.profile-safety-segment-wrap {
+  position: relative;
+}
+
+.profile-safety-segment {
+  height: 9px;
+  border-radius: 999px;
+  transition: background 0.35s ease, box-shadow 0.35s ease;
+}
+
+.profile-safety-marker {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.62rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.3);
+}
+
+.profile-safety-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.profile-safety-status {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.profile-safety-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.profile-safety-message {
+  font-size: 0.8rem;
+  font-weight: 550;
+  color: #1e293b;
+  line-height: 1.4;
+}
+
+.profile-guidelines-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.48rem 0.95rem;
+  border-radius: 999px;
+  border: 1px solid rgba(124, 58, 237, 0.24);
+  background: linear-gradient(180deg, #ffffff 0%, #f5f3ff 100%);
+  color: #6d28d9;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px -4px rgba(124, 58, 237, 0.2), inset 0 1px 0 #ffffff;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.profile-guidelines-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(124, 58, 237, 0.4);
+  box-shadow: 0 6px 14px -4px rgba(124, 58, 237, 0.28), inset 0 1px 0 #ffffff;
+}
+
+.profile-reports-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.profile-report-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.95rem 1.05rem;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid rgba(124, 58, 237, 0.12);
+  box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+}
+
+.profile-report-item.is-received {
+  border-color: rgba(220, 38, 38, 0.18);
+  background: linear-gradient(180deg, #ffffff 0%, #fffafb 100%);
+}
+
+.profile-report-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.profile-report-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.profile-report-note-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.profile-report-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.71rem;
+  font-weight: 500;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.profile-report-reason-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  align-self: flex-start;
+  padding: 0.28rem 0.65rem;
+  border-radius: 10px;
+  font-size: 0.73rem;
+  font-weight: 550;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.profile-report-reason-chip.is-violet {
+  background: rgba(124, 58, 237, 0.08);
+  color: #5b21b6;
+}
+
+.profile-report-reason-chip.is-danger {
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+}
+
+.profile-report-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.profile-report-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.profile-report-btn:hover {
+  transform: translateY(-1px);
+}
+
+.profile-report-btn.is-violet-outline {
+  background: linear-gradient(180deg, #ffffff 0%, #f5f3ff 100%);
+  color: #6d28d9;
+  border: 1px solid rgba(124, 58, 237, 0.22);
+}
+
+.profile-report-btn.is-danger-outline {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid rgba(220, 38, 38, 0.2);
+}
+
+.profile-report-btn.is-danger-solid {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 4px 12px -4px rgba(220, 38, 38, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.profile-reports-empty-well {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.95rem 1.05rem;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 65%, #f8fafc 100%);
+  border: 1px solid rgba(124, 58, 237, 0.14);
+  box-shadow: inset 0 3px 8px rgba(124, 58, 237, 0.06), inset 0 -3px 8px rgba(255, 255, 255, 0.85);
+}
+
+.profile-reports-empty-well.is-good {
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 65%, #f8fafc 100%);
+  border-color: rgba(16, 185, 129, 0.2);
+  box-shadow: inset 0 3px 8px rgba(16, 185, 129, 0.06), inset 0 -3px 8px rgba(255, 255, 255, 0.85);
+}
+
+.profile-reports-empty-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: #ffffff;
+  box-shadow: 0 3px 8px -3px rgba(15, 23, 42, 0.1);
+}
+
+.profile-reports-empty-icon.is-violet {
+  color: #7c3aed;
+}
+
+.profile-reports-empty-icon.is-good {
+  color: #059669;
+}
+
+.profile-reports-empty-copy {
+  min-width: 0;
+}
+
+.profile-reports-empty-title {
+  margin: 0;
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.profile-reports-empty-desc {
+  margin: 0.12rem 0 0;
+  font-size: 0.73rem;
+  font-weight: 500;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.profile-perf-hub-btn:active,
+.profile-settings-trigger:active {
+  transform: scale(0.98);
+}
+
+@media (hover: hover) {
+  .profile-perf-hub-btn:hover {
+    transform: translateY(-2px);
+  }
+  .profile-settings-trigger:hover {
+    border-color: rgba(79, 70, 229, 0.35) !important;
+    background: #f8fafc !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .profile-reports-card {
+    padding: 1rem;
+    border-radius: 18px;
+  }
+
+  .profile-safety-well {
+    padding: 0.9rem;
+    border-radius: 15px;
+  }
+
+  .profile-guidelines-btn {
+    width: 100%;
+  }
+
+  .profile-report-item {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 0.85rem;
+  }
+
+  .profile-report-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .profile-reports-empty-well {
+    align-items: flex-start;
+    padding: 0.85rem;
+  }
 }
 `;
 

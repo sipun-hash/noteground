@@ -7,11 +7,10 @@ import { useConfig } from '../context/ConfigContext';
 import { ConfirmModal } from './Feedback';
 import { collection, query, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { getPrefetchProps } from '../routes/routeLoaders';
+import { isAdminUser } from '../utils/adminAuth';
+import { createFastTouchNavProps } from '../utils/mobileNav';
 
-const ADMIN_EMAIL = 'mrsipun476@gmail.com';
-
-const Navbar = ({ hidden }) => {
+const Navbar = () => {
     const { currentUser, userProfile, logout } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
@@ -98,15 +97,47 @@ const Navbar = ({ hidden }) => {
                         padding: 0.55rem 1rem !important; 
                         border-radius: 0 !important; 
                         border: none !important; 
-                        border-bottom: 1px solid rgba(0,0,0,0.05) !important; 
+                        border-bottom: none !important; 
                         box-shadow: none !important;
+                        background: rgba(255, 255, 255, 0.98) !important;
+                        backdrop-filter: none !important;
+                        -webkit-backdrop-filter: none !important;
                         margin: 0 !important; 
                         width: 100% !important; 
                         max-width: 100% !important; 
                         top: 0 !important; 
                         flex-shrink: 0 !important;
+                        transform: translate3d(-50%, var(--mobile-nav-push, 0px), 0) !important;
+                        opacity: var(--mobile-nav-opacity, 1);
+                        will-change: transform, opacity;
                     }
-                    .nav-header.bounties-mobile-hide {
+                    html.mobile-sticky-search-active .nav-header {
+                        pointer-events: none !important;
+                    }
+                    .nav-circle-btn,
+                    .nav-circle-btn:hover {
+                        background: transparent !important;
+                        box-shadow: none !important;
+                        border: none !important;
+                        border-radius: 0 !important;
+                        width: 32px !important;
+                        height: 32px !important;
+                        color: var(--text-muted) !important;
+                    }
+                    .nav-circle-btn.is-active {
+                        color: var(--primary) !important;
+                    }
+                    .nav-circle-btn svg {
+                        width: 18px !important;
+                        height: 18px !important;
+                    }
+                    .nav-circle-badge {
+                        top: -1px !important;
+                        right: -2px !important;
+                        border-color: #ffffff !important;
+                    }
+                    .nav-header.bounties-mobile-hide,
+                    .nav-header.activity-mobile-hide {
                         display: none !important;
                     }
                     .nav-logo-wrap {
@@ -114,6 +145,15 @@ const Navbar = ({ hidden }) => {
                         height: 44px !important;
                     }
                     .bottom-nav { display: flex !important; flex-shrink: 0 !important; }
+                }
+                @media (hover: hover) {
+                    .nav-credits-pill:hover {
+                        transform: translateY(-2px);
+                        box-shadow: 0 8px 16px -2px rgba(16,185,129,0.3), inset 0 2px 4px rgba(255,255,255,1) !important;
+                    }
+                    .nav-circle-btn:hover {
+                        box-shadow: var(--shadow-inset) !important;
+                    }
                 }
                 /* Depth Hover Utilities */
                 .nav-link-depth:hover {
@@ -175,7 +215,7 @@ const Navbar = ({ hidden }) => {
             `}</style>
 
             {/* ── Desktop / Tablet Navbar ── */}
-            <nav className={`nav-header ${location.pathname === '/bounties' ? 'bounties-mobile-hide' : ''}`} style={{
+            <nav className={`nav-header ${location.pathname === '/bounties' ? 'bounties-mobile-hide' : location.pathname === '/activity' ? 'activity-mobile-hide' : ''}`} style={{
                 position: 'fixed', top: '1rem', zIndex: 1100,
                 left: '50%', transform: 'translateX(-50%)',
                 width: 'calc(100% - 2rem)',
@@ -189,7 +229,7 @@ const Navbar = ({ hidden }) => {
                 boxShadow: '5px 5px 10px rgba(0, 0, 0, 0.15), inset 0 4px 10px rgba(255, 255, 255, 1)',
                 gap: '1rem'
             }}>
-                <Link to="/" className="nav-brand-link" 
+                <Link to="/" {...createFastTouchNavProps(navigate, '/')} className="nav-brand-link" 
                     style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0, textDecoration: 'none' }}>
 
                     {/* ── Logo Icon Wrap ── */}
@@ -217,6 +257,9 @@ const Navbar = ({ hidden }) => {
                             className="nav-logo-icon"
                             src={logoURL || '/Untitled design.png'}
                             alt={siteName || 'Noteground'}
+                            width={40}
+                            height={40}
+                            decoding="async"
                             onLoad={() => setLogoLoaded(true)}
                             style={{
                                 width: '82%', height: '82%',
@@ -244,7 +287,7 @@ const Navbar = ({ hidden }) => {
 
                 {/* Desktop links */}
                 <div style={{ display: 'flex', gap: 'var(--nav-gap)', alignItems: 'center' }}>
-                    <Link to="/" {...getPrefetchProps('/')} className="hide-on-mobile nav-link-depth" 
+                    <Link to="/" {...createFastTouchNavProps(navigate, '/')} className="hide-on-mobile nav-link-depth" 
                         style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
@@ -255,7 +298,7 @@ const Navbar = ({ hidden }) => {
                         transition: 'background 0.14s ease, color 0.14s ease, transform 0.12s ease'
                     }}>Browse</Link>
 
-                    <Link to="/search" {...getPrefetchProps('/search')} className="hide-on-mobile nav-link-depth" 
+                    <Link to="/search" {...createFastTouchNavProps(navigate, '/search')} className="hide-on-mobile nav-link-depth" 
                         style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
@@ -266,7 +309,7 @@ const Navbar = ({ hidden }) => {
                         transition: 'background 0.14s ease, color 0.14s ease, transform 0.12s ease', display: 'flex', alignItems: 'center', gap: '0.4rem'
                     }}><Search size={14} /> Search</Link>
 
-                    <Link to="/bounties" {...getPrefetchProps('/bounties')} className="hide-on-mobile nav-link-depth" 
+                    <Link to="/bounties" {...createFastTouchNavProps(navigate, '/bounties')} className="hide-on-mobile nav-link-depth" 
                         style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
@@ -277,7 +320,7 @@ const Navbar = ({ hidden }) => {
                         transition: 'background 0.15s ease, color 0.15s ease', display: 'flex', alignItems: 'center', gap: '0.4rem'
                     }}><HelpCircle size={14} /> Bounties</Link>
 
-                    <Link to="/workspace" {...getPrefetchProps('/workspace')} className="hide-on-mobile nav-link-depth" 
+                    <Link to="/workspace" {...createFastTouchNavProps(navigate, '/workspace')} className="hide-on-mobile nav-link-depth" 
                         style={{
                         padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                         fontWeight: '800', fontSize: 'var(--nav-font-size)',
@@ -288,7 +331,7 @@ const Navbar = ({ hidden }) => {
                         transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', alignItems: 'center', gap: '0.4rem'
                     }}>
                         <LayoutGrid size={14} /> 
-                        Workspace
+                        Tools
                         {!hasVisitedWorkspace && (
                             <span style={{
                                 background: 'linear-gradient(135deg, #a855f7 0%, #6366f1 100%)',
@@ -308,7 +351,7 @@ const Navbar = ({ hidden }) => {
                     </Link>
 
                     {showLeaderboard && (
-                        <Link to="/rank" {...getPrefetchProps('/rank')} className="hide-on-mobile nav-link-depth" 
+                        <Link to="/rank" {...createFastTouchNavProps(navigate, '/rank')} className="hide-on-mobile nav-link-depth" 
                             style={{
                             padding: 'var(--nav-padding-y) var(--nav-padding-x)', borderRadius: 'var(--radius-pill)',
                             fontWeight: '800', fontSize: 'var(--nav-font-size)',
@@ -322,8 +365,8 @@ const Navbar = ({ hidden }) => {
 
                     {currentUser ? (
                         <>
-                            {currentUser.email === ADMIN_EMAIL && (
-                                <Link to="/admin" {...getPrefetchProps('/admin')} className="hide-on-mobile" style={{
+                            {isAdminUser(currentUser) && (
+                                <Link to="/admin" {...createFastTouchNavProps(navigate, '/admin')} className="hide-on-mobile" style={{
                                     padding: '0.5rem 1rem',
                                     borderRadius: 'var(--radius-pill)',
                                     fontWeight: '700', fontSize: '0.8rem',
@@ -335,7 +378,7 @@ const Navbar = ({ hidden }) => {
                                     <Shield size={14} /> Console
                                 </Link>
                             )}
-                            <Link to="/credits" {...getPrefetchProps('/credits')}
+                            <Link to="/credits" {...createFastTouchNavProps(navigate, '/credits')} className="nav-credits-pill"
                                 style={{
                                 display: 'flex', alignItems: 'center', gap: '6px',
                                 background: 'linear-gradient(135deg, #ecfdf5, #d1fae5)',
@@ -343,34 +386,32 @@ const Navbar = ({ hidden }) => {
                                 fontWeight: '900', fontSize: '0.8rem', cursor: 'pointer',
                                 boxShadow: '0 6px 12px -2px rgba(16,185,129,0.25), inset 0 2px 4px rgba(255,255,255,0.9)',
                                 border: '1px solid rgba(16,185,129,0.15)',
-                                transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+                                transition: 'transform 0.14s ease, box-shadow 0.14s ease',
                                 textDecoration: 'none'
-                            }} onMouseOver={e => { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = '0 8px 16px -2px rgba(16,185,129,0.3), inset 0 2px 4px rgba(255,255,255,1)' }}
-                                onMouseOut={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = '0 6px 12px -2px rgba(16,185,129,0.25), inset 0 2px 4px rgba(255,255,255,0.9)' }}
+                            }}
                                 title="Manage Credits">
                                 <Zap size={14} fill="currentColor" /> {userProfile?.credits ?? 5}
                             </Link>
-                            <Link to="/upload" {...getPrefetchProps('/upload')} className="hide-on-mobile btn-pill btn-dark" 
+                            <Link to="/upload" {...createFastTouchNavProps(navigate, '/upload')} className="hide-on-mobile btn-pill btn-dark" 
                                 style={{ padding: 'var(--nav-padding-y) var(--nav-padding-x)', fontSize: 'var(--nav-font-size)' }}>
                                 <Upload size={15} /> Upload
                             </Link>
 
                             {/* Messages Link */}
-                            <Link to="/messages" {...getPrefetchProps('/messages')}
+                            <Link to="/messages" {...createFastTouchNavProps(navigate, '/messages')}
+                                className={`nav-circle-btn ${isActive('/messages') || location.pathname.startsWith('/chat/') ? 'is-active' : ''}`}
                                 style={{
                                     position: 'relative', width: '36px', height: '36px', borderRadius: '50%',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     background: isActive('/messages') || location.pathname.startsWith('/chat/') ? 'var(--primary)' : 'var(--bg-main)',
                                     color: isActive('/messages') || location.pathname.startsWith('/chat/') ? '#fff' : 'var(--text-muted)',
                                     boxShadow: isActive('/messages') || location.pathname.startsWith('/chat/') ? 'var(--shadow-inset)' : 'var(--shadow-dark), var(--shadow-light)',
-                                    transition: 'all 0.2s',
+                                    transition: 'background 0.12s ease, color 0.12s ease',
                                 }}
-                                onMouseOver={e => !(isActive('/messages') || location.pathname.startsWith('/chat/')) && (e.currentTarget.style.boxShadow = 'var(--shadow-inset)')}
-                                onMouseOut={e => !(isActive('/messages') || location.pathname.startsWith('/chat/')) && (e.currentTarget.style.boxShadow = 'var(--shadow-dark), var(--shadow-light)')}
                             >
                                 <MessageSquare size={16} />
                                 {userProfile?.unreadMessages > 0 && (
-                                    <span style={{
+                                    <span className="nav-circle-badge" style={{
                                         position: 'absolute', top: '-4px', right: '-4px', background: 'var(--primary)', color: '#fff',
                                         fontSize: '0.625rem', fontWeight: '900', padding: '1px 5px', borderRadius: '50px',
                                         border: '2px solid var(--bg-main)', minWidth: '16px', textAlign: 'center', lineHeight: 1.2
@@ -381,21 +422,20 @@ const Navbar = ({ hidden }) => {
                             </Link>
 
                             {/* Notification Bell */}
-                            <Link to="/notifications" {...getPrefetchProps('/notifications')}
+                            <Link to="/notifications" {...createFastTouchNavProps(navigate, '/notifications')}
+                                className={`nav-circle-btn ${isActive('/notifications') ? 'is-active' : ''}`}
                                 style={{
                                     position: 'relative', width: '36px', height: '36px', borderRadius: '50%',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     background: isActive('/notifications') ? 'var(--primary)' : 'var(--bg-main)',
                                     color: isActive('/notifications') ? '#fff' : 'var(--text-muted)',
                                     boxShadow: isActive('/notifications') ? 'var(--shadow-inset)' : 'var(--shadow-dark), var(--shadow-light)',
-                                    transition: 'all 0.2s',
+                                    transition: 'background 0.12s ease, color 0.12s ease',
                                 }}
-                                onMouseOver={e => !isActive('/notifications') && (e.currentTarget.style.boxShadow = 'var(--shadow-inset)')}
-                                onMouseOut={e => !isActive('/notifications') && (e.currentTarget.style.boxShadow = 'var(--shadow-dark), var(--shadow-light)')}
                             >
                                 <Bell size={16} />
                                 {unreadCount > 0 && (
-                                    <span style={{
+                                    <span className="nav-circle-badge" style={{
                                         position: 'absolute', top: '-4px', right: '-4px', background: '#dc2626', color: '#fff',
                                         fontSize: '0.625rem', fontWeight: '900', padding: '1px 5px', borderRadius: '50px',
                                         border: '2px solid var(--bg-main)', minWidth: '16px', textAlign: 'center', lineHeight: 1.2
@@ -404,7 +444,7 @@ const Navbar = ({ hidden }) => {
                                     </span>
                                 )}
                             </Link>
-                            <Link to="/profile" {...getPrefetchProps('/profile')}>
+                            <Link to="/profile" {...createFastTouchNavProps(navigate, '/profile')} className="hide-on-mobile">
                                 <Avatar
                                     src={currentUser?.photoURL || userProfile?.profilePic || userProfile?.photoURL}
                                     name={userProfile?.name || currentUser?.displayName}
@@ -415,7 +455,7 @@ const Navbar = ({ hidden }) => {
 
                         </>
                     ) : (
-                        <Link to="/login" className="btn-pill btn-dark" 
+                        <Link to="/login" {...createFastTouchNavProps(navigate, '/login')} className="btn-pill btn-dark" 
                             style={{ padding: '0.55rem 1.25rem', fontSize: '0.875rem' }}>
                             Get Started
                         </Link>

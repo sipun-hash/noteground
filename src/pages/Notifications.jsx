@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { db } from '../services/firebase';
-import { updateDoc, doc } from 'firebase/firestore';
+import { updateDoc, deleteDoc, writeBatch, doc, runTransaction } from 'firebase/firestore';
 import { ConfirmModal } from '../components/Feedback';
 import SEO from '../components/SEO';
 
@@ -504,12 +504,8 @@ const Notifications = () => {
         return true;
     });
 
-    // Cleanup timers on unmount
-    useEffect(() => {
-        return () => {
-            if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-        };
-    }, []);
+    const pendingUndoRef = useRef(null);
+    const finalizeDeleteRef = useRef(null);
 
     // One-time smooth swipe-left hint animation on first card when entering page
     const firstNotifId = notifications.length > 0 ? getNotifId(notifications[0]) : null;
@@ -531,27 +527,56 @@ const Notifications = () => {
         };
     }, [firstNotifId]);
 
-    // Mark all as read
+    const mutateDocNotificationsTx = useCallback(async (uid, mutator) => {
+        const userRef = doc(db, 'users', uid);
+        await runTransaction(db, async (transaction) => {
+            const snap = await transaction.get(userRef);
+            if (!snap.exists()) return;
+            const current = Array.isArray(snap.data()?.notifications) ? snap.data().notifications : [];
+            const next = mutator(current);
+            if (next) {
+                transaction.update(userRef, { notifications: next });
+            }
+        });
+    }, []);
+
+    // Mark all as read (partitions legacy/self array vs subcollection inbox docs)
     const markAllAsRead = useCallback(async () => {
         if (!currentUser || !userProfile?.notifications?.some(n => !n.read)) return;
         try {
-            const updated = userProfile.notifications.map(n => ({ ...n, read: true }));
-            await updateDoc(doc(db, 'users', currentUser.uid), { notifications: updated });
+            const docNotifs = userProfile.notifications.filter(n => n._notifSource !== 'subcollection');
+            const subUnread = userProfile.notifications.filter(n => n._notifSource === 'subcollection' && !n.read && n._docId);
+
+            if (docNotifs.some(n => !n.read)) {
+                await mutateDocNotificationsTx(currentUser.uid, (live) => {
+                    if (!live.some(n => !n.read)) return null;
+                    return live.map(n => ({ ...n, read: true }));
+                });
+            }
+            if (subUnread.length > 0) {
+                const batch = writeBatch(db);
+                subUnread.forEach(n => {
+                    batch.update(doc(db, 'users', currentUser.uid, 'notifications', n._docId), { read: true });
+                });
+                await batch.commit();
+            }
         } catch (error) {
             console.error("Error marking all notifications as read:", error);
         }
-    }, [currentUser, userProfile]);
+    }, [currentUser, userProfile, mutateDocNotificationsTx]);
 
     const markSingleAsRead = async (e, notif) => {
         if (e) e.stopPropagation();
         if (!currentUser || !userProfile) return;
         const notifId = getNotifId(notif);
         try {
-            const updated = userProfile.notifications.map(n => {
-                if (getNotifId(n) === notifId) return { ...n, read: true };
-                return n;
-            });
-            await updateDoc(doc(db, 'users', currentUser.uid), { notifications: updated });
+            if (notif._notifSource === 'subcollection' && notif._docId) {
+                await updateDoc(doc(db, 'users', currentUser.uid, 'notifications', notif._docId), { read: true });
+                return;
+            }
+            await mutateDocNotificationsTx(currentUser.uid, (live) =>
+                live.map(n => (getNotifId(n) === notifId ? { ...n, read: true } : n))
+            );
         } catch (error) {
             console.error("Error marking notification as read:", error);
         }
@@ -567,12 +592,17 @@ const Notifications = () => {
         return () => clearTimeout(timer);
     }, [currentUser, userProfile?.notifications, markAllAsRead]);
 
-    const finalizeDelete = async (notif) => {
-        if (!currentUser || !userProfile) return;
+    const finalizeDelete = useCallback(async (notif) => {
+        if (!currentUser || !notif) return;
         const notifId = getNotifId(notif);
         try {
-            const updated = userProfile.notifications.filter(n => getNotifId(n) !== notifId);
-            await updateDoc(doc(db, 'users', currentUser.uid), { notifications: updated });
+            if (notif._notifSource === 'subcollection' && notif._docId) {
+                await deleteDoc(doc(db, 'users', currentUser.uid, 'notifications', notif._docId));
+            } else {
+                await mutateDocNotificationsTx(currentUser.uid, (live) =>
+                    live.filter(n => getNotifId(n) !== notifId)
+                );
+            }
             setHiddenIds(prev => {
                 const next = new Set(prev);
                 next.delete(notifId);
@@ -581,22 +611,49 @@ const Notifications = () => {
         } catch (error) {
             console.error("Error deleting notification:", error);
         }
-    };
+    }, [currentUser, mutateDocNotificationsTx]);
+
+    useEffect(() => {
+        finalizeDeleteRef.current = finalizeDelete;
+    }, [finalizeDelete]);
+
+    // Flush any pending undoable delete & cleanup timers on unmount
+    useEffect(() => {
+        return () => {
+            if (undoTimerRef.current) {
+                clearTimeout(undoTimerRef.current);
+                undoTimerRef.current = null;
+            }
+            if (pendingUndoRef.current && finalizeDeleteRef.current) {
+                const pending = pendingUndoRef.current;
+                pendingUndoRef.current = null;
+                finalizeDeleteRef.current(pending);
+            }
+        };
+    }, []);
 
     const handleDelete = (e, notif) => {
         if (e) e.stopPropagation();
         if (!currentUser || !userProfile) return;
         const notifId = getNotifId(notif);
 
-        if (undoNotif) {
-            if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-            finalizeDelete(undoNotif);
+        if (pendingUndoRef.current) {
+            if (undoTimerRef.current) {
+                clearTimeout(undoTimerRef.current);
+                undoTimerRef.current = null;
+            }
+            const previousPending = pendingUndoRef.current;
+            pendingUndoRef.current = null;
+            finalizeDelete(previousPending);
         }
 
         setHiddenIds(prev => new Set(prev).add(notifId));
+        pendingUndoRef.current = notif;
         setUndoNotif(notif);
 
         undoTimerRef.current = setTimeout(() => {
+            pendingUndoRef.current = null;
+            undoTimerRef.current = null;
             finalizeDelete(notif);
             setUndoNotif(null);
         }, 6000);
@@ -604,9 +661,14 @@ const Notifications = () => {
 
     const handleUndo = (e) => {
         if (e) e.stopPropagation();
-        if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-        if (undoNotif) {
-            const notifId = getNotifId(undoNotif);
+        if (undoTimerRef.current) {
+            clearTimeout(undoTimerRef.current);
+            undoTimerRef.current = null;
+        }
+        const pending = pendingUndoRef.current || undoNotif;
+        pendingUndoRef.current = null;
+        if (pending) {
+            const notifId = getNotifId(pending);
             setHiddenIds(prev => {
                 const next = new Set(prev);
                 next.delete(notifId);
@@ -619,7 +681,15 @@ const Notifications = () => {
     const handleClearAll = async () => {
         if (!currentUser || !userProfile) return;
         try {
+            const subNotifs = userProfile.notifications.filter(n => n._notifSource === 'subcollection' && n._docId);
             await updateDoc(doc(db, 'users', currentUser.uid), { notifications: [] });
+            if (subNotifs.length > 0) {
+                const batch = writeBatch(db);
+                subNotifs.forEach(n => {
+                    batch.delete(doc(db, 'users', currentUser.uid, 'notifications', n._docId));
+                });
+                await batch.commit();
+            }
             setShowClearModal(false);
             setSelectedNotifs([]);
         } catch (error) {
@@ -658,8 +728,20 @@ const Notifications = () => {
         if (!currentUser || !userProfile || selectedNotifs.length === 0) return;
         try {
             const selectedIds = new Set(selectedNotifs.map(n => getNotifId(n)));
-            const updated = userProfile.notifications.filter(n => !selectedIds.has(getNotifId(n)));
-            await updateDoc(doc(db, 'users', currentUser.uid), { notifications: updated });
+            const subToDelete = selectedNotifs.filter(n => n._notifSource === 'subcollection' && n._docId);
+            const hasDocDelete = selectedNotifs.some(n => n._notifSource !== 'subcollection');
+            if (hasDocDelete) {
+                await mutateDocNotificationsTx(currentUser.uid, (live) =>
+                    live.filter(n => !selectedIds.has(getNotifId(n)))
+                );
+            }
+            if (subToDelete.length > 0) {
+                const batch = writeBatch(db);
+                subToDelete.forEach(n => {
+                    batch.delete(doc(db, 'users', currentUser.uid, 'notifications', n._docId));
+                });
+                await batch.commit();
+            }
             setSelectedNotifs([]);
             setShowMultiDeleteConfirm(false);
         } catch (error) {
@@ -671,13 +753,20 @@ const Notifications = () => {
         if (!currentUser || !userProfile || selectedNotifs.length === 0) return;
         try {
             const selectedIds = new Set(selectedNotifs.map(n => getNotifId(n)));
-            const updated = userProfile.notifications.map(n => {
-                if (selectedIds.has(getNotifId(n))) {
-                    return { ...n, read: true };
-                }
-                return n;
-            });
-            await updateDoc(doc(db, 'users', currentUser.uid), { notifications: updated });
+            const subToRead = selectedNotifs.filter(n => n._notifSource === 'subcollection' && n._docId && !n.read);
+            const hasDocRead = selectedNotifs.some(n => n._notifSource !== 'subcollection');
+            if (hasDocRead) {
+                await mutateDocNotificationsTx(currentUser.uid, (live) =>
+                    live.map(n => (selectedIds.has(getNotifId(n)) ? { ...n, read: true } : n))
+                );
+            }
+            if (subToRead.length > 0) {
+                const batch = writeBatch(db);
+                subToRead.forEach(n => {
+                    batch.update(doc(db, 'users', currentUser.uid, 'notifications', n._docId), { read: true });
+                });
+                await batch.commit();
+            }
             setSelectedNotifs([]);
         } catch (error) {
             console.error("Error marking selected notifications as read:", error);
@@ -720,55 +809,59 @@ const Notifications = () => {
     return (
         <div className="notif-page-root">
             <SEO
-                title="Notifications – Noteground"
+                title="Notifications"
                 description="View and manage your alerts, updates, compliance notifications, download activity, and earned credits on Noteground."
+                noindex={true}
             />
 
             <style>{`
                 .notif-page-root {
                     width: 100%;
-                    min-height: 100vh;
-                    background: #f1f3f6;
-                    padding: 0 1.5rem 6rem;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+                    background: radial-gradient(circle at 85% 0%, rgba(124, 58, 237, 0.05) 0%, transparent 45%), #f8fafc;
+                    padding: 0 1.25rem 2.5rem;
+                    font-family: var(--font-main, 'Outfit', sans-serif);
                     box-sizing: border-box;
                 }
 
-                /* ── Full-Width Container ── */
+                /* ── Container ── */
                 .notif-feed-container {
                     width: 100%;
-                    max-width: none;
+                    max-width: 1180px;
                     margin: 0 auto;
                 }
 
-                /* ── Sticky Top Bar ── */
+                /* ── Sticky Top Bar (Clean, No Hairline Border) ── */
                 .notif-sticky-header {
                     position: sticky;
                     top: 0;
                     z-index: 100;
-                    background: rgba(241, 243, 246, 0.94);
-                    backdrop-filter: blur(14px);
-                    -webkit-backdrop-filter: blur(14px);
-                    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
-                    margin: 0 -1.5rem 1.1rem;
-                    padding: 0.78rem 1.5rem;
+                    background: rgba(248, 250, 252, 0.88);
+                    backdrop-filter: blur(16px);
+                    -webkit-backdrop-filter: blur(16px);
+                    margin: 0 -1.25rem 0.9rem;
+                    padding: 0.85rem 1.25rem;
                 }
 
                 .notif-header-top-row {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    gap: 1rem;
+                    gap: 0.5rem;
+                    flex-wrap: nowrap;
                     margin-bottom: 0;
+                    max-width: 1180px;
+                    margin-left: auto;
+                    margin-right: auto;
                 }
 
                 .notif-header-left {
                     display: flex;
                     align-items: center;
-                    gap: 0.6rem;
+                    gap: 0.45rem;
+                    min-width: 0;
+                    flex: 1;
                 }
 
-                /* Standalone back arrow with container removed */
                 .notif-back-btn {
                     background: transparent;
                     border: none;
@@ -777,68 +870,85 @@ const Notifications = () => {
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    color: #1e293b;
+                    color: #0f172a;
                     transition: transform 0.15s ease, color 0.15s ease;
                     flex-shrink: 0;
                 }
 
                 .notif-back-btn:hover {
-                    color: #2563eb;
+                    color: #7c3aed;
                     transform: translateX(-2px);
                 }
 
                 .notif-title-group {
                     display: flex;
                     align-items: center;
-                    gap: 0.55rem;
+                    gap: 0.45rem;
+                    min-width: 0;
                 }
 
                 .notif-main-heading {
-                    font-size: 1.05rem;
+                    font-size: 1.02rem;
                     font-weight: 650;
-                    letter-spacing: -0.01em;
-                    color: #111827;
+                    letter-spacing: -0.02em;
+                    color: #0f172a;
                     margin: 0;
+                    white-space: nowrap;
                 }
 
                 .notif-chip-badge {
                     display: inline-flex;
                     align-items: center;
-                    gap: 0.35rem;
-                    padding: 2px 7px;
-                    border-radius: 50px;
-                    font-size: 0.68rem;
-                    font-weight: 700;
-                    background: #e0e7ff;
-                    color: #3730a3;
+                    gap: 0.3rem;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    font-size: 0.66rem;
+                    font-weight: 600;
+                    background: #ede9fe;
+                    color: #5b21b6;
+                    border: 1px solid rgba(124, 58, 237, 0.16);
+                    white-space: nowrap;
+                    flex-shrink: 0;
                 }
 
                 .notif-header-actions {
                     display: flex;
                     align-items: center;
-                    gap: 0.45rem;
+                    gap: 0.38rem;
+                    flex-wrap: nowrap;
+                    flex-shrink: 0;
                 }
 
                 .notif-btn-action {
-                    height: 32px;
-                    padding: 0 0.85rem;
-                    border-radius: 6px;
-                    font-size: 0.76rem;
-                    font-weight: 600;
-                    border: 1px solid rgba(0, 0, 0, 0.1);
-                    background: #ffffff;
+                    height: 31px;
+                    padding: 0 0.78rem;
+                    border-radius: 999px;
+                    font-size: 0.73rem;
+                    font-weight: 550;
+                    border: 1px solid rgba(124, 58, 237, 0.14);
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
                     color: #334155;
                     cursor: pointer;
                     display: inline-flex;
                     align-items: center;
-                    gap: 0.35rem;
-                    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+                    justify-content: center;
+                    gap: 0.32rem;
+                    white-space: nowrap;
+                    flex-shrink: 0;
+                    box-shadow: 0 2px 6px rgba(124, 58, 237, 0.06), inset 0 1px 0 #ffffff;
+                    touch-action: manipulation;
                     transition: all 0.15s ease;
                 }
 
                 .notif-btn-action:hover {
-                    background: #f8fafc;
-                    border-color: #cbd5e1;
+                    border-color: rgba(124, 58, 237, 0.3);
+                    color: #5b21b6;
+                }
+
+                .notif-btn-action.sound-active {
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+                    color: #6d28d9;
+                    border-color: rgba(124, 58, 237, 0.24);
                 }
 
                 .notif-btn-action.danger:hover {
@@ -853,7 +963,7 @@ const Notifications = () => {
                     align-items: center;
                     gap: 0.4rem;
                     overflow-x: auto;
-                    padding-bottom: 0.2rem;
+                    padding: 0.2rem 0;
                     scrollbar-width: none;
                 }
 
@@ -861,10 +971,10 @@ const Notifications = () => {
                     display: none;
                 }
 
-                /* ── Desktop 2-Column Workspace (Sidebar + 1-Col Feed) ── */
+                /* ── Desktop 2-Column Workspace (Recessed Violet Depth Sidebar + Layered Feed) ── */
                 .notif-workspace-grid {
                     display: grid;
-                    grid-template-columns: 240px minmax(0, 1fr);
+                    grid-template-columns: 248px minmax(0, 1fr);
                     gap: 1.25rem;
                     align-items: start;
                     width: 100%;
@@ -872,25 +982,26 @@ const Notifications = () => {
 
                 .notif-sidebar {
                     position: sticky;
-                    top: 76px;
-                    background: #ffffff;
-                    border-radius: 14px;
-                    border: 1px solid #e2e8f0;
-                    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-                    padding: 0.65rem;
+                    top: 68px;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                    border-radius: 20px;
+                    border: 1.5px solid rgba(124, 58, 237, 0.16);
+                    box-shadow: inset 0 5px 12px rgba(124, 58, 237, 0.09), inset 0 -5px 12px rgba(255, 255, 255, 0.85), 0 8px 22px -12px rgba(124, 58, 237, 0.15);
+                    padding: 0.7rem;
                     display: flex;
                     flex-direction: column;
-                    gap: 0.25rem;
+                    gap: 0.28rem;
                 }
 
                 .notif-sidebar-heading {
                     font-size: 0.68rem;
-                    font-weight: 800;
+                    font-weight: 650;
                     text-transform: uppercase;
                     letter-spacing: 0.06em;
-                    color: #94a3b8;
-                    padding: 0.3rem 0.65rem 0.45rem;
+                    color: #6d28d9;
+                    padding: 0.25rem 0.65rem 0.4rem;
                     margin: 0;
+                    opacity: 0.8;
                 }
 
                 .notif-sidebar-item {
@@ -899,27 +1010,29 @@ const Notifications = () => {
                     align-items: center;
                     justify-content: space-between;
                     gap: 0.5rem;
-                    padding: 0.55rem 0.7rem;
-                    border-radius: 9px;
-                    border: 1px solid transparent;
-                    background: transparent;
-                    color: #475569;
-                    font-size: 0.82rem;
-                    font-weight: 600;
+                    padding: 0.56rem 0.75rem;
+                    border-radius: 12px;
+                    border: 1px solid rgba(124, 58, 237, 0.08);
+                    background: rgba(255, 255, 255, 0.72);
+                    color: #334155;
+                    font-size: 0.8rem;
+                    font-weight: 550;
                     cursor: pointer;
                     transition: all 0.16s ease;
                     text-align: left;
                 }
 
                 .notif-sidebar-item:hover {
-                    background: #f8fafc;
-                    color: #0f172a;
+                    background: #ffffff;
+                    color: #4c1d95;
+                    border-color: rgba(124, 58, 237, 0.2);
                 }
 
                 .notif-sidebar-item.active {
-                    background: #1e293b;
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
                     color: #ffffff;
-                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+                    border-color: rgba(255, 255, 255, 0.2);
+                    box-shadow: 0 5px 14px -4px rgba(124, 58, 237, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.24);
                 }
 
                 .notif-sidebar-item-left {
@@ -931,15 +1044,15 @@ const Notifications = () => {
 
                 .notif-sidebar-count {
                     font-size: 0.68rem;
-                    font-weight: 700;
+                    font-weight: 650;
                     padding: 1px 7px;
                     border-radius: 999px;
-                    background: #f1f5f9;
-                    color: #475569;
+                    background: #ede9fe;
+                    color: #5b21b6;
                 }
 
                 .notif-sidebar-item.active .notif-sidebar-count {
-                    background: rgba(255, 255, 255, 0.18);
+                    background: rgba(255, 255, 255, 0.22);
                     color: #ffffff;
                 }
 
@@ -952,42 +1065,43 @@ const Notifications = () => {
                     display: inline-flex;
                     align-items: center;
                     gap: 0.4rem;
-                    padding: 0.35rem 0.8rem;
-                    border-radius: 20px;
+                    padding: 0.38rem 0.82rem;
+                    border-radius: 999px;
                     font-size: 0.74rem;
-                    font-weight: 600;
-                    border: 1px solid rgba(0, 0, 0, 0.08);
-                    background: #ffffff;
-                    color: #64748b;
+                    font-weight: 550;
+                    border: 1px solid rgba(124, 58, 237, 0.14);
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    color: #475569;
                     cursor: pointer;
                     white-space: nowrap;
-                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+                    box-shadow: 0 2px 6px rgba(124, 58, 237, 0.05), inset 0 1px 0 #ffffff;
                     transition: all 0.15s ease;
                     flex-shrink: 0;
                 }
 
                 .notif-filter-tab:hover {
-                    color: #1e293b;
-                    border-color: #94a3b8;
+                    color: #4c1d95;
+                    border-color: rgba(124, 58, 237, 0.3);
                 }
 
                 .notif-filter-tab.active {
-                    background: #1e293b;
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
                     color: #ffffff;
-                    border-color: #1e293b;
+                    border-color: rgba(255, 255, 255, 0.2);
+                    box-shadow: 0 4px 12px -3px rgba(124, 58, 237, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22);
                 }
 
                 .notif-filter-count {
                     font-size: 0.65rem;
-                    font-weight: 700;
+                    font-weight: 650;
                     padding: 1px 6px;
                     border-radius: 12px;
-                    background: rgba(0, 0, 0, 0.06);
-                    color: #475569;
+                    background: #ede9fe;
+                    color: #5b21b6;
                 }
 
                 .notif-filter-tab.active .notif-filter-count {
-                    background: rgba(255, 255, 255, 0.2);
+                    background: rgba(255, 255, 255, 0.22);
                     color: #ffffff;
                 }
 
@@ -996,46 +1110,47 @@ const Notifications = () => {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    margin: 0 0.2rem 0.45rem;
+                    margin: 0 0.25rem 0.45rem;
                 }
 
                 .notif-group-block + .notif-group-block {
-                    margin-top: 1.1rem;
+                    margin-top: 1.15rem;
                 }
 
                 .notif-group-title {
-                    font-size: 0.72rem;
-                    font-weight: 750;
+                    font-size: 0.7rem;
+                    font-weight: 650;
                     text-transform: uppercase;
                     letter-spacing: 0.06em;
-                    color: #64748b;
+                    color: #6d28d9;
+                    opacity: 0.85;
                     margin: 0;
                 }
 
-                /* ── Connected Single-Column Message Container (Zero Gap) ── */
+                /* ── Layered Depth Notification Feed Container (Square Corners) ── */
                 .notif-list-container {
                     display: flex;
                     flex-direction: column;
                     gap: 0;
-                    background: #ffffff;
-                    border-radius: 12px;
-                    border: 1px solid #e2e8f0;
-                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+                    background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+                    border-radius: 0;
+                    border: 1px solid rgba(124, 58, 237, 0.14);
+                    box-shadow: 0 10px 24px -14px rgba(124, 58, 237, 0.14), inset 0 1px 0 #ffffff;
                     overflow: hidden;
                 }
 
                 .notif-empty-state {
-                    background: #ffffff;
-                    border-radius: 12px;
-                    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
-                    border: 1px solid #e2e8f0;
+                    background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #f3e8ff 100%);
+                    border-radius: 20px;
+                    border: 1.5px solid rgba(124, 58, 237, 0.16);
+                    box-shadow: inset 0 5px 14px rgba(124, 58, 237, 0.09), inset 0 -5px 14px rgba(255, 255, 255, 0.88), 0 10px 24px -14px rgba(124, 58, 237, 0.14);
                 }
 
                 /* ── Individual Card Shell (Flush inside group list, Swipe-Left + Hold-Select) ── */
                 .notif-card-shell {
                     position: relative;
-                    background: #ffffff;
-                    border-bottom: 1px solid #f1f5f9;
+                    background: transparent;
+                    border-bottom: 1px solid rgba(124, 58, 237, 0.08);
                     overflow: hidden;
                     transition: background 0.16s ease;
                 }
@@ -1093,19 +1208,19 @@ const Notifications = () => {
                 }
 
                 .notif-card-foreground:hover {
-                    background: #fafbfc;
+                    background: rgba(124, 58, 237, 0.03);
                 }
 
                 .notif-card-foreground.unread {
-                    background: #f8faff;
+                    background: #f5f3ff;
                 }
 
                 .notif-card-foreground.selected {
-                    background: #eff6ff;
+                    background: #ede9fe;
                 }
 
                 .notif-card-foreground.is-holding {
-                    background: #dbeafe;
+                    background: #ddd6fe;
                 }
 
                 .notif-card-foreground.is-dragging {
@@ -1115,12 +1230,14 @@ const Notifications = () => {
                 .notif-row-main {
                     display: flex;
                     align-items: center;
-                    padding: 0.85rem 1rem;
+                    min-height: 68px;
+                    padding: 0.95rem 1.05rem;
                     gap: 0.85rem;
                     cursor: pointer;
                     user-select: none;
                     -webkit-user-select: none;
                     -webkit-touch-callout: none;
+                    box-sizing: border-box;
                 }
 
                 .notif-hold-pill {
@@ -1167,10 +1284,10 @@ const Notifications = () => {
 
                 /* ── Checkbox (Identical to Flipkart screenshot) ── */
                 .notif-checkbox-box {
-                    width: 20px;
-                    height: 20px;
-                    border-radius: 4px;
-                    border: 1.8px solid #cbd5e1;
+                    width: 19px;
+                    height: 19px;
+                    border-radius: 6px;
+                    border: 1.6px solid #cbd5e1;
                     background: #ffffff;
                     display: flex;
                     align-items: center;
@@ -1181,8 +1298,8 @@ const Notifications = () => {
                 }
 
                 .notif-checkbox-box.checked {
-                    background: #2563eb;
-                    border-color: #2563eb;
+                    background: #7c3aed;
+                    border-color: #7c3aed;
                     color: #ffffff;
                 }
 
@@ -1218,9 +1335,9 @@ const Notifications = () => {
                 }
 
                 .notif-row-title {
-                    font-size: 0.92rem;
-                    font-weight: 600;
-                    color: #111827;
+                    font-size: 0.85rem;
+                    font-weight: 550;
+                    color: #0f172a;
                     margin: 0;
                     line-height: 1.3;
                     white-space: nowrap;
@@ -1229,7 +1346,7 @@ const Notifications = () => {
                 }
 
                 .notif-row-subtitle {
-                    font-size: 0.82rem;
+                    font-size: 0.76rem;
                     color: #64748b;
                     margin: 0;
                     line-height: 1.35;
@@ -1242,7 +1359,7 @@ const Notifications = () => {
                     width: 7px;
                     height: 7px;
                     border-radius: 50%;
-                    background: #2563eb;
+                    background: #7c3aed;
                     flex-shrink: 0;
                 }
 
@@ -1360,13 +1477,13 @@ const Notifications = () => {
                 }
 
                 .notif-action-btn-sm.primary {
-                    background: #2563eb;
+                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
                     color: #ffffff;
-                    border-color: #2563eb;
+                    border-color: #7c3aed;
                 }
 
                 .notif-action-btn-sm.primary:hover {
-                    background: #1d4ed8;
+                    background: #6d28d9;
                 }
 
                 .notif-action-btn-sm.danger {
@@ -1378,33 +1495,35 @@ const Notifications = () => {
                     border-color: #fca5a5;
                 }
 
-                /* ── Floating Batch Bottom Bar ── */
+                /* ── Floating Batch Bottom Bar (Light Violet Depth UI) ── */
                 .notif-batch-bar {
                     position: fixed;
-                    bottom: 24px;
+                    bottom: 16px;
                     left: 50%;
                     transform: translateX(-50%);
-                    z-index: 9999;
-                    background: #0f172a;
-                    color: #ffffff;
-                    padding: 8px 16px;
-                    border-radius: 50px;
+                    z-index: 25000;
+                    min-height: 54px;
+                    background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(245, 243, 255, 0.96) 100%);
+                    backdrop-filter: blur(18px);
+                    -webkit-backdrop-filter: blur(18px);
+                    border: 1.5px solid rgba(124, 58, 237, 0.24);
+                    color: #0f172a;
+                    padding: 10px 14px;
+                    border-radius: 999px;
                     display: flex;
                     align-items: center;
-                    gap: 12px;
-                    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
-                    width: calc(100% - 32px);
+                    gap: 10px;
+                    box-shadow: 0 16px 38px -8px rgba(124, 58, 237, 0.24), 0 4px 12px rgba(15, 23, 42, 0.08), inset 0 1px 0 #ffffff;
+                    width: calc(100% - 24px);
                     max-width: 480px;
                     justify-content: space-between;
+                    box-sizing: border-box;
                 }
 
                 @media (max-width: 900px) {
-                    .notif-header-top-row {
-                        margin-bottom: 0.65rem;
-                    }
-
                     .notif-filters-track {
                         display: flex;
+                        margin-bottom: 0.8rem;
                     }
 
                     .notif-workspace-grid {
@@ -1419,25 +1538,39 @@ const Notifications = () => {
 
                 @media (max-width: 640px) {
                     .notif-page-root {
-                        padding: 0 0.65rem 6rem;
+                        padding: 0 0.75rem 5.25rem;
                     }
 
                     .notif-sticky-header {
-                        margin: 0 -0.65rem 0.9rem;
-                        padding: 0.75rem 0.65rem 0.55rem;
+                        margin: 0 -0.75rem 0.65rem;
+                        padding: 0.72rem 0.75rem;
                     }
 
-                    .notif-header-top-row {
-                        margin-bottom: 0.55rem;
+                    .notif-btn-action {
+                        height: 30px;
+                        padding: 0 0.66rem;
+                        font-size: 0.71rem;
+                    }
+
+                    .notif-filters-track {
+                        margin: 0 -0.75rem 0.75rem;
+                        padding: 0.2rem 0.75rem;
+                    }
+
+                    .notif-list-container {
+                        margin: 0 -0.75rem;
+                        border-left: none;
+                        border-right: none;
                     }
 
                     .notif-row-main {
-                        padding: 0.8rem 0.85rem;
+                        min-height: 66px;
+                        padding: 0.9rem 0.9rem;
                         gap: 0.75rem;
                     }
 
                     .notif-expanded-body {
-                        padding: 0 0.85rem 0.85rem calc(0.85rem + 20px + 0.75rem);
+                        padding: 0 0.85rem 0.85rem calc(0.85rem + 20px + 0.72rem);
                     }
 
                     .hide-on-mobile {
@@ -1479,70 +1612,70 @@ const Notifications = () => {
                                     className="notif-btn-action"
                                     title="Mark all notifications as read"
                                 >
-                                    <CheckCheck size={14} color="#2563eb" />
+                                    <CheckCheck size={14} color="#7c3aed" />
                                     <span className="hide-on-mobile">Mark Read</span>
                                 </button>
                             )}
 
                             {notifications.length > 0 && (
                                 <>
-                                    {selectedNotifs.length > 0 && (
+                                    {selectedNotifs.length > 0 ? (
                                         <button
                                             onClick={() => setSelectedNotifs([])}
                                             className="notif-btn-action"
-                                            title="Deselect all"
+                                            title="Cancel selection"
                                         >
                                             <X size={13} />
-                                            <span>Deselect</span>
+                                            <span>Cancel</span>
                                         </button>
-                                    )}
+                                    ) : (
+                                        <>
+                                            <button
+                                                onClick={selectAllNotifs}
+                                                className="notif-btn-action"
+                                            >
+                                                <span>Select All</span>
+                                            </button>
 
-                                    {selectedNotifs.length < filteredNotifications.length && (
-                                        <button
-                                            onClick={selectAllNotifs}
-                                            className="notif-btn-action"
-                                        >
-                                            <span>Select All</span>
-                                        </button>
+                                            <button
+                                                onClick={() => setShowClearModal(true)}
+                                                className="notif-btn-action danger"
+                                                title="Clear all notifications"
+                                            >
+                                                <Trash2 size={13} />
+                                                <span className="hide-on-mobile">Clear</span>
+                                            </button>
+                                        </>
                                     )}
-
-                                    <button
-                                        onClick={() => setShowClearModal(true)}
-                                        className="notif-btn-action danger"
-                                        title="Clear all notifications"
-                                    >
-                                        <Trash2 size={13} />
-                                        <span className="hide-on-mobile">Clear</span>
-                                    </button>
                                 </>
                             )}
                         </div>
                     </div>
-
-                    {/* ── Filter Pills Track ── */}
-                    {notifications.length > 0 && (
-                        <div className="notif-filters-track">
-                            {filters.map(f => {
-                                const Icon = f.icon;
-                                const isActive = filter === f.id;
-                                return (
-                                    <button
-                                        key={f.id}
-                                        onClick={() => {
-                                            setFilter(f.id);
-                                            setSelectedNotifs([]);
-                                        }}
-                                        className={`notif-filter-tab ${isActive ? 'active' : ''}`}
-                                    >
-                                        {Icon && <Icon size={12} />}
-                                        <span>{f.label}</span>
-                                        <span className="notif-filter-count">{f.count}</span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
                 </div>
+
+                {/* ── Mobile/Tablet Filter Pills Track (Outside Header) ── */}
+                {notifications.length > 0 && (
+                    <div className="notif-filters-track">
+                        {filters.map(f => {
+                            const Icon = f.icon;
+                            const isActive = filter === f.id;
+                            return (
+                                <button
+                                    key={f.id}
+                                    onClick={() => {
+                                        setFilter(f.id);
+                                        setSelectedNotifs([]);
+                                    }}
+                                    className={`notif-filter-tab ${isActive ? 'active' : ''}`}
+                                >
+                                    {Icon && <Icon size={12} />}
+                                    <span>{f.label}</span>
+                                    <span className="notif-filter-count">{f.count}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
 
                 {/* ── Desktop 2-Column Workspace (Left Filters Sidebar + Right Single-Column Messages) ── */}
                 {notifications.length === 0 ? (
@@ -1635,7 +1768,12 @@ const Notifications = () => {
                                     <button
                                         onClick={() => setFilter('all')}
                                         className="notif-btn-action"
-                                        style={{ background: '#1e293b', color: '#ffffff', borderColor: '#1e293b' }}
+                                        style={{
+                                            background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                                            color: '#ffffff',
+                                            borderColor: 'rgba(255, 255, 255, 0.2)',
+                                            boxShadow: '0 4px 12px rgba(124, 58, 237, 0.35)'
+                                        }}
                                     >
                                         View All Notifications
                                     </button>
@@ -1695,66 +1833,73 @@ const Notifications = () => {
                 )}
             </div>
 
-            {/* ── Undo Toast Portal ── */}
+            {/* ── Undo Toast Portal (Light Violet Depth UI) ── */}
             {undoNotif && createPortal(
                 <div
                     className="notif-undo-toast"
                     onClick={handleUndo}
                     style={{
                         position: 'fixed',
-                        bottom: '90px',
+                        bottom: '84px',
                         left: '50%',
                         transform: 'translateX(-50%)',
-                        zIndex: 10000,
-                        background: '#0f172a',
-                        color: 'white',
-                        padding: '0.65rem 1.15rem',
-                        borderRadius: '50px',
+                        zIndex: 25000,
+                        minHeight: '52px',
+                        background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(245, 243, 255, 0.96) 100%)',
+                        backdropFilter: 'blur(18px)',
+                        WebkitBackdropFilter: 'blur(18px)',
+                        border: '1.5px solid rgba(124, 58, 237, 0.24)',
+                        color: '#0f172a',
+                        padding: '0.7rem 1rem 0.7rem 1.1rem',
+                        borderRadius: '999px',
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '1.25rem',
-                        boxShadow: '0 16px 36px rgba(0, 0, 0, 0.4)',
-                        minWidth: '280px',
+                        gap: '1.1rem',
+                        boxShadow: '0 16px 36px -8px rgba(124, 58, 237, 0.24), 0 4px 12px rgba(15, 23, 42, 0.08), inset 0 1px 0 #ffffff',
+                        minWidth: '286px',
                         justifyContent: 'space-between',
-                        cursor: 'pointer'
+                        cursor: 'pointer',
+                        boxSizing: 'border-box'
                     }}
                 >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                        <div style={{ position: 'relative', width: '20px', height: '20px' }}>
-                            <svg style={{ transform: 'rotate(-90deg)', width: '20px', height: '20px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+                        <div style={{ position: 'relative', width: '22px', height: '22px' }}>
+                            <svg style={{ transform: 'rotate(-90deg)', width: '22px', height: '22px' }}>
                                 <circle
-                                    cx="10"
-                                    cy="10"
+                                    cx="11"
+                                    cy="11"
                                     r="8"
-                                    stroke="rgba(255,255,255,0.2)"
-                                    strokeWidth="2"
+                                    stroke="rgba(124, 58, 237, 0.16)"
+                                    strokeWidth="2.2"
                                     fill="none"
                                 />
                                 <circle
-                                    cx="10"
-                                    cy="10"
+                                    cx="11"
+                                    cy="11"
                                     r="8"
-                                    stroke="#10b981"
-                                    strokeWidth="2"
+                                    stroke="#7c3aed"
+                                    strokeWidth="2.2"
                                     fill="none"
                                     strokeDasharray="50.265"
                                     style={{ animation: 'notifCountdown 6s linear forwards' }}
                                 />
                             </svg>
-                            <Trash2 size={10} style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', color: '#10b981' }} />
+                            <Trash2 size={10} style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', color: '#7c3aed' }} />
                         </div>
-                        <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>Notification deleted</span>
+                        <span style={{ fontSize: '0.82rem', fontWeight: '600', color: '#0f172a' }}>Notification deleted</span>
                     </div>
                     <button
+                        type="button"
                         style={{
-                            background: 'rgba(255,255,255,0.14)',
-                            border: 'none',
-                            color: '#10b981',
-                            padding: '0.25rem 0.75rem',
-                            borderRadius: '50px',
-                            fontSize: '0.72rem',
-                            fontWeight: '700',
-                            cursor: 'pointer'
+                            background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                            border: '1px solid rgba(255, 255, 255, 0.22)',
+                            color: '#ffffff',
+                            padding: '0.35rem 0.9rem',
+                            borderRadius: '999px',
+                            fontSize: '0.74rem',
+                            fontWeight: '600',
+                            cursor: 'pointer',
+                            boxShadow: '0 4px 12px rgba(124, 58, 237, 0.3)'
                         }}
                     >
                         Undo
@@ -1766,58 +1911,64 @@ const Notifications = () => {
             {/* ── Floating Batch Selection Dock ── */}
             {selectedNotifs.length > 0 && (
                 <div className="notif-batch-bar">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
                             <div
                                 style={{
-                                    background: '#2563eb',
+                                    background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
                                     color: 'white',
-                                    fontSize: '0.74rem',
-                                    fontWeight: '800',
-                                    width: '22px',
-                                    height: '22px',
-                                    borderRadius: '4px',
+                                    fontSize: '0.73rem',
+                                    fontWeight: '700',
+                                    minWidth: '24px',
+                                    height: '24px',
+                                    padding: '0 7px',
+                                    borderRadius: '999px',
                                     display: 'flex',
                                     alignItems: 'center',
-                                    justifyContent: 'center'
+                                    justifyContent: 'center',
+                                    boxShadow: '0 3px 8px rgba(124, 58, 237, 0.28)'
                                 }}
                             >
                                 {selectedNotifs.length}
                             </div>
-                            <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>Selected</span>
+                            <span style={{ fontSize: '0.8rem', fontWeight: '600', color: '#0f172a', whiteSpace: 'nowrap' }}>Selected</span>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
                             <button
+                                type="button"
                                 onClick={selectAllNotifs}
                                 style={{
-                                    background: 'rgba(255, 255, 255, 0.12)',
-                                    border: 'none',
-                                    color: 'white',
+                                    background: '#ede9fe',
+                                    border: '1px solid rgba(124, 58, 237, 0.18)',
+                                    color: '#5b21b6',
                                     fontSize: '0.72rem',
                                     fontWeight: '600',
                                     cursor: 'pointer',
-                                    padding: '5px 10px',
-                                    borderRadius: '4px'
+                                    padding: '6px 11px',
+                                    borderRadius: '999px',
+                                    whiteSpace: 'nowrap'
                                 }}
                             >
-                                {selectedNotifs.length === filteredNotifications.length ? 'Deselect All' : 'Select All'}
+                                {selectedNotifs.length === filteredNotifications.length ? 'None' : 'All'}
                             </button>
 
                             {selectedNotifs.some(n => !n.read) && (
                                 <button
+                                    type="button"
                                     onClick={handleMarkMultipleRead}
                                     style={{
-                                        background: 'rgba(255, 255, 255, 0.16)',
-                                        border: 'none',
-                                        color: 'white',
+                                        background: '#ede9fe',
+                                        border: '1px solid rgba(124, 58, 237, 0.18)',
+                                        color: '#5b21b6',
                                         fontSize: '0.72rem',
                                         fontWeight: '600',
                                         cursor: 'pointer',
-                                        padding: '5px 10px',
-                                        borderRadius: '4px',
+                                        padding: '6px 11px',
+                                        borderRadius: '999px',
                                         display: 'flex',
                                         alignItems: 'center',
-                                        gap: '4px'
+                                        gap: '4px',
+                                        whiteSpace: 'nowrap'
                                     }}
                                 >
                                     <Check size={11} strokeWidth={3} />
@@ -1826,36 +1977,39 @@ const Notifications = () => {
                             )}
 
                             <button
+                                type="button"
                                 onClick={() => setShowMultiDeleteConfirm(true)}
                                 style={{
-                                    background: '#dc2626',
+                                    background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
                                     border: 'none',
                                     color: 'white',
                                     fontSize: '0.72rem',
-                                    fontWeight: '700',
+                                    fontWeight: '600',
                                     cursor: 'pointer',
-                                    padding: '5px 12px',
-                                    borderRadius: '4px',
+                                    padding: '6px 12px',
+                                    borderRadius: '999px',
                                     display: 'flex',
                                     alignItems: 'center',
-                                    gap: '5px'
+                                    gap: '4px',
+                                    whiteSpace: 'nowrap',
+                                    boxShadow: '0 4px 12px rgba(220, 38, 38, 0.26)'
                                 }}
                             >
-                                <Trash2 size={12} strokeWidth={2.4} />
+                                <Trash2 size={12} strokeWidth={2.2} />
                                 <span>Delete ({selectedNotifs.length})</span>
                             </button>
 
                             <button
                                 type="button"
                                 onClick={() => setSelectedNotifs([])}
-                                title="Deselect all"
-                                aria-label="Deselect all"
+                                title="Cancel selection"
+                                aria-label="Cancel selection"
                                 style={{
-                                    background: 'rgba(255, 255, 255, 0.14)',
+                                    background: 'rgba(15, 23, 42, 0.06)',
                                     border: 'none',
-                                    color: 'white',
-                                    width: '26px',
-                                    height: '26px',
+                                    color: '#475569',
+                                    width: '28px',
+                                    height: '28px',
                                     borderRadius: '50%',
                                     display: 'flex',
                                     alignItems: 'center',
@@ -1864,7 +2018,7 @@ const Notifications = () => {
                                     flexShrink: 0
                                 }}
                             >
-                                <X size={13} strokeWidth={2.5} />
+                                <X size={14} strokeWidth={2.4} />
                             </button>
                         </div>
                 </div>

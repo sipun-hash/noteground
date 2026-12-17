@@ -1,32 +1,31 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../services/firebase';
-import { collection, query, where, onSnapshot, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, getDocs, documentId } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
 import { MessageSquare, ChevronRight, Search, ChevronLeft, Inbox } from 'lucide-react';
 import Avatar from '../components/Avatar';
 import { usePersistentState } from '../hooks/usePersistentState';
 import { MessagesSkeleton, ChatRoomSkeleton } from '../components/Skeleton';
+import { createFastTouchNavProps } from '../utils/mobileNav';
+import { prefetchRoute } from '../routes/routeLoaders';
+import { cacheService } from '../services/cacheService';
 import SEO from '../components/SEO';
-
-const SOFT_UI = {
-    bg: '#f0f2f5',
-    card: '#f8f9fa',
-    shadowDark: '9px 9px 16px rgba(163, 177, 198, 0.4), -1px -1px 2px rgba(163, 177, 198, 0.1)',
-    shadowLight: '-9px -9px 16px rgba(255, 255, 255, 1)',
-    inset: 'inset 4px 4px 8px rgba(163, 177, 198, 0.3), inset -4px -4px 8px rgba(255, 255, 255, 1)',
-    pressed: 'inset 6px 6px 12px rgba(163, 177, 198, 0.5), inset -6px -6px 12px rgba(255, 255, 255, 1)',
-};
 
 const Messages = () => {
     const { currentUser } = useAuth();
-    const [rooms, setRooms] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const cachedRooms = currentUser ? cacheService.get(`messages_rooms:${currentUser.uid}`) : null;
+    const cachedUsers = currentUser ? cacheService.get(`messages_users:${currentUser.uid}`) : null;
+    const [rooms, setRooms] = useState(cachedRooms || []);
+    const [loading, setLoading] = useState(!cachedRooms);
     const [searchTerm, setSearchTerm] = usePersistentState('messages_search', '');
-    const [usersMap, setUsersMap] = useState({});
+    const [usersMap, setUsersMap] = useState(cachedUsers || {});
     const [activeFilter, setActiveFilter] = useState('all');
     const navigate = useNavigate();
+
+    useEffect(() => {
+        prefetchRoute('/chat/warm');
+    }, []);
 
     // For desktop device, hide message page and redirect directly to chat (since chat page already has the sidebar chat list)
     useEffect(() => {
@@ -48,11 +47,15 @@ const Messages = () => {
             for (let i = 0; i < missingUserIds.length; i += 10) {
                 const batch = missingUserIds.slice(i, i + 10);
                 try {
-                    const q = query(collection(db, 'users'), where('userId', 'in', batch));
+                    const q = query(collection(db, 'publicProfiles'), where(documentId(), 'in', batch));
                     const snap = await getDocs(q);
                     const newMap = {};
                     snap.docs.forEach(d => { newMap[d.id] = d.data(); });
-                    setUsersMap(prev => ({ ...prev, ...newMap }));
+                    setUsersMap(prev => {
+                        const merged = { ...prev, ...newMap };
+                        if (currentUser) cacheService.set(`messages_users:${currentUser.uid}`, merged, 5 * 60 * 1000);
+                        return merged;
+                    });
                 } catch (e) {
                     console.warn("Failed to fetch participant profile batch:", e);
                 }
@@ -95,6 +98,7 @@ const Messages = () => {
             });
             
             setRooms(roomsData);
+            if (currentUser) cacheService.set(`messages_rooms:${currentUser.uid}`, roomsData, 2 * 60 * 1000);
             setLoading(false);
         }, (error) => {
             console.error("Error fetching chat rooms:", error);
@@ -146,7 +150,7 @@ const Messages = () => {
 
     return (
         <div className="messages-wrapper">
-            <SEO title="My Messages – Noteground" description="Access your direct messages with classmates, discuss study guides, and organize group projects on Noteground." />
+            <SEO title="My Messages" description="Access your direct messages with classmates, discuss study guides, and organize group projects on Noteground." noindex={true} />
             <style>{`
                 .messages-wrapper {
                     width: 100%;
@@ -158,30 +162,50 @@ const Messages = () => {
                 .page-header-container {
                     position: sticky;
                     top: 0;
-                    background: rgba(240, 242, 245, 0.85);
+                    background: rgba(248, 250, 252, 0.94);
                     backdrop-filter: blur(12px);
                     -webkit-backdrop-filter: blur(12px);
                     z-index: 100;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    margin: 0 -2rem 1.25rem -2rem;
-                    border-bottom: 1px solid rgba(0,0,0,0.06);
-                    padding: 1.25rem 2rem 0.85rem 2rem;
+                    margin: 0 -2rem 0.95rem -2rem;
+                    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+                    padding: 0.9rem 2rem 0.72rem 2rem;
                 }
                 .messages-search-container {
                     position: relative;
-                    margin-bottom: 0.75rem;
+                    margin-bottom: 0.65rem;
                     width: 100%;
+                }
+                .messages-search-input {
+                    width: 100%;
+                    box-sizing: border-box;
+                    padding: 0.56rem 1rem 0.56rem 2.4rem !important;
+                    border-radius: 999px !important;
+                    background: #ffffff !important;
+                    border: 1px solid rgba(99, 102, 241, 0.16) !important;
+                    box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.1) !important;
+                    font-size: 0.8rem !important;
+                    font-weight: 450 !important;
+                    color: #0f172a !important;
+                }
+                .messages-search-input::placeholder {
+                    color: #94a3b8;
+                    font-weight: 400;
+                }
+                .messages-search-input:focus {
+                    border-color: rgba(99, 102, 241, 0.42) !important;
+                    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1) !important;
                 }
                 .page-header-left {
                     display: flex;
                     align-items: center;
-                    gap: 1rem;
+                    gap: 0.5rem;
                 }
                 .header-back-btn {
-                    width: 36px;
-                    height: 36px;
+                    width: 32px;
+                    height: 32px;
                     border-radius: 50%;
                     background: transparent;
                     border: none;
@@ -189,21 +213,19 @@ const Messages = () => {
                     align-items: center;
                     justify-content: center;
                     cursor: pointer;
-                    color: var(--text-main);
-                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+                    touch-action: manipulation;
+                    color: #334155;
+                    transition: transform 0.15s ease, color 0.15s ease;
                 }
                 .header-back-btn:hover {
-                    background: rgba(0,0,0,0.04);
+                    color: #0f172a;
                     transform: translateX(-2px);
                 }
-                .header-back-btn:active {
-                    background: rgba(0,0,0,0.08);
-                }
                 .header-page-title {
-                    font-size: 1.15rem;
-                    font-weight: 800;
-                    letter-spacing: -0.4px;
-                    color: var(--text-main);
+                    font-size: 0.98rem;
+                    font-weight: 600;
+                    letter-spacing: -0.02em;
+                    color: #0f172a;
                     margin: 0;
                     line-height: 1.2;
                 }
@@ -214,50 +236,53 @@ const Messages = () => {
                 .header-badge-capsule {
                     display: flex;
                     align-items: center;
-                    gap: 0.5rem;
-                    padding: 0.4rem 1rem;
-                    background: ${SOFT_UI.card};
-                    border-radius: 50px;
-                    border: 1px solid rgba(255,255,255,0.8);
-                    box-shadow: ${SOFT_UI.shadowDark}, ${SOFT_UI.shadowLight};
-                    font-size: 0.75rem;
-                    font-weight: 800;
-                    color: var(--text-main);
+                    gap: 0.35rem;
+                    padding: 0.28rem 0.72rem;
+                    background: #eef2ff;
+                    border-radius: 999px;
+                    border: 1px solid rgba(99, 102, 241, 0.16);
+                    font-size: 0.68rem;
+                    font-weight: 600;
+                    color: #4f46e5;
                 }
                 .messages-feed-section {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 1rem;
-                    width: 100%;
-                }
-                .messages-list-wrapper {
                     display: flex;
                     flex-direction: column;
                     gap: 0.65rem;
                     width: 100%;
                 }
+                .messages-list-wrapper {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.5rem;
+                    width: 100%;
+                }
                 .message-chat-item {
                     display: flex;
                     align-items: center;
-                    gap: 1.25rem;
-                    padding: 0.95rem 1.35rem;
-                    background: ${SOFT_UI.card};
-                    box-shadow: ${SOFT_UI.shadowDark}, ${SOFT_UI.shadowLight};
-                    border: 1px solid rgba(255,255,255,0.8);
-                    border-radius: 16px;
+                    gap: 0.8rem;
+                    padding: 0.72rem 0.9rem;
+                    background: #ffffff;
+                    box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.1);
+                    border: 1px solid rgba(15, 23, 42, 0.06);
+                    border-radius: 14px;
                     cursor: pointer;
-                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-                    --avatar-size: 52px;
+                    touch-action: manipulation;
+                    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+                    --avatar-size: 42px;
                     width: 100%;
                     box-sizing: border-box;
                 }
                 .message-chat-item:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 12px 12px 20px rgba(163, 177, 198, 0.5), -12px -12px 20px rgba(255, 255, 255, 1);
-                    background: white;
+                    border-color: rgba(99, 102, 241, 0.24);
+                    box-shadow: 0 8px 20px -10px rgba(79, 70, 229, 0.16);
+                }
+                .message-chat-item:active {
+                    transform: scale(0.99);
                 }
                 .message-chat-item-unread {
-                    border-left: 3px solid var(--primary);
+                    border-left: 3px solid #4f46e5;
+                    background: linear-gradient(135deg, #ffffff 0%, #f8faff 100%);
                 }
                 .message-chat-details {
                     flex: 1;
@@ -267,17 +292,22 @@ const Messages = () => {
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
-                    margin-bottom: 0.2rem;
+                    gap: 0.5rem;
+                    margin-bottom: 0.15rem;
                 }
                 .message-chat-name {
-                    font-weight: 800;
-                    font-size: 0.95rem;
-                    color: var(--text-main);
+                    font-weight: 600;
+                    font-size: 0.84rem;
+                    color: #0f172a;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
                 }
                 .message-chat-time {
-                    font-size: 0.72rem;
-                    color: var(--text-muted);
-                    font-weight: 700;
+                    font-size: 0.66rem;
+                    color: #94a3b8;
+                    font-weight: 500;
+                    flex-shrink: 0;
                 }
                 .message-chat-sub {
                     display: flex;
@@ -286,96 +316,105 @@ const Messages = () => {
                     gap: 0.5rem;
                 }
                 .message-chat-last {
-                    font-size: 0.8rem;
-                    color: var(--text-muted);
-                    font-weight: 500;
+                    font-size: 0.74rem;
+                    color: #64748b;
+                    font-weight: 400;
                     margin: 0;
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
                 }
                 .message-chat-last-unread {
-                    color: var(--text-main);
-                    font-weight: 700;
+                    color: #0f172a;
+                    font-weight: 550;
                 }
                 .message-chat-arrow {
                     flex-shrink: 0;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 50%;
-                    background: transparent;
-                    transition: all 0.2s ease;
+                    width: 22px;
+                    height: 22px;
+                    color: #94a3b8;
+                    transition: transform 0.16s ease, color 0.16s ease;
                 }
                 .message-chat-item:hover .message-chat-arrow {
-                    background: rgba(0,0,0,0.04);
-                    transform: translateX(4px);
+                    color: #4f46e5;
+                    transform: translateX(2px);
                 }
                 .filter-chips-container {
                     display: flex;
-                    gap: 0.5rem;
-                    margin-bottom: 0.75rem;
-                    border-bottom: 1px solid rgba(0,0,0,0.06);
-                    padding-bottom: 0.5rem;
+                    gap: 0.45rem;
+                    margin-bottom: 0.35rem;
+                    padding: 0;
+                    background: transparent;
+                    border: none;
                 }
                 .chip-btn {
-                    display: flex;
+                    display: inline-flex;
                     align-items: center;
-                    gap: 0.4rem;
-                    padding: 0.5rem 0.9rem;
-                    border-radius: 50px;
-                    border: 1px solid rgba(0,0,0,0.06);
-                    background: ${SOFT_UI.card};
-                    font-size: 0.75rem;
-                    font-weight: 800;
-                    color: var(--text-main);
+                    gap: 0.35rem;
+                    padding: 0.36rem 0.8rem;
+                    border-radius: 999px;
+                    border: 1px solid rgba(15, 23, 42, 0.08);
+                    background: #ffffff;
+                    font-size: 0.71rem;
+                    font-weight: 550;
+                    color: #475569;
                     white-space: nowrap;
                     cursor: pointer;
-                    transition: all 0.2s ease;
+                    touch-action: manipulation;
+                    transition: all 0.16s ease;
                 }
                 .chip-btn-active {
-                    background: var(--primary) !important;
-                    color: white !important;
-                    border-color: var(--primary) !important;
+                    background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%) !important;
+                    color: #ffffff !important;
+                    border-color: transparent !important;
+                    box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.35);
+                }
+                .messages-empty-card {
+                    width: 100%;
+                    box-sizing: border-box;
+                    padding: 3rem 1.25rem;
+                    text-align: center;
+                    background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.07);
+                    box-shadow: 0 8px 22px -12px rgba(15, 23, 42, 0.1);
+                    border-radius: 18px;
                 }
 
                 @media (max-width: 991px) {
                     .page-header-container {
                         position: sticky;
                         top: 0;
-                        background: rgba(240, 242, 245, 0.85);
-                        backdrop-filter: blur(12px);
-                        -webkit-backdrop-filter: blur(12px);
+                        background: rgba(248, 250, 252, 0.96);
+                        backdrop-filter: none;
+                        -webkit-backdrop-filter: none;
                         z-index: 10;
-                        margin: 0 -0.5rem 0.5rem -0.5rem;
-                        padding: 0.75rem 0.5rem 0.5rem;
-                        border-bottom: none;
+                        margin: 0 -0.65rem 0.55rem -0.65rem;
+                        padding: 0.65rem 0.65rem 0.5rem;
+                        border-bottom: 1px solid rgba(15, 23, 42, 0.05);
                     }
                     .messages-search-container {
-                        margin-bottom: 0.4rem;
+                        margin-bottom: 0.25rem;
                     }
                     .header-page-title {
-                        font-size: 1rem;
+                        font-size: 0.94rem;
                     }
                     .messages-wrapper {
-                        padding: 0px 0.5rem 5rem;
+                        padding: 0 0.65rem 5rem;
                         max-width: 100%;
                     }
                     .message-chat-item {
-                        padding: 0.75rem 0.75rem 0.75rem 0.65rem;
-                        gap: 0.75rem;
-                        border-radius: 12px;
-                        --avatar-size: 42px;
+                        padding: 0.65rem 0.75rem;
+                        gap: 0.7rem;
+                        border-radius: 13px;
+                        --avatar-size: 40px;
                     }
                     .filter-chips-container {
-                        position: sticky;
-                        top: 48px;
-                        background: var(--bg-main, white);
-                        z-index: 9;
-                        padding: 0.25rem 0.5rem 0.5rem;
-                        margin-bottom: 0.5rem;
+                        background: transparent;
+                        padding: 0.1rem 0 0.35rem;
+                        margin-bottom: 0.2rem;
                     }
                 }
             `}</style>
@@ -390,7 +429,7 @@ const Messages = () => {
                 </div>
                 <div className="page-header-right">
                     <div className="header-badge-capsule">
-                        <MessageSquare size={14} color="var(--primary)" />
+                        <MessageSquare size={12} />
                         <span>{unreadCount > 0 ? `${unreadCount} Unread` : `${totalCount} Active`}</span>
                     </div>
                 </div>
@@ -400,14 +439,13 @@ const Messages = () => {
             <div className="messages-feed-section">
                 {/* Search Bar */}
                 <div className="messages-search-container">
-                    <Search size={18} style={{ position: 'absolute', left: '1.2rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+                    <Search size={15} style={{ position: 'absolute', left: '0.95rem', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', pointerEvents: 'none' }} />
                     <input
                         type="text"
                         placeholder="Search chats..."
-                        className="soft-input"
+                        className="soft-input messages-search-input"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
-                        style={{ paddingLeft: '3.2rem', borderRadius: '14px', width: '100%', boxSizing: 'border-box' }}
                     />
                 </div>
 
@@ -417,100 +455,108 @@ const Messages = () => {
                         onClick={() => setActiveFilter('all')} 
                         className={`chip-btn ${activeFilter === 'all' ? 'chip-btn-active' : ''}`}
                     >
-                        <MessageSquare size={14} />
+                        <MessageSquare size={13} />
                         <span>All Chats</span>
-                        <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>({totalCount})</span>
+                        <span style={{ fontSize: '0.64rem', opacity: 0.8 }}>({totalCount})</span>
                     </button>
                     <button 
                         onClick={() => setActiveFilter('unread')} 
                         className={`chip-btn ${activeFilter === 'unread' ? 'chip-btn-active' : ''}`}
                     >
-                        <Inbox size={14} />
+                        <Inbox size={13} />
                         <span>Unread</span>
-                        <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>({unreadCount})</span>
+                        <span style={{ fontSize: '0.64rem', opacity: 0.8 }}>({unreadCount})</span>
                     </button>
                 </div>
 
                 <div className="messages-list-wrapper">
-                    <AnimatePresence mode="popLayout">
-                        {filteredRooms.length > 0 ? (
-                            filteredRooms.map((room) => {
-                                const otherUserId = room.members.find(id => id !== currentUser.uid);
-                                const realOtherUser = usersMap[otherUserId];
-                                const cachedOtherUser = room.membersData?.[otherUserId] || { name: 'Student' };
-                                const otherUser = realOtherUser || cachedOtherUser;
-                                const isUnread = room.unreadCount?.[currentUser.uid] > 0;
+                    {filteredRooms.length > 0 ? (
+                        filteredRooms.map((room) => {
+                            const otherUserId = room.members.find(id => id !== currentUser.uid);
+                            const realOtherUser = usersMap[otherUserId];
+                            const cachedOtherUser = room.membersData?.[otherUserId] || { name: 'Student' };
+                            const otherUser = realOtherUser || cachedOtherUser;
+                            const isUnread = room.unreadCount?.[currentUser.uid] > 0;
+                            const openRoom = () => {
+                                cacheService.set(`chat_room_meta:${room.id}`, { otherUser, room }, 2 * 60 * 1000);
+                                navigate(`/chat/${room.id}`, { state: { otherUser, room } });
+                            };
+                            const touchNavProps = createFastTouchNavProps(navigate, `/chat/${room.id}`, openRoom);
 
-                                return (
-                                    <motion.div
-                                        key={room.id}
-                                        layout
-                                        initial={{ opacity: 0 }}
-                                        animate={{ opacity: 1 }}
-                                        exit={{ opacity: 0 }}
-                                        style={{ width: '100%', minWidth: 0 }}
-                                    >
-                                        <div
-                                            onClick={() => navigate(`/chat/${room.id}`)}
-                                            className={`message-chat-item ${isUnread ? 'message-chat-item-unread' : ''}`}
-                                        >
-                                            <Avatar 
-                                                src={otherUser.photo || otherUser.photoURL} 
-                                                name={otherUser.name} 
-                                                status={isUnread ? 'unread' : null}
-                                                showBadge={isUnread}
-                                                size="var(--avatar-size, 52px)"
-                                            />
+                            return (
+                                <div
+                                    key={room.id}
+                                    role="button"
+                                    tabIndex={0}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            openRoom();
+                                        }
+                                    }}
+                                    {...touchNavProps}
+                                    onPointerUp={(e) => {
+                                        cacheService.set(`chat_room_meta:${room.id}`, { otherUser, room }, 2 * 60 * 1000);
+                                        touchNavProps.onPointerUp(e);
+                                    }}
+                                    className={`message-chat-item ${isUnread ? 'message-chat-item-unread' : ''}`}
+                                >
+                                    <Avatar 
+                                        src={otherUser.photo || otherUser.photoURL} 
+                                        name={otherUser.name} 
+                                        status={isUnread ? 'unread' : null}
+                                        showBadge={isUnread}
+                                        flat={true}
+                                        size="var(--avatar-size, 42px)"
+                                    />
 
-                                            <div className="message-chat-details">
-                                                <div className="message-chat-header">
-                                                    <span className="message-chat-name">
-                                                        {otherUser.name}
-                                                    </span>
-                                                    <span className="message-chat-time">
-                                                        {formatTime(room.lastMessageAt)}
-                                                    </span>
-                                                </div>
-                                                <div className="message-chat-sub">
-                                                    <p className={`message-chat-last ${isUnread ? 'message-chat-last-unread' : ''}`}>
-                                                        {room.lastSenderId === currentUser.uid ? 'You: ' : ''}{room.lastMessage || 'Sent a message'}
-                                                    </p>
-                                                    {isUnread && (
-                                                        <span style={{
-                                                            background: 'var(--primary)',
-                                                            color: 'white',
-                                                            borderRadius: '50px',
-                                                            padding: '2px 6px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: '900',
-                                                            minWidth: '18px',
-                                                            textAlign: 'center'
-                                                        }}>
-                                                            {room.unreadCount[currentUser.uid]}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            </div>
-
-                                            <div className="message-chat-arrow">
-                                                <ChevronRight size={16} color="var(--text-muted)" />
-                                            </div>
+                                    <div className="message-chat-details">
+                                        <div className="message-chat-header">
+                                            <span className="message-chat-name">
+                                                {otherUser.name}
+                                            </span>
+                                            <span className="message-chat-time">
+                                                {formatTime(room.lastMessageAt)}
+                                            </span>
                                         </div>
-                                    </motion.div>
-                                );
-                            })
-                        ) : (
-                            <div style={{ width: '100%', boxSizing: 'border-box', padding: '4.5rem 1.5rem', textAlign: 'center', background: SOFT_UI.card, boxShadow: `${SOFT_UI.shadowDark}, ${SOFT_UI.shadowLight}`, border: '1px solid rgba(255,255,255,0.8)', borderRadius: '20px' }}>
-                                <div style={{ width: '64px', height: '64px', borderRadius: '50%', background: 'var(--bg-main)', boxShadow: 'var(--shadow-inset)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem' }}>
-                                    <MessageSquare size={32} color="var(--text-muted)" opacity={0.3} />
+                                        <div className="message-chat-sub">
+                                            <p className={`message-chat-last ${isUnread ? 'message-chat-last-unread' : ''}`}>
+                                                {room.lastSenderId === currentUser.uid ? 'You: ' : ''}{room.lastMessage || 'Sent a message'}
+                                            </p>
+                                            {isUnread && (
+                                                <span style={{
+                                                    background: '#4f46e5',
+                                                    color: 'white',
+                                                    borderRadius: '999px',
+                                                    padding: '1px 6px',
+                                                    fontSize: '0.6rem',
+                                                    fontWeight: '650',
+                                                    minWidth: '17px',
+                                                    textAlign: 'center'
+                                                }}>
+                                                    {room.unreadCount[currentUser.uid]}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div className="message-chat-arrow">
+                                        <ChevronRight size={15} />
+                                    </div>
                                 </div>
-                                <h3 style={{ fontWeight: '800', marginBottom: '0.5rem', color: 'var(--text-main)' }}>No messages found</h3>
-                                <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', maxWidth: '320px', margin: '0 auto' }}>
-                                    {searchTerm ? 'Try searching for a different user name.' : "Start a conversation by clicking 'Chat with Uploader' on any note."}
-                                </p>
+                            );
+                        })
+                    ) : (
+                        <div className="messages-empty-card">
+                            <div style={{ width: '48px', height: '48px', borderRadius: '50%', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 0.9rem' }}>
+                                <MessageSquare size={22} color="#94a3b8" />
                             </div>
-                        )}
-                    </AnimatePresence>
+                            <h3 style={{ fontWeight: '600', fontSize: '0.92rem', marginBottom: '0.35rem', color: '#0f172a' }}>No messages found</h3>
+                            <p style={{ fontSize: '0.76rem', color: '#64748b', maxWidth: '300px', margin: '0 auto', lineHeight: 1.45 }}>
+                                {searchTerm ? 'Try searching for a different user name.' : "Start a conversation by clicking 'Chat with Uploader' on any note."}
+                            </p>
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

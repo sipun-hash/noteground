@@ -1,4 +1,14 @@
-export const routeLoaders = {
+const withRetry = (loader, retries = 2, delayMs = 260) => async () => {
+    try {
+        return await loader();
+    } catch (err) {
+        if (retries <= 0) throw err;
+        await new Promise((r) => setTimeout(r, delayMs));
+        return withRetry(loader, retries - 1, delayMs * 1.5)();
+    }
+};
+
+const rawRouteLoaders = {
     '/upload': () => import('../pages/Upload'),
     '/profile': () => import('../pages/Profile'),
     '/admin': () => import('../pages/AdminPanel'),
@@ -30,8 +40,29 @@ export const routeLoaders = {
     '/workspace/pdf-unlock': () => import('../pages/tools/PdfUnlock'),
     '/workspace/pdf-protect': () => import('../pages/tools/PdfProtect'),
     '/workspace/pdf-watermark': () => import('../pages/tools/PdfWatermark'),
-    '/workspace/pdf-viewer': () => import('../pages/tools/PdfViewer')
+    '/workspace/pdf-viewer': () => import('../pages/tools/PdfViewer'),
+    '/workspace/pdf-crop': () => import('../pages/tools/PdfCrop')
 };
+
+const inFlightOrResolved = new Map();
+
+const createCachedLoader = (path, rawFn) => {
+    const retryable = withRetry(rawFn);
+    return () => {
+        const existing = inFlightOrResolved.get(path);
+        if (existing) return existing;
+        const promise = retryable().catch((err) => {
+            inFlightOrResolved.delete(path);
+            throw err;
+        });
+        inFlightOrResolved.set(path, promise);
+        return promise;
+    };
+};
+
+export const routeLoaders = Object.fromEntries(
+    Object.entries(rawRouteLoaders).map(([path, fn]) => [path, createCachedLoader(path, fn)])
+);
 
 const prefetchedPaths = new Set();
 
@@ -57,37 +88,105 @@ export const getPrefetchProps = (path) => ({
 });
 
 // Warm common lightweight navigation routes in the background shortly after initial paint
-// so switching primary tabs feels instantaneous while heavy PDF engines stay lazy.
+// so switching primary tabs feels instantaneous while heavy PDF engines wait until idle/workspace.
 const IDLE_WARM_ROUTES = [
+    '/upload',
     '/workspace',
     '/bounties',
     '/rank',
     '/notifications',
     '/messages',
+    '/chat',
     '/profile',
+    '/activity',
+    '/settings',
     '/credits'
 ];
+
+const WORKSPACE_TOOL_WARM_ROUTES = [
+    '/workspace/pdf-viewer',
+    '/workspace/pdf-merge',
+    '/workspace/pdf-compressor',
+    '/workspace/pdf-split',
+    '/workspace/img-to-pdf',
+    '/workspace/scanner',
+    '/workspace/pdf-crop',
+    '/workspace/pdf-to-img',
+    '/workspace/pdf-rearrange',
+    '/workspace/micro-pdf',
+    '/workspace/pdf-watermark',
+    '/workspace/pdf-protect',
+    '/workspace/pdf-unlock',
+    '/workspace/img-compressor'
+];
+
+export const scheduleWorkspaceToolsPrefetch = (routes = WORKSPACE_TOOL_WARM_ROUTES) => {
+    if (typeof window === 'undefined') return () => {};
+    let cancelled = false;
+    const timers = [];
+
+    const startWarm = () => {
+        if (cancelled) return;
+        // Stagger tool imports in small 3-item waves so main thread stays silky-smooth
+        const batchSize = 3;
+        for (let i = 0; i < routes.length; i += batchSize) {
+            const batch = routes.slice(i, i + batchSize);
+            const tId = window.setTimeout(() => {
+                if (cancelled) return;
+                batch.forEach((route) => prefetchRoute(route));
+            }, (i / batchSize) * 140);
+            timers.push(tId);
+        }
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+        const idleId = window.requestIdleCallback(startWarm, { timeout: 250 });
+        return () => {
+            cancelled = true;
+            window.cancelIdleCallback?.(idleId);
+            timers.forEach((id) => window.clearTimeout(id));
+        };
+    }
+
+    const leadTimer = window.setTimeout(startWarm, 120);
+    timers.push(leadTimer);
+    return () => {
+        cancelled = true;
+        timers.forEach((id) => window.clearTimeout(id));
+    };
+};
 
 export const scheduleIdlePrefetch = () => {
     if (typeof window === 'undefined') return () => {};
     let cancelled = false;
+    let cancelTools = null;
+    let toolWarmTimer = null;
 
     const runWarm = () => {
         if (cancelled) return;
         IDLE_WARM_ROUTES.forEach((route) => prefetchRoute(route));
+        toolWarmTimer = window.setTimeout(() => {
+            if (!cancelled) {
+                cancelTools = scheduleWorkspaceToolsPrefetch(WORKSPACE_TOOL_WARM_ROUTES.slice(0, 6));
+            }
+        }, 180);
     };
 
     if (typeof window.requestIdleCallback === 'function') {
-        const idleId = window.requestIdleCallback(runWarm, { timeout: 700 });
+        const idleId = window.requestIdleCallback(runWarm, { timeout: 300 });
         return () => {
             cancelled = true;
             window.cancelIdleCallback?.(idleId);
+            if (toolWarmTimer) window.clearTimeout(toolWarmTimer);
+            cancelTools?.();
         };
     }
 
-    const timerId = window.setTimeout(runWarm, 450);
+    const timerId = window.setTimeout(runWarm, 150);
     return () => {
         cancelled = true;
         window.clearTimeout(timerId);
+        if (toolWarmTimer) window.clearTimeout(toolWarmTimer);
+        cancelTools?.();
     };
 };

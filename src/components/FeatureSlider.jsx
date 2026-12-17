@@ -9,124 +9,124 @@ const features = [
     {
         title: "Quality Notes",
         tag: "TOP RATED",
-        description: "Verified academic notes shared by top-performing students.",
-        bg: "linear-gradient(135deg, #a6dbfdff 0%, #cde5f5ff 100%)",
+        description: "Community-shared study PDFs with clear review status and peer ratings.",
+        bg: "linear-gradient(135deg, #eff6ff 0%, #e0f2fe 52%, #f0f9ff 100%)",
         accent: "#3b82f6",
         widget: 'rating',
         image: "/Gemini_Generated_Image_177ts2177ts2177t(1).webp",
-        size: 120
+        size: 108
     },
     {
         title: "Earn Credits",
         tag: "REWARDS PROGRAM",
         description: "Upload your notes to earn credits for premium downloads.",
-        bg: "linear-gradient(135deg, #fcefb8ff 0%, #fff9dfff 100%)",
-        accent: "#f59e0b",
+        bg: "linear-gradient(135deg, #fffbeb 0%, #fef3c7 52%, #fffdf5 100%)",
+        accent: "#d97706",
         widget: 'credits',
         image: "/Gemini_Generated_Image_1dw0yi1dw0yi1dw0-removebg-preview.webp",
-        size: 100
+        size: 96
     },
     {
-        title: "Verified Content",
-        tag: "ACADEMIC INTEGRITY",
-        description: "Every upload is reviewed to ensure academic integrity.",
-        bg: "linear-gradient(135deg, #ccfbdcff 0%, #e2ffebff 100%)",
-        accent: "#10b981",
+        title: "Review Status",
+        tag: "MODERATION CHECKS",
+        description: "Verified notes are spot-checked by moderators for readability, accurate titles, and guidelines.",
+        bg: "linear-gradient(135deg, #ecfdf5 0%, #d1fae5 52%, #f4fdf9 100%)",
+        accent: "#059669",
         widget: 'verified',
         image: "/Gemini_Generated_Image_5unk25unk25unk25(1).webp",
-        size: 120
+        size: 108
     },
     {
         title: "Student Community",
         tag: "PEER NETWORK",
         description: "Join thousands of students building the future of learning.",
-        bg: "linear-gradient(135deg, #ecdbfeff 0%, #f2e5ffff 100%)",
-        accent: "#a855f7",
+        bg: "linear-gradient(135deg, #f5f3ff 0%, #ede9fe 52%, #faf5ff 100%)",
+        accent: "#7c3aed",
         widget: 'avatars',
         image: "/ChatGPT_Image_May_5__2026__06_13_21_PM-removebg-preview.png",
-        size: 100
+        size: 96
     },
     {
         title: "Smart Learning",
         tag: "AI ASSISTED",
         description: "Find simplified explanations for complex academic topics.",
-        bg: "linear-gradient(135deg, #d3ddfdff 0%, #f8ddffff 100%)",
-        accent: "#6366f1",
+        bg: "linear-gradient(135deg, #eef2ff 0%, #e0e7ff 52%, #f5f3ff 100%)",
+        accent: "#4f46e5",
         widget: 'ai',
         image: "/Gemini_Generated_Image_60d75x60d75x60d7(1).webp",
-        size: 120
+        size: 108
     }
 ];
 
 /* ── Premium Widgets ── */
 
 const LiveCounter = () => (
-    <div className="widget-live-counter" style={{ position: 'relative', padding: '0.45rem 0.75rem', borderRadius: '12px', background: 'var(--white)', boxShadow: 'var(--shadow-inset)', overflow: 'hidden', minWidth: '115px' }}>
-        <svg style={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: '22px', opacity: 0.1 }} viewBox="0 0 100 30" preserveAspectRatio="none">
-            <motion.path
-                d="M0 20 Q 25 10, 50 20 T 100 10"
-                fill="none" stroke="#3b82f6" strokeWidth="2"
-                initial={{ pathLength: 0 }}
-                animate={{ pathLength: 1 }}
-                transition={{ duration: 2, repeat: Infinity }}
-            />
-        </svg>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '2px' }}>
-            <span style={{ fontSize: '1.05rem', fontWeight: '1000', color: '#111' }}>12,540</span>
-            <div style={{ display: 'flex', gap: '1.5px', color: '#f59e0b' }}>
-                <Star size={9} fill="#f59e0b" />
-                <Star size={9} fill="#f59e0b" />
+    <div className="widget-live-counter" style={{ position: 'relative', padding: '0.5rem 0.85rem', borderRadius: '14px', background: 'rgba(255, 255, 255, 0.92)', border: '1px solid rgba(59, 130, 246, 0.16)', boxShadow: '0 6px 14px -6px rgba(59, 130, 246, 0.18), inset 0 1px 0 #ffffff', overflow: 'hidden', display: 'inline-flex', alignItems: 'center', gap: '0.75rem' }}>
+        <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <span style={{ fontSize: '1rem', fontWeight: '700', color: '#0f172a', letterSpacing: '-0.02em' }}>12,540+</span>
+                <span style={{ display: 'inline-flex', gap: '1px', color: '#f59e0b' }}>
+                    <Star size={10} fill="#f59e0b" />
+                    <Star size={10} fill="#f59e0b" />
+                </span>
             </div>
+            <span style={{ display: 'block', fontSize: '0.6rem', fontWeight: '600', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.45px' }}>Total Downloads</span>
         </div>
-        <span style={{ fontSize: '0.52rem', fontWeight: '900', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Downloads</span>
     </div>
 );
 
-const FloatingCredits = () => {
-    const credits = Array.from({ length: 4 });
-    return (
-        <div className="widget-floating-credits" style={{ position: 'relative', width: '115px', height: '44px', background: 'linear-gradient(to right, #fff, #fefce8)', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', border: '1px solid #fed2c7ff', padding: '0 0.75rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', overflow: 'hidden' }}>
-            <motion.div animate={{ rotate: [0, 8, -8, 0] }} transition={{ duration: 3, repeat: Infinity }}>
-                <Coins size={17} color="#f59e0b" />
-            </motion.div>
-            <div style={{ textAlign: 'right' }}>
-                <span style={{ display: 'block', fontSize: '0.98rem', fontWeight: '1000', color: '#b45309', lineHeight: 1 }}>+50</span>
-                <span style={{ fontSize: '0.48rem', fontWeight: '900', color: '#d97706' }}>/ UPLOAD</span>
-            </div>
-            {credits.map((_, i) => (
-                <motion.div
-                    key={i}
-                    style={{ position: 'absolute', right: '35px', bottom: '-8px', width: '12px', height: '12px', borderRadius: '50%', background: '#f59e0b', color: '#fff', fontSize: '6px', fontWeight: '900', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1 }}
-                    animate={{
-                        y: [-15, -55],
-                        x: [0, (i % 2 === 0 ? 12 : -12)],
-                        opacity: [0, 1, 0],
-                        scale: [0.5, 1, 0.8]
-                    }}
-                    transition={{ duration: 2, delay: i * 0.5, repeat: Infinity, ease: "easeOut" }}
-                >
-                    +5
-                </motion.div>
-            ))}
+const FloatingCredits = () => (
+    <div
+        className="widget-floating-credits"
+        style={{
+            position: 'relative',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.7rem',
+            background: 'rgba(255, 255, 255, 0.92)',
+            borderRadius: '14px',
+            border: '1px solid rgba(217, 119, 6, 0.2)',
+            boxShadow: '0 6px 14px -6px rgba(217, 119, 6, 0.18), inset 0 1px 0 #ffffff',
+            padding: '0.45rem 0.85rem'
+        }}
+    >
+        <div style={{
+            width: '30px',
+            height: '30px',
+            borderRadius: '10px',
+            background: 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0
+        }}>
+            <Coins size={15} color="#b45309" />
         </div>
-    );
-};
+        <div style={{ textAlign: 'left', lineHeight: 1.15 }}>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+                <span style={{ fontSize: '0.96rem', fontWeight: '700', color: '#b45309' }}>+50</span>
+                <span style={{ fontSize: '0.62rem', fontWeight: '600', color: '#64748b' }}>/ upload</span>
+            </div>
+            <span style={{ fontSize: '0.6rem', fontWeight: '600', color: '#059669' }}>Instant credit reward</span>
+        </div>
+    </div>
+);
 
 const AnimatedScan = () => (
-    <div className="widget-animated-scan" style={{ position: 'relative', width: '125px', height: '44px', background: 'var(--white)', borderRadius: '12px', boxShadow: 'var(--shadow-inset)', border: '1px solid #dcfce7', padding: '0.35rem 0.65rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-        <div style={{ position: 'relative', width: '26px', height: '26px', background: '#f0fdf4', borderRadius: '7px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <ShieldCheck size={15} color="#10b981" />
+    <div className="widget-animated-scan" style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '0.65rem', background: 'rgba(255, 255, 255, 0.92)', borderRadius: '14px', border: '1px solid rgba(16, 185, 129, 0.2)', boxShadow: '0 6px 14px -6px rgba(16, 185, 129, 0.16), inset 0 1px 0 #ffffff', padding: '0.45rem 0.85rem' }}>
+        <div style={{ position: 'relative', width: '28px', height: '28px', background: '#ecfdf5', borderRadius: '9px', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+            <ShieldCheck size={15} color="#059669" />
             <motion.div
                 style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '2px', background: '#10b981', zIndex: 2 }}
                 animate={{ top: ['0%', '100%', '0%'] }}
-                transition={{ duration: 2, repeat: Infinity }}
+                transition={{ duration: 2.2, repeat: Infinity }}
             />
         </div>
-        <div>
-            <div style={{ width: '50px', height: '3px', background: '#e2e8f0', borderRadius: '10px', marginBottom: '3px', overflow: 'hidden' }}>
-                <motion.div style={{ height: '100%', background: '#10b981', width: '70%', borderRadius: '10px' }} animate={{ width: ['20%', '100%', '20%'] }} transition={{ duration: 3, repeat: Infinity }} />
+        <div style={{ minWidth: '88px' }}>
+            <div style={{ width: '74px', height: '4px', background: '#e2e8f0', borderRadius: '10px', marginBottom: '4px', overflow: 'hidden' }}>
+                <motion.div style={{ height: '100%', background: '#10b981', width: '70%', borderRadius: '10px' }} animate={{ width: ['25%', '100%', '25%'] }} transition={{ duration: 3, repeat: Infinity }} />
             </div>
-            <span style={{ fontSize: '0.52rem', fontWeight: '900', color: '#059669', opacity: 0.8 }}>SECURITY SCAN</span>
+            <span style={{ display: 'block', fontSize: '0.6rem', fontWeight: '600', color: '#047857', letterSpacing: '0.3px' }}>Moderator Review</span>
         </div>
     </div>
 );
@@ -135,53 +135,51 @@ const AnimatedCommunity = () => (
     <div className="widget-animated-community" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
         <div style={{ display: 'flex' }}>
             {[student1, student2, student3].map((s, i) => (
-                <div key={i} style={{ position: 'relative', marginLeft: i === 0 ? 0 : -12 }}>
-                    <div style={{ width: '34px', height: '34px', borderRadius: '50%', border: '2.5px solid var(--white)', background: '#eee', overflow: 'hidden', boxShadow: '0 3px 8px rgba(0,0,0,0.1)' }}>
+                <div key={i} style={{ position: 'relative', marginLeft: i === 0 ? 0 : -11 }}>
+                    <div style={{ width: '32px', height: '32px', borderRadius: '50%', border: '2px solid #ffffff', background: '#eee', overflow: 'hidden', boxShadow: '0 3px 8px rgba(15, 23, 42, 0.12)' }}>
                         <img src={s} alt={`Student ${i + 1} profile`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" />
                     </div>
                     {i === 2 && (
                         <div style={{ position: 'absolute', top: 0, right: -2 }}>
-                            <div style={{ width: '9px', height: '9px', background: '#10b981', borderRadius: '50%', border: '1.5px solid var(--white)', boxShadow: '0 0 0 2px #a7f3d0' }} />
+                            <div style={{ width: '8px', height: '8px', background: '#10b981', borderRadius: '50%', border: '1.5px solid #ffffff', boxShadow: '0 0 0 2px #a7f3d0' }} />
                         </div>
                     )}
                 </div>
             ))}
         </div>
-        <div style={{ background: 'rgba(245, 243, 255, 0.4)', backdropFilter: 'blur(8px)', border: '1px solid rgba(139, 92, 246, 0.2)', padding: '0.35rem 0.8rem', borderRadius: '50px', boxShadow: 'inset 2px 2px 6px rgba(139, 92, 246, 0.12), inset -2px -2px 6px rgba(255, 255, 255, 0.9)' }}>
-            <span style={{ fontSize: '0.64rem', fontWeight: '800', color: '#6d28d9', letterSpacing: '0.2px' }}>+120 Online</span>
+        <div style={{ background: 'rgba(255, 255, 255, 0.9)', border: '1px solid rgba(124, 58, 237, 0.18)', padding: '0.35rem 0.78rem', borderRadius: '999px', boxShadow: '0 4px 10px -4px rgba(124, 58, 237, 0.16)' }}>
+            <span style={{ fontSize: '0.66rem', fontWeight: '600', color: '#6d28d9' }}>+120 Active Today</span>
         </div>
     </div>
 );
 
+const AI_STATUS_MESSAGES = [
+    "Analyzing 'Quantum Physics'...",
+    "Simplifying complex terms...",
+    "Generating insight card...",
+    "Optimizing explanation..."
+];
+
 const ProcessingAI = () => {
-    const messages = [
-        "Analyzing 'Quantum Physics'...",
-        "Simplifying complex terms...",
-        "Generating insight card...",
-        "Optimizing explanation..."
-    ];
     const [msgIndex, setMsgIndex] = useState(0);
 
     useEffect(() => {
         const interval = setInterval(() => {
-            setMsgIndex(prev => (prev + 1) % messages.length);
+            setMsgIndex(prev => (prev + 1) % AI_STATUS_MESSAGES.length);
         }, 3000);
         return () => clearInterval(interval);
     }, []);
 
     return (
-        <div className="widget-processing-ai" style={{ position: 'relative', width: '215px', height: '46px', background: 'rgba(255, 255, 255, 0.3)', backdropFilter: 'blur(16px)', borderRadius: '13px', border: '1px solid rgba(255, 255, 255, 0.4)', boxShadow: 'inset 3px 3px 8px rgba(99, 102, 241, 0.12), inset -3px -3px 8px rgba(255, 255, 255, 0.9), 0 6px 20px rgba(99, 102, 241, 0.1)', padding: '0.4rem 0.75rem', display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
-            {/* Core Icon */}
-            <div style={{ position: 'relative', width: '28px', height: '28px', minWidth: '28px', background: 'rgba(99, 102, 241, 0.08)', borderRadius: '9px', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid rgba(99, 102, 241, 0.15)', boxShadow: 'inset 2px 2px 4px rgba(99, 102, 241, 0.1), inset -2px -2px 4px rgba(255, 255, 255, 0.7)' }}>
-                <div>
-                    <Cpu size={15} color="#6366f1" />
-                </div>
+        <div className="widget-processing-ai" style={{ position: 'relative', width: '220px', height: '46px', background: 'rgba(255, 255, 255, 0.9)', backdropFilter: 'blur(12px)', borderRadius: '14px', border: '1px solid rgba(99, 102, 241, 0.18)', boxShadow: '0 6px 16px -6px rgba(99, 102, 241, 0.16), inset 0 1px 0 #ffffff', padding: '0.4rem 0.75rem', display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
+            <div style={{ position: 'relative', width: '28px', height: '28px', minWidth: '28px', background: '#eef2ff', borderRadius: '9px', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid rgba(99, 102, 241, 0.16)' }}>
+                <Cpu size={15} color="#4f46e5" />
             </div>
 
             <div style={{ flex: 1, zIndex: 2 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '1px' }}>
-                    <div style={{ width: '5px', height: '5px', borderRadius: '50%', background: '#4f46e5', boxShadow: '0 0 6px rgba(79, 70, 229, 0.6)' }} />
-                    <span style={{ fontSize: '0.56rem', fontWeight: '900', color: '#4338ca', letterSpacing: '0.8px' }}>AI ENGINE ACTIVE</span>
+                    <div style={{ width: '5px', height: '5px', borderRadius: '50%', background: '#4f46e5', boxShadow: '0 0 6px rgba(79, 70, 229, 0.5)' }} />
+                    <span style={{ fontSize: '0.58rem', fontWeight: '650', color: '#4338ca', letterSpacing: '0.5px' }}>AI STUDY ASSISTANT</span>
                 </div>
                 <div style={{ position: 'relative', height: '14px' }}>
                     <AnimatePresence mode="wait">
@@ -191,9 +189,9 @@ const ProcessingAI = () => {
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, y: -4 }}
                             transition={{ duration: 0.25 }}
-                            style={{ position: 'absolute', top: 0, left: 0, fontSize: '0.62rem', fontWeight: '700', color: '#475569', whiteSpace: 'nowrap' }}
+                            style={{ position: 'absolute', top: 0, left: 0, fontSize: '0.64rem', fontWeight: '600', color: '#475569', whiteSpace: 'nowrap' }}
                         >
-                            {messages[msgIndex]}
+                            {AI_STATUS_MESSAGES[msgIndex]}
                         </motion.span>
                     </AnimatePresence>
                 </div>
@@ -206,18 +204,10 @@ const FeatureSlider = () => {
     const [index, setIndex] = useState(0);
     const [direction, setDirection] = useState(0);
     const [isHovered, setIsHovered] = useState(false);
-    const [imageLoading, setImageLoading] = useState(true);
     const [loadedImages, setLoadedImages] = useState({});
     const timerRef = useRef(null);
     const isAnimating = useRef(false);
-
-    useEffect(() => {
-        if (loadedImages[features[index].image]) {
-            setImageLoading(false);
-        } else {
-            setImageLoading(true);
-        }
-    }, [index, loadedImages]);
+    const imageLoading = !loadedImages[features[index].image];
 
     const resetTimer = () => {
         if (timerRef.current) clearInterval(timerRef.current);
@@ -307,11 +297,11 @@ const FeatureSlider = () => {
                 }
                 .feature-slider-main {
                     position: relative; 
-                    min-height: 195px;
-                    border-radius: 22px; 
+                    min-height: 204px;
+                    border-radius: 24px; 
                     background: #ffffff; 
-                    box-shadow: 0 20px 45px -15px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04), var(--shadow-dark); 
-                    border: 1px solid rgba(255, 255, 255, 0.95); 
+                    box-shadow: 0 20px 44px -16px rgba(124, 58, 237, 0.16), 0 0 0 1px rgba(124, 58, 237, 0.1); 
+                    border: 1.5px solid rgba(255, 255, 255, 0.96); 
                     overflow: hidden;
                     display: flex;
                     flex-direction: column;
@@ -321,8 +311,9 @@ const FeatureSlider = () => {
                     inset: 0;
                     display: flex;
                     flex-direction: column;
-                    padding: 0.95rem 1.4rem;
+                    padding: 1.05rem 1.45rem;
                     cursor: grab;
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
                 }
                 .feature-slide-header {
                     display: flex;
@@ -423,26 +414,26 @@ const FeatureSlider = () => {
                                 <div style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
-                                    gap: '5px',
-                                    background: 'rgba(255, 255, 255, 0.85)',
+                                    gap: '6px',
+                                    background: 'rgba(255, 255, 255, 0.92)',
                                     backdropFilter: 'blur(8px)',
-                                    padding: '2px 9px',
-                                    borderRadius: '100px',
-                                    border: '1px solid rgba(255, 255, 255, 0.9)',
-                                    boxShadow: '0 2px 6px rgba(0, 0, 0, 0.03)'
+                                    padding: '4px 10px',
+                                    borderRadius: '999px',
+                                    border: '1px solid rgba(15, 23, 42, 0.06)',
+                                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.05)'
                                 }}>
                                     <span style={{
-                                        width: '5px',
-                                        height: '5px',
+                                        width: '6px',
+                                        height: '6px',
                                         borderRadius: '50%',
                                         background: features[index].accent,
                                         boxShadow: `0 0 8px ${features[index].accent}`
                                     }} />
                                     <span style={{
-                                        fontSize: '0.58rem',
-                                        fontWeight: '800',
-                                        letterSpacing: '0.7px',
-                                        color: '#1e293b'
+                                        fontSize: '0.6rem',
+                                        fontWeight: '650',
+                                        letterSpacing: '0.6px',
+                                        color: '#334155'
                                     }}>
                                         {features[index].tag}
                                     </span>
@@ -450,9 +441,13 @@ const FeatureSlider = () => {
 
                                 <span style={{
                                     fontSize: '0.64rem',
-                                    fontWeight: '700',
-                                    letterSpacing: '1px',
-                                    color: 'rgba(30, 41, 59, 0.55)'
+                                    fontWeight: '600',
+                                    letterSpacing: '0.6px',
+                                    color: '#475569',
+                                    background: 'rgba(255, 255, 255, 0.72)',
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    border: '1px solid rgba(255, 255, 255, 0.85)'
                                 }}>
                                     0{index + 1} / 0{features.length}
                                 </span>
@@ -504,7 +499,6 @@ const FeatureSlider = () => {
                                         }}
                                         onLoad={() => {
                                             setLoadedImages(prev => ({ ...prev, [features[index].image]: true }));
-                                            setImageLoading(false);
                                         }}
                                         style={{
                                             width: '100%',
@@ -539,26 +533,24 @@ const FeatureSlider = () => {
                                     </div>
 
                                     <motion.h3 style={{
-                                        fontSize: '1.12rem',
-                                        fontWeight: '800',
-                                        marginBottom: '0.15rem',
+                                        fontSize: '1.14rem',
+                                        fontWeight: '650',
+                                        marginBottom: '0.2rem',
                                         color: '#0f172a',
-                                        letterSpacing: '-0.3px',
-                                        textShadow: '0 2px 10px rgba(0,0,0,0.06)'
+                                        letterSpacing: '-0.02em'
                                     }}>
                                         {features[index].title}
                                     </motion.h3>
                                     <motion.p style={{
-                                        fontSize: '0.74rem',
+                                        fontSize: '0.76rem',
                                         color: '#475569',
-                                        fontWeight: '500',
-                                        lineHeight: '1.35',
+                                        fontWeight: '450',
+                                        lineHeight: '1.4',
                                         display: '-webkit-box',
                                         WebkitLineClamp: 2,
                                         WebkitBoxOrient: 'vertical',
                                         overflow: 'hidden',
-                                        marginBottom: '0.45rem',
-                                        textShadow: '0 1px 4px rgba(0,0,0,0.04)'
+                                        marginBottom: '0.55rem'
                                     }}>
                                         {features[index].description}
                                     </motion.p>

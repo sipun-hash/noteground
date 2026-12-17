@@ -1,15 +1,17 @@
 import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { collection, query, orderBy, limit, onSnapshot, addDoc, serverTimestamp, getDocs, startAfter, where } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { Search as SearchIcon, ArrowLeft, Clock, X, TrendingUp, SlidersHorizontal, CheckCircle2, Coins, HelpCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ConfirmModal } from '../components/Feedback';
 import { NoteCardSkeleton } from '../components/Skeleton';
 import NoteCard from '../components/NoteCard';
 import CantFindNoteCard from '../components/CantFindNoteCard';
+import SuggestUploadNoteCard from '../components/SuggestUploadNoteCard';
 import RotatingPlaceholder from '../components/RotatingPlaceholder';
 import { useDebounce } from '../hooks/useDebounce';
 import { cacheService } from '../services/cacheService';
@@ -46,7 +48,7 @@ const SearchPage = () => {
         "Data Structures",
         "Physics Notes",
         "Lab Reports",
-        "Verified Notes",
+        "Reviewed Notes",
         "Subject or Title"
     ]);
 
@@ -375,7 +377,20 @@ const SearchPage = () => {
             flexDirection: 'column',
             fontFamily: "var(--font-main)"
         }}>
-            <SEO title="Search Notes – Find Academic PDFs" description="Search thousands of free academic notes on Noteground. Find PDFs by subject, title, or topic. Filter by newest, most-downloaded, highest-rated, or verified only." />
+            <SEO
+                title={submittedSearch.trim() ? `Search: ${submittedSearch.trim()}` : 'Search Notes – Find Academic PDFs'}
+                description="Search thousands of free academic notes on Noteground by subject, title, or topic. Sort by newest, downloads, ratings, or moderator-reviewed uploads."
+                canonicalPath="/search"
+                noindex={Boolean(submittedSearch.trim() || searchParams.get('q')?.trim())}
+                structuredData={[
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'SearchResultsPage',
+                        name: 'Search Notes – Find Academic PDFs | Noteground',
+                        url: 'https://noteground.in/search'
+                    }
+                ]}
+            />
             <style>{`
                 .recent-container { display: flex; flex-direction: column; }
                 .show-on-mobile { display: none !important; }
@@ -642,18 +657,17 @@ const SearchPage = () => {
                     {suggestions.length > 0 ? (
                         <div style={{ display: 'flex', flexDirection: 'column', border: 'none' }}>
                             {suggestions.slice(0, 15).map((note, index) => (
-                                <motion.div
-                                    initial={{ opacity: 0, y: 5 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    transition={{ duration: 0.2, delay: index * 0.02 }}
+                                <Link
                                     key={note.id}
-                                    onClick={() => navigate(note.slug ? `/notes/${note.slug}` : `/note/${note.id}`)}
+                                    to={note.slug ? `/notes/${note.slug}` : `/note/${note.id}`}
                                     style={{
                                         padding: '1rem',
                                         borderBottom: index < Math.min(suggestions.length, 15) - 1 ? '1px solid rgba(0,0,0,0.05)' : 'none',
                                         display: 'flex',
                                         flexDirection: 'column',
-                                        cursor: 'pointer'
+                                        cursor: 'pointer',
+                                        textDecoration: 'none',
+                                        color: 'inherit'
                                     }}
                                 >
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -665,7 +679,7 @@ const SearchPage = () => {
                                             in <span style={{ color: 'var(--primary-accent)' }}>{note.subject}</span>
                                         </span>
                                     )}
-                                </motion.div>
+                                </Link>
                             ))}
                         </div>
                     ) : (
@@ -793,7 +807,7 @@ const SearchPage = () => {
                                         { id: 'newest', label: 'Newest' },
                                         { id: 'downloads', label: 'Most Downloaded' },
                                         { id: 'rating', label: 'Highest Rated' },
-                                        { id: 'verified', label: 'Verified Only' },
+                                        { id: 'verified', label: 'Moderator Verified' },
                                         { id: 'oldest', label: 'Oldest' },
                                     ].map(opt => (
                                         <button
@@ -851,11 +865,12 @@ const SearchPage = () => {
                                 {displayedNotes.map((note, index, arr) => {
                                     const isLast = index === displayedNotes.length - 1;
                                     const showBountyCard = index === 3 || (index > 3 && (index - 3) % 16 === 0);
+                                    const showUploadCard = index === 7 || (index > 7 && (index - 7) % 16 === 0);
 
                                     return (
                                         <React.Fragment key={note.id}>
                                             {isLast ? (
-                                                <div ref={lastNoteElementRef}><NoteCard note={note} compact={true} /></div>
+                                                <div ref={lastNoteElementRef} style={{ minWidth: 0, width: '100%', display: 'flex' }}><NoteCard note={note} compact={true} /></div>
                                             ) : (
                                                 <NoteCard note={note} compact={true} />
                                             )}
@@ -866,6 +881,12 @@ const SearchPage = () => {
                                                     searchQuery={submittedSearch || search}
                                                 />
                                             )}
+                                            {showUploadCard && (
+                                                <SuggestUploadNoteCard
+                                                    key={`upload-card-${note.id}`}
+                                                    compact={true}
+                                                />
+                                            )}
                                         </React.Fragment>
                                     );
                                 })}
@@ -874,6 +895,12 @@ const SearchPage = () => {
                                         key="bounty-card-end"
                                         compact={true}
                                         searchQuery={submittedSearch || search}
+                                    />
+                                )}
+                                {displayedNotes.length > 0 && displayedNotes.length < 8 && (
+                                    <SuggestUploadNoteCard
+                                        key="upload-card-end"
+                                        compact={true}
                                     />
                                 )}
                                 {/* Visual indicator for loading more if needed */}
@@ -1040,7 +1067,7 @@ const SearchPage = () => {
                                 { id: 'newest', label: 'Newest Arrivals' },
                                 { id: 'downloads', label: 'Most Downloaded' },
                                 { id: 'rating', label: 'Highest Rated' },
-                                { id: 'verified', label: 'Verified Only' },
+                                { id: 'verified', label: 'Moderator Verified' },
                                 { id: 'oldest', label: 'Oldest First' },
                             ].map((opt, idx, arr) => (
                                         <div

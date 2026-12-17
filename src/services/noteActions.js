@@ -1,9 +1,10 @@
-import { doc, getDoc, deleteDoc, updateDoc, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, arrayUnion } from 'firebase/firestore';
 import { db } from './firebase';
+import { syncPublicProfile } from './publicProfile';
 
 /**
- * Permanently deletes a note document and reconciles the uploader's credits and upload count.
- * Prevents the infinite credit exploit where users upload notes to gain credits and delete them.
+ * Permanently deletes a note document and reconciles the uploader's credits and upload count
+ * inside a single atomic Firestore transaction so Firestore Rules can verify credit reconciliation.
  * 
  * @param {string} noteId - ID of the note to delete
  * @param {object} [existingNoteData] - Optional cached note object if available
@@ -13,11 +14,11 @@ import { db } from './firebase';
 export async function deleteNoteWithReconciliation(noteId, existingNoteData = null, options = {}) {
     if (!noteId) return { success: false, deductedCredits: 0, uploaderId: null };
 
+    const noteRef = doc(db, 'notes', noteId);
     let note = existingNoteData;
-    // If we don't have the note or uploader information, fetch it before deletion
     if (!note || !note.uploadedBy) {
         try {
-            const snap = await getDoc(doc(db, 'notes', noteId));
+            const snap = await getDoc(noteRef);
             if (snap.exists()) {
                 note = { id: noteId, ...snap.data() };
             }
@@ -26,46 +27,70 @@ export async function deleteNoteWithReconciliation(noteId, existingNoteData = nu
         }
     }
 
-    // 1. Permanently delete the note document from Firestore
-    await deleteDoc(doc(db, 'notes', noteId));
-
-    // 2. Reconcile uploader balance and stats if uploader ID is present
     let deductedCredits = 0;
-    const uploaderId = note?.uploadedBy;
+    let uploaderId = note?.uploadedBy || null;
+    let nextUploadCount = null;
 
-    if (uploaderId) {
-        try {
-            const rewardToDeduct = Number(note.rewardCredits ?? options.defaultCreditReward ?? 5);
-            const userRef = doc(db, 'users', uploaderId);
-            const userSnap = await getDoc(userRef);
-
-            if (userSnap.exists()) {
-                const userData = userSnap.data();
-                const currentCredits = Number(userData.credits ?? 5);
-                const newCredits = Math.max(0, currentCredits - rewardToDeduct);
-                deductedCredits = currentCredits - newCredits;
-
-                const currentUploads = Number(userData.uploadCount ?? 1);
-                const newUploads = Math.max(0, currentUploads - 1);
-
-                const notif = {
-                    id: 'rev_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-                    type: 'credit_revoked',
-                    title: 'Credits Reconciled',
-                    message: `Note "${note.title || 'Contribution'}" was deleted. ${rewardToDeduct} download credits have been deducted from your account.`,
-                    time: new Date().toISOString(),
-                    read: false
-                };
-
-                await updateDoc(userRef, {
-                    credits: newCredits,
-                    uploadCount: newUploads,
-                    notifications: arrayUnion(notif)
-                });
-            }
-        } catch (err) {
-            console.error('[deleteNoteWithReconciliation] Failed to reconcile uploader credits:', err);
+    await runTransaction(db, async (transaction) => {
+        const liveNoteSnap = await transaction.get(noteRef);
+        if (!liveNoteSnap.exists()) {
+            throw new Error('This note has already been deleted.');
         }
+
+        const liveNote = { id: noteId, ...liveNoteSnap.data() };
+        uploaderId = liveNote?.uploadedBy || uploaderId;
+
+        let userSnap = null;
+        let userRef = null;
+        if (uploaderId) {
+            userRef = doc(db, 'users', uploaderId);
+            userSnap = await transaction.get(userRef);
+        }
+
+        transaction.delete(noteRef);
+
+        if (userRef && userSnap && userSnap.exists()) {
+            const userData = userSnap.data();
+            const rawReward = Number(liveNote?.rewardCredits ?? options.defaultCreditReward ?? 5);
+            const rewardToDeduct = Number.isFinite(rawReward) && rawReward >= 0 ? rawReward : 5;
+            const currentCredits = Number(userData.credits ?? 0);
+
+            if (!options.isAdminAction && currentCredits < rewardToDeduct) {
+                throw new Error(
+                    `You need at least ${rewardToDeduct} credits to delete this note so its ${rewardToDeduct}-credit upload reward can be returned.`
+                );
+            }
+
+            const newCredits = Math.max(0, currentCredits - rewardToDeduct);
+            deductedCredits = Math.max(0, currentCredits - newCredits);
+
+            const currentUploads = Number(userData.uploadCount ?? 0);
+            const newUploads = Math.max(0, currentUploads - 1);
+            nextUploadCount = newUploads;
+
+            const notif = {
+                id: 'rev_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                type: 'credit_revoked',
+                title: 'Credits Reconciled',
+                message: `Note "${(liveNote?.title || 'Contribution').slice(0, 80)}" was deleted. ${rewardToDeduct} download credits have been deducted from your account.`,
+                time: new Date().toISOString(),
+                read: false
+            };
+
+            const userUpdate = {
+                credits: newCredits,
+                uploadCount: newUploads,
+                lastDeletedNoteId: noteId,
+                lastCreditAction: `note_delete:${noteId}`,
+                notifications: arrayUnion(notif)
+            };
+
+            transaction.update(userRef, userUpdate);
+        }
+    });
+
+    if (uploaderId && nextUploadCount !== null) {
+        await syncPublicProfile(uploaderId, { uploadCount: nextUploadCount }).catch(() => {});
     }
 
     return { success: true, deductedCredits, uploaderId };

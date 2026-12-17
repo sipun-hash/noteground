@@ -7,9 +7,11 @@
  * for every published note on noteground.in.
  */
 
+import { SECURITY_HEADERS } from './_shared.js';
+
 const BASE_URL = 'https://noteground.in';
 const PROJECT_ID = 'notes-64721';
-const MAX_PAGES = 10;
+const MAX_PAGES = 40;
 
 export function buildNotesListUrl(pageToken = '') {
   const params = new URLSearchParams({ pageSize: '1000' });
@@ -99,6 +101,7 @@ export async function onRequestGet() {
 
     return new Response(xml, {
       headers: {
+        ...SECURITY_HEADERS,
         'Content-Type': 'application/xml; charset=utf-8',
         'Cache-Control': 'public, s-maxage=43200, stale-while-revalidate=86400',
       },
@@ -111,6 +114,7 @@ export async function onRequestGet() {
       {
         status: 503,
         headers: {
+          ...SECURITY_HEADERS,
           'Content-Type': 'application/xml; charset=utf-8',
           'Cache-Control': 'no-store',
         },

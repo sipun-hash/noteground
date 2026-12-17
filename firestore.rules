@@ -8,129 +8,753 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(uid) {
-      return request.auth.uid == uid;
+      return isSignedIn() && request.auth.uid == uid;
     }
 
     function isAdmin() {
-      return request.auth != null && request.auth.token.email == 'mrsipun476@gmail.com';
+      return isSignedIn()
+        && request.auth.token.email == 'mrsipun476@gmail.com'
+        && request.auth.token.email_verified == true;
     }
 
-    // Returns true if the update only touches the listed fields (no extras)
     function onlyChanges(fields) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function touchesNoneOf(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isSignupsAllowed() {
+      return !exists(/databases/$(database)/documents/config/site)
+        || get(/databases/$(database)/documents/config/site).data.get('allowSignups', true) == true;
+    }
+
+    function isNotSuspended() {
+      return isAdmin()
+        || !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || (('reports' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.reports is number)
+            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.reports < 5
+            : true);
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/chatRooms/$(roomId))
+        && request.auth.uid in get(/databases/$(database)/documents/chatRooms/$(roomId)).data.members;
+    }
+
+    function isValidQuestionReplyAppend(noteId) {
+      let prevReplies = ('replies' in resource.data && resource.data.replies is list) ? resource.data.replies : [];
+      let nextReplies = request.resource.data.replies;
+      return request.resource.data.replies is list
+        && nextReplies.size() == prevReplies.size() + 1
+        && (prevReplies.size() == 0 || nextReplies[0:prevReplies.size()] == prevReplies)
+        && nextReplies[prevReplies.size()] is map
+        && nextReplies[prevReplies.size()].authorId == request.auth.uid
+        && nextReplies[prevReplies.size()].text is string
+        && nextReplies[prevReplies.size()].text.size() >= 1
+        && nextReplies[prevReplies.size()].text.size() <= 400
+        && nextReplies[prevReplies.size()].isUploader == (request.auth.uid == get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy);
+    }
+
+    function isValidQuestionUpvoteToggle() {
+      let prevUp = ('upvotedBy' in resource.data && resource.data.upvotedBy is list) ? resource.data.upvotedBy : [];
+      let nextUp = request.resource.data.upvotedBy;
+      return request.resource.data.upvotedBy is list
+        && (
+          (!(request.auth.uid in prevUp)
+            && request.auth.uid in nextUp
+            && nextUp.size() == prevUp.size() + 1
+            && (prevUp.size() == 0 || nextUp[0:prevUp.size()] == prevUp))
+          || (request.auth.uid in prevUp
+            && !(request.auth.uid in nextUp)
+            && nextUp.size() == prevUp.size() - 1
+            && prevUp.hasAll(nextUp)
+            && nextUp.toSet().size() == nextUp.size())
+        );
+    }
+
+    function isValidMessageDeletedByAppend() {
+      let prevDeleted = ('deletedBy' in resource.data && resource.data.deletedBy is list) ? resource.data.deletedBy : [];
+      let nextDeleted = request.resource.data.deletedBy;
+      return request.resource.data.deletedBy is list
+        && !(request.auth.uid in prevDeleted)
+        && request.auth.uid in nextDeleted
+        && nextDeleted.size() == prevDeleted.size() + 1
+        && (prevDeleted.size() == 0 || nextDeleted[0:prevDeleted.size()] == prevDeleted);
+    }
+
+    function getCreditsPerUpload() {
+      return (exists(/databases/$(database)/documents/config/site)
+        && ('creditsPerUpload' in get(/databases/$(database)/documents/config/site).data)
+        && get(/databases/$(database)/documents/config/site).data.creditsPerUpload is int)
+        ? get(/databases/$(database)/documents/config/site).data.creditsPerUpload
+        : 5;
+    }
+
+    function isAutoVerifyEnabled() {
+      return exists(/databases/$(database)/documents/config/site)
+        && get(/databases/$(database)/documents/config/site).data.get('autoVerifyNotes', false) == true;
+    }
+
+    function isValidCloudinaryUrl(url) {
+      return url is string
+        && url.size() >= 45
+        && url.size() <= 1000
+        && url.matches('^https://res\\.cloudinary\\.com/dlka4woe2/(image|raw)/upload/[^\\s?#]+\\.[pP][dD][fF]$')
+        && !url.matches('.*\\.(svg|html?|xhtml|js|mjs)(\\?.*)?$');
+    }
+
+    function isValidSafeHttpsUrl(url) {
+      return url is string
+        && url.size() <= 1000
+        && (url == '' || (url.matches('^https://[^\\s]+$') && !url.matches('.*\\.(svg|html?|xhtml|js|mjs)(\\?.*)?$')));
+    }
+
+    function isValidProfileFields(data) {
+      return (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 500))
+        && (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 80))
+        && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80))
+        && (!('college' in data) || data.college == null || (data.college is string && data.college.size() <= 120))
+        && (!('major' in data) || data.major == null || (data.major is string && data.major.size() <= 120))
+        && (!('photoURL' in data) || data.photoURL == null || isValidSafeHttpsUrl(data.photoURL));
+    }
+
+    function isValidNoteFields(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 2000));
+    }
+
+    function isValidRequestFields(data) {
+      return data.title is string && data.title.size() >= 3 && data.title.size() <= 180
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 1500));
+    }
+
+    function oldCredits(data) {
+      return ('credits' in data && data.credits is number) ? data.credits : 0;
+    }
+
+    function oldUploads(data) {
+      return ('uploadCount' in data && data.uploadCount is int) ? data.uploadCount : 0;
+    }
+
+    function isSafeCrossUserNotifNoteContext(targetUid, noteId) {
+      let notePath = /databases/$(database)/documents/notes/$(noteId);
+      return isValidDocId(noteId)
+        && exists(notePath)
+        && get(notePath).data.uploadedBy == targetUid;
+    }
+
+    function isSafeCrossUserNotifBountyContext(targetUid, reqId) {
+      let reqPath = /databases/$(database)/documents/requests/$(reqId);
+      let reqData = get(reqPath).data;
+      return isValidDocId(reqId)
+        && exists(reqPath)
+        && reqData.requestedBy == targetUid
+        && reqData.fulfilled == true
+        && reqData.fulfilledBy == request.auth.uid;
+    }
+
+    function isSafeCrossUserNotification(targetUid) {
+      let data = request.resource.data;
+      let t = data.get('type', '');
+      let nId = data.get('noteId', '');
+      let rId = data.get('requestId', '');
+      return data.keys().hasOnly(['id', 'type', 'title', 'message', 'time', 'read', 'senderId', 'noteId', 'requestId'])
+        && targetUid != request.auth.uid
+        && data.get('senderId', '') == request.auth.uid
+        && data.get('read', true) == false
+        && data.get('id', '') is string && data.get('id', '').size() >= 3 && data.get('id', '').size() <= 120
+        && data.get('title', '') is string && data.get('title', '').size() >= 1 && data.get('title', '').size() <= 120
+        && data.get('message', '') is string && data.get('message', '').size() >= 1 && data.get('message', '').size() <= 500
+        && (
+          ((t == 'download' || t == 'message') && isSafeCrossUserNotifNoteContext(targetUid, nId))
+          || (t == 'award' && isSafeCrossUserNotifBountyContext(targetUid, rId))
+        );
+    }
+
+    function isValidDocId(val) {
+      return val is string && val.size() > 0 && val.size() <= 128 && !val.matches('.*[/].*');
+    }
+
+    function isValidNoteUploadRewardDoc(userId, noteId) {
+      let notePath = /databases/$(database)/documents/notes/$(noteId);
+      let createdNote = getAfter(notePath).data;
+      return !exists(notePath)
+        && existsAfter(notePath)
+        && createdNote.uploadedBy == userId
+        && request.resource.data.get('lastCreditAction', '') == 'note_upload:' + noteId
+        && request.resource.data.credits == oldCredits(resource.data) + createdNote.rewardCredits
+        && request.resource.data.uploadCount == oldUploads(resource.data) + 1;
+    }
+
+    function isValidNoteUploadReward(userId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let noteId = request.resource.data.get('lastRewardNoteId', '');
+      return affected.hasOnly(['credits', 'uploadCount', 'lastRewardNoteId', 'lastCreditAction', 'notifications'])
+        && affected.hasAll(['lastRewardNoteId', 'lastCreditAction'])
+        && isValidDocId(noteId)
+        && isValidNoteUploadRewardDoc(userId, noteId);
+    }
+
+    function isValidOwnerNoteDeleteUserDoc(userId, noteId) {
+      let notePath = /databases/$(database)/documents/notes/$(noteId);
+      let oldNote = get(notePath).data;
+      let reward = ('rewardCredits' in oldNote && oldNote.rewardCredits is number && oldNote.rewardCredits >= 0)
+        ? oldNote.rewardCredits
+        : 5;
+      let prevCredits = oldCredits(resource.data);
+      let prevUploads = oldUploads(resource.data);
+      let expectedUploads = prevUploads > 0 ? prevUploads - 1 : 0;
+      return exists(notePath)
+        && !existsAfter(notePath)
+        && oldNote.uploadedBy == userId
+        && prevCredits >= reward
+        && request.resource.data.get('lastCreditAction', '') == 'note_delete:' + noteId
+        && request.resource.data.credits == prevCredits - reward
+        && request.resource.data.uploadCount == expectedUploads;
+    }
+
+    function isValidOwnerNoteDeleteUserUpdate(userId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let noteId = request.resource.data.get('lastDeletedNoteId', '');
+      return affected.hasOnly(['credits', 'uploadCount', 'lastDeletedNoteId', 'lastCreditAction', 'notifications'])
+        && affected.hasAll(['lastDeletedNoteId', 'lastCreditAction'])
+        && isValidDocId(noteId)
+        && isValidOwnerNoteDeleteUserDoc(userId, noteId);
+    }
+
+    function isValidBountyStakeDoc(userId, reqId) {
+      let reqPath = /databases/$(database)/documents/requests/$(reqId);
+      let createdReq = getAfter(reqPath).data;
+      return !exists(reqPath)
+        && existsAfter(reqPath)
+        && createdReq.requestedBy == userId
+        && createdReq.fulfilled == false
+        && createdReq.bountyAmount is int
+        && createdReq.bountyAmount >= 1
+        && createdReq.bountyAmount <= 50
+        && request.resource.data.get('lastCreditAction', '') == 'bounty_stake:' + reqId
+        && request.resource.data.credits == oldCredits(resource.data) - createdReq.bountyAmount
+        && request.resource.data.credits >= 0;
+    }
+
+    function isValidBountyStake(userId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let reqId = request.resource.data.get('lastBountyActionId', '');
+      return affected.hasOnly(['credits', 'lastBountyActionId', 'lastCreditAction'])
+        && affected.hasAll(['credits', 'lastBountyActionId', 'lastCreditAction'])
+        && isValidDocId(reqId)
+        && isValidBountyStakeDoc(userId, reqId);
+    }
+
+    function isValidBountyRefundDoc(userId, reqId) {
+      let reqPath = /databases/$(database)/documents/requests/$(reqId);
+      let reqBefore = get(reqPath).data;
+      return exists(reqPath)
+        && !existsAfter(reqPath)
+        && reqBefore.requestedBy == userId
+        && reqBefore.fulfilled == false
+        && request.resource.data.get('lastCreditAction', '') == 'bounty_refund:' + reqId
+        && request.resource.data.credits == oldCredits(resource.data) + reqBefore.bountyAmount;
+    }
+
+    function isValidBountyRefund(userId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let reqId = request.resource.data.get('lastBountyActionId', '');
+      return affected.hasOnly(['credits', 'lastBountyActionId', 'lastCreditAction'])
+        && affected.hasAll(['credits', 'lastBountyActionId', 'lastCreditAction'])
+        && isValidDocId(reqId)
+        && isValidBountyRefundDoc(userId, reqId);
+    }
+
+    function isValidBountyFulfillByLinkDoc(userId, reqId) {
+      let reqPath = /databases/$(database)/documents/requests/$(reqId);
+      let reqBefore = get(reqPath).data;
+      let reqAfter = getAfter(reqPath).data;
+      return exists(reqPath)
+        && existsAfter(reqPath)
+        && reqBefore.fulfilled == false
+        && reqBefore.requestedBy != userId
+        && reqAfter.fulfilled == true
+        && reqAfter.fulfilledBy == userId
+        && request.resource.data.get('lastCreditAction', '') == 'bounty_link:' + reqId
+        && request.resource.data.credits == oldCredits(resource.data) + reqBefore.bountyAmount;
+    }
+
+    function isValidBountyFulfillByLink(userId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let reqId = request.resource.data.get('lastBountyActionId', '');
+      return affected.hasOnly(['credits', 'lastBountyActionId', 'lastCreditAction', 'notifications'])
+        && affected.hasAll(['credits', 'lastBountyActionId', 'lastCreditAction'])
+        && isValidDocId(reqId)
+        && isValidBountyFulfillByLinkDoc(userId, reqId);
+    }
+
+    function isValidBountyFulfillByUploadDocs(userId, noteId, reqId) {
+      let notePath = /databases/$(database)/documents/notes/$(noteId);
+      let reqPath = /databases/$(database)/documents/requests/$(reqId);
+      let createdNote = getAfter(notePath).data;
+      let reqBefore = get(reqPath).data;
+      let reqAfter = getAfter(reqPath).data;
+      return !exists(notePath)
+        && existsAfter(notePath)
+        && exists(reqPath)
+        && existsAfter(reqPath)
+        && createdNote.uploadedBy == userId
+        && reqBefore.fulfilled == false
+        && reqBefore.requestedBy != userId
+        && reqAfter.fulfilled == true
+        && reqAfter.fulfilledBy == userId
+        && reqAfter.noteId == noteId
+        && request.resource.data.get('lastCreditAction', '') == 'bounty_upload:' + noteId + ':' + reqId
+        && request.resource.data.credits == oldCredits(resource.data) + reqBefore.bountyAmount + createdNote.rewardCredits
+        && request.resource.data.uploadCount == oldUploads(resource.data) + 1;
+    }
+
+    function isValidBountyFulfillByUpload(userId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let noteId = request.resource.data.get('lastRewardNoteId', '');
+      let reqId = request.resource.data.get('lastBountyActionId', '');
+      return affected.hasOnly(['credits', 'uploadCount', 'lastRewardNoteId', 'lastBountyActionId', 'lastCreditAction', 'notifications'])
+        && affected.hasAll(['lastRewardNoteId', 'lastBountyActionId', 'lastCreditAction'])
+        && isValidDocId(noteId)
+        && isValidDocId(reqId)
+        && isValidBountyFulfillByUploadDocs(userId, noteId, reqId);
+    }
+
+    function isValidNoteCreateBountyLock(uBefore, uAfter, noteId, reward, reqId) {
+      let reqPath = /databases/$(database)/documents/requests/$(reqId);
+      return exists(reqPath)
+        && existsAfter(reqPath)
+        && getAfter(reqPath).data.noteId == noteId
+        && uAfter.credits == oldCredits(uBefore) + get(reqPath).data.bountyAmount + reward;
+    }
+
+    function isValidNoteCreateCreditLock(noteId) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let uBefore = get(uPath).data;
+      let uAfter = getAfter(uPath).data;
+      let reward = request.resource.data.rewardCredits;
+      let reqId = uAfter.get('lastBountyActionId', '');
+      let nextAction = uAfter.get('lastCreditAction', '');
+      return exists(uPath)
+        && existsAfter(uPath)
+        && nextAction != uBefore.get('lastCreditAction', '')
+        && uAfter.get('lastRewardNoteId', '') == noteId
+        && uAfter.get('uploadCount', 0) == oldUploads(uBefore) + 1
+        && (
+          (nextAction == 'note_upload:' + noteId
+            && uAfter.credits == oldCredits(uBefore) + reward)
+          || (isValidDocId(reqId)
+            && nextAction == 'bounty_upload:' + noteId + ':' + reqId
+            && isValidNoteCreateBountyLock(uBefore, uAfter, noteId, reward, reqId))
+        );
+    }
+
+    function isValidOwnerNoteDelete(noteId) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let uBefore = get(uPath).data;
+      let uAfter = getAfter(uPath).data;
+      let reward = ('rewardCredits' in resource.data && resource.data.rewardCredits is number && resource.data.rewardCredits >= 0)
+        ? resource.data.rewardCredits
+        : 5;
+      let prevCredits = oldCredits(uBefore);
+      let prevUploads = oldUploads(uBefore);
+      let expectedUploads = prevUploads > 0 ? prevUploads - 1 : 0;
+      let nextAction = uAfter.get('lastCreditAction', '');
+      return exists(uPath)
+        && existsAfter(uPath)
+        && prevCredits >= reward
+        && nextAction != uBefore.get('lastCreditAction', '')
+        && uAfter.get('lastDeletedNoteId', '') == noteId
+        && nextAction == 'note_delete:' + noteId
+        && uAfter.credits == prevCredits - reward
+        && uAfter.uploadCount == expectedUploads;
+    }
+
+    function isValidRequestCreateLock(requestId) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let uBefore = get(uPath).data;
+      let uAfter = getAfter(uPath).data;
+      let nextAction = uAfter.get('lastCreditAction', '');
+      return exists(uPath)
+        && existsAfter(uPath)
+        && nextAction != uBefore.get('lastCreditAction', '')
+        && uAfter.get('lastBountyActionId', '') == requestId
+        && nextAction == 'bounty_stake:' + requestId
+        && uAfter.credits == oldCredits(uBefore) - request.resource.data.bountyAmount
+        && uAfter.credits >= 0;
+    }
+
+    function isValidRequestFulfillNoteBranch(uBefore, uAfter, requestId, noteId, nextAction) {
+      let notePath = /databases/$(database)/documents/notes/$(noteId);
+      return (
+          exists(notePath)
+          && existsAfter(notePath)
+          && nextAction == 'bounty_link:' + requestId
+          && uAfter.credits == oldCredits(uBefore) + resource.data.bountyAmount
+        ) || (
+          !exists(notePath)
+          && existsAfter(notePath)
+          && uAfter.get('lastRewardNoteId', '') == noteId
+          && nextAction == 'bounty_upload:' + noteId + ':' + requestId
+          && uAfter.credits == oldCredits(uBefore) + resource.data.bountyAmount + getAfter(notePath).data.rewardCredits
+        );
+    }
+
+    function isValidRequestFulfillLock(requestId) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let uBefore = get(uPath).data;
+      let uAfter = getAfter(uPath).data;
+      let noteId = request.resource.data.get('noteId', '');
+      let nextAction = uAfter.get('lastCreditAction', '');
+      return exists(uPath)
+        && existsAfter(uPath)
+        && isValidDocId(noteId)
+        && nextAction != uBefore.get('lastCreditAction', '')
+        && uAfter.get('lastBountyActionId', '') == requestId
+        && isValidRequestFulfillNoteBranch(uBefore, uAfter, requestId, noteId, nextAction);
+    }
+
+    function isValidRequestDeleteLock(requestId) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let uBefore = get(uPath).data;
+      let uAfter = getAfter(uPath).data;
+      let nextAction = uAfter.get('lastCreditAction', '');
+      return exists(uPath)
+        && existsAfter(uPath)
+        && nextAction != uBefore.get('lastCreditAction', '')
+        && uAfter.get('lastBountyActionId', '') == requestId
+        && nextAction == 'bounty_refund:' + requestId
+        && uAfter.credits == oldCredits(uBefore) + resource.data.bountyAmount;
+    }
+
+    function isValidDownloadSpend() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let prevDl = ('downloadHistory' in resource.data && resource.data.downloadHistory is list)
+        ? resource.data.downloadHistory
+        : [];
+      let nextDl = request.resource.data.get('downloadHistory', []);
+      return affected.hasOnly(['credits', 'downloadHistory'])
+        && (!affected.hasAny(['downloadHistory'])
+            || (nextDl is list
+                && nextDl.size() >= prevDl.size()
+                && nextDl.hasAll(prevDl)))
+        && (!affected.hasAny(['credits'])
+            || (request.resource.data.credits is number
+                && request.resource.data.credits >= 0
+                && request.resource.data.credits <= oldCredits(resource.data)));
+    }
+
+    function isValidNoteRatingUpdate() {
+      let prevRatings = ('ratings' in resource.data && resource.data.ratings is map)
+        ? resource.data.ratings
+        : {};
+      let nextRatings = request.resource.data.ratings;
+      return onlyChanges(['ratings'])
+        && !isOwner(resource.data.uploadedBy)
+        && nextRatings is map
+        && (
+          ('ratings' in resource.data && resource.data.ratings is map)
+            ? nextRatings.diff(prevRatings).affectedKeys().hasOnly([request.auth.uid])
+            : nextRatings.keys().hasOnly([request.auth.uid])
+        )
+        && nextRatings[request.auth.uid] is int
+        && nextRatings[request.auth.uid] >= 1
+        && nextRatings[request.auth.uid] <= 5;
     }
 
     // ─── Notes ────────────────────────────────────────────────────────────────
     match /notes/{noteId} {
       allow read: if true;
 
-      // 🔒 FIX: Prevent users from self-setting verified:true or faking uploadedBy
-      allow create: if isSignedIn()
-        && request.resource.data.uploadedBy == request.auth.uid
-        && request.resource.data.verified == false;
+      // Enforce verified email, ownership, non-suspended author, safe Cloudinary URL, bounded text fields, accurate rewardCredits, zero initial counters, and 1:1 batch lock
+      allow create: if isAdmin()
+        || (isVerifiedUser()
+          && isNotSuspended()
+          && request.resource.data.uploadedBy == request.auth.uid
+          && (request.resource.data.verified == false || isAutoVerifyEnabled())
+          && isValidCloudinaryUrl(request.resource.data.fileURL)
+          && isValidNoteFields(request.resource.data)
+          && (!('downloadCount' in request.resource.data) || request.resource.data.downloadCount == 0)
+          && (!('viewCount' in request.resource.data) || request.resource.data.viewCount == 0)
+          && (!('ratings' in request.resource.data) || (request.resource.data.ratings is map && request.resource.data.ratings.size() == 0))
+          && (!('fileSizeBytes' in request.resource.data) || (request.resource.data.fileSizeBytes is int && request.resource.data.fileSizeBytes >= 100))
+          && (!('pages' in request.resource.data) || (request.resource.data.pages is int && request.resource.data.pages >= 1))
+          && request.resource.data.rewardCredits == getCreditsPerUpload()
+          && isValidNoteCreateCreditLock(noteId));
 
-      allow update: if isSignedIn() && (
-        // Owner can edit their own note metadata but NOT downloadCount or verified
+      allow update: if isVerifiedUser() && isNotSuspended() && (
+        // Owner can only edit safe metadata; fileURL replacement requires valid Cloudinary URL and revokes prior verification
         (isOwner(resource.data.uploadedBy)
-          && !onlyChanges(['downloadCount', 'verified']))
-        // Any signed-in user can rate a note
-        || onlyChanges(['ratings'])
-        // Any signed-in user can increment download count
-        || onlyChanges(['downloadCount'])
-        // Admin can do anything (verify, feature, etc.)
+          && onlyChanges(['title', 'subject', 'description', 'updatedAt', 'archived', 'fileURL', 'publicId', 'pages', 'verified'])
+          && touchesNoneOf(['downloadCount', 'viewCount', 'uploadedBy', 'rewardCredits', 'ratings', 'createdAt'])
+          && isValidNoteFields(request.resource.data)
+          && (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verified'])
+            || (request.resource.data.diff(resource.data).affectedKeys().hasAny(['fileURL']) && request.resource.data.verified == false)
+          )
+          && (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['fileURL'])
+            || (isValidCloudinaryUrl(request.resource.data.fileURL) && request.resource.data.verified == false)
+          ))
+        // Signed-in non-owner can only set their own integer rating (1..5)
+        || isValidNoteRatingUpdate()
+        // Any signed-in user can strictly increment downloadCount by +1
+        || (onlyChanges(['downloadCount'])
+            && request.resource.data.downloadCount is int
+            && request.resource.data.downloadCount == (('downloadCount' in resource.data && resource.data.downloadCount is int ? resource.data.downloadCount : 0) + 1))
+        // Any signed-in user can strictly increment viewCount by +1
+        || (onlyChanges(['viewCount'])
+            && request.resource.data.viewCount is int
+            && request.resource.data.viewCount == (('viewCount' in resource.data && resource.data.viewCount is int ? resource.data.viewCount : 0) + 1))
+        // Admin can do anything
         || isAdmin()
       );
 
-      allow delete: if isSignedIn()
-        && (isOwner(resource.data.uploadedBy) || isAdmin());
+      // Owners must reconcile their credits & uploadCount atomically when deleting a note (1:1 batch lock, no zero-clamping)
+      allow delete: if isAdmin()
+        || (isVerifiedUser() && isOwner(resource.data.uploadedBy) && isNotSuspended() && isValidOwnerNoteDelete(noteId));
 
       // ─── Public Page-Anchored Q&A / Doubt Threads ───────────────────────────
       match /questions/{questionId} {
         allow read: if true;
-        allow create: if isSignedIn()
-          && request.resource.data.authorId == request.auth.uid;
-        allow update: if isSignedIn() && (
-          isOwner(resource.data.authorId)
-          || isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy)
-          || onlyChanges(['replies'])
-          || onlyChanges(['upvotedBy'])
-          || onlyChanges(['resolved', 'resolvedBy', 'resolvedAt'])
+
+        allow create: if isVerifiedUser()
+          && isNotSuspended()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 3
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.resolved == false
+          && (!('replies' in request.resource.data) || (request.resource.data.replies is list && request.resource.data.replies.size() == 0))
+          && (!('upvotedBy' in request.resource.data)
+              || (request.resource.data.upvotedBy is list
+                  && request.resource.data.upvotedBy.size() <= 1
+                  && request.resource.data.upvotedBy.hasOnly([request.auth.uid])));
+
+        allow update: if isVerifiedUser() && isNotSuspended() && (
+          // Author can edit only text/tag
+          (isOwner(resource.data.authorId) && onlyChanges(['text', 'tag']))
+          // Author, note uploader, or admin can resolve/reopen
+          || ((isOwner(resource.data.authorId)
+              || isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy))
+              && onlyChanges(['resolved', 'resolvedBy', 'resolvedAt']))
+          // Any active signed-in user can append their own reply without modifying existing replies
+          || (onlyChanges(['replies']) && isValidQuestionReplyAppend(noteId))
+          // Any active signed-in user can toggle ONLY their own UID in upvotedBy
+          || (onlyChanges(['upvotedBy']) && isValidQuestionUpvoteToggle())
           || isAdmin()
         );
-        allow delete: if isSignedIn()
+
+        allow delete: if isVerifiedUser()
+          && isNotSuspended()
           && (isOwner(resource.data.authorId)
             || isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy)
             || isAdmin());
       }
     }
 
-    // ─── Users ────────────────────────────────────────────────────────────────
-    match /users/{userId} {
-      // 🔒 FIX: Only signed-in users can read profiles (prevents email harvesting by bots)
-      allow read: if isSignedIn() || isAdmin();
+    // ─── Public Profiles (Non-PII Directory & Online Status) ──────────────────
+    match /publicProfiles/{userId} {
+      allow read: if true;
 
-      // Users can create their own document (on first signup)
-      allow create: if isSignedIn() && isOwner(userId);
-
-      // 🔒 HARDENED: Users can update their own profile fields (name, bio, lastSeen, etc.)
-      // Users CANNOT tamper with reports, strikes, role, or isAdmin flags.
-      // Credits balance cannot be made negative.
-      allow update: if isSignedIn() && (
-        (isOwner(userId) 
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin', 'reports'])
-          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['credits']) || (request.resource.data.credits is number && request.resource.data.credits >= 0))
-        )
-        // Other signed-in users can only record notifications/reports
-        || onlyChanges(['notifications', 'reports'])
-        || isAdmin()
-      );
+      allow create, update: if isAdmin()
+        || (isOwner(userId)
+          && isVerifiedUser()
+          && isValidProfileFields(request.resource.data)
+          && !request.resource.data.keys().hasAny([
+            'email', 'downloadHistory', 'notifications', 'credits',
+            'reports', 'role', 'isAdmin', 'verified', 'banned',
+            'lastRewardNoteId', 'lastBountyActionId', 'lastDeletedNoteId', 'lastCreditAction'
+          ])
+          && (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid)
+          && (!('uploadCount' in request.resource.data) || (request.resource.data.uploadCount is int && request.resource.data.uploadCount >= 0))
+          && (resource == null
+            ? !('suspended' in request.resource.data)
+            : !request.resource.data.diff(resource.data).affectedKeys().hasAny(['suspended'])));
 
       allow delete: if isAdmin();
     }
 
+    // ─── Users ────────────────────────────────────────────────────────────────
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Users can create their own profile ONLY with a verified email and when signups are allowed, with starter credits (5) and zero privileged flags
+      allow create: if isOwner(userId)
+        && isVerifiedUser()
+        && (isSignupsAllowed() || isAdmin())
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.credits == 5
+        && (!('uploadCount' in request.resource.data) || request.resource.data.uploadCount == 0)
+        && (!('reports' in request.resource.data) || request.resource.data.reports == 0)
+        && !request.resource.data.keys().hasAny(['role', 'isAdmin', 'verified', 'banned']);
+
+      allow update: if isVerifiedUser() && (
+        (isOwner(userId)
+          && touchesNoneOf(['role', 'isAdmin', 'reports', 'verified', 'banned', 'userId'])
+          && (!('notifications' in request.resource.data) || (request.resource.data.notifications is list && request.resource.data.notifications.size() <= 100))
+          && isValidProfileFields(request.resource.data)
+          && (
+            // 1. Profile, presence, bookmarks, or reading notifications (no credit/uploadCount/action-lock changes)
+            touchesNoneOf(['credits', 'uploadCount', 'lastRewardNoteId', 'lastBountyActionId', 'lastDeletedNoteId', 'lastCreditAction'])
+            // 2. Spending credits on downloads (decreases only, locked to downloadHistory)
+            || isValidDownloadSpend()
+            // 3. Atomic credit & uploadCount deduction tied 1:1 to owner note deletion (no zero-clamping)
+            || isValidOwnerNoteDeleteUserUpdate(userId)
+            // 4. Atomic credit & uploadCount reward tied 1:1 to a new note upload
+            || isValidNoteUploadReward(userId)
+            // 5. Atomic bounty stake tied 1:1 to creating a new request
+            || isValidBountyStake(userId)
+            // 6. Atomic bounty refund tied 1:1 to deleting an unfulfilled request
+            || isValidBountyRefund(userId)
+            // 7. Atomic bounty payout tied 1:1 to fulfilling someone else's request via existing note
+            || isValidBountyFulfillByLink(userId)
+            // 8. Atomic bounty + upload payout tied 1:1 to fulfilling via new note
+            || isValidBountyFulfillByUpload(userId)
+            // 9. Legacy profile healing (negative credit clamp or one-time missing uploadCount backfill)
+            || (onlyChanges(['credits']) && ('credits' in resource.data) && resource.data.credits < 0 && request.resource.data.credits == 0)
+            || (!('uploadCount' in resource.data)
+                && touchesNoneOf(['credits', 'lastRewardNoteId', 'lastBountyActionId', 'lastDeletedNoteId', 'lastCreditAction'])
+                && request.resource.data.uploadCount is int
+                && request.resource.data.uploadCount >= 0
+                && request.resource.data.uploadCount <= 100)
+          ))
+        || isAdmin()
+      );
+
+      // Client self-deletion is disallowed to prevent strike wipes and auth/requires-recent-login races.
+      // Account deletion deletes Firebase Auth first and leaves user doc removal to Admin / backend cleanup.
+      allow delete: if isAdmin();
+
+      // ─── User Inbox Subcollection (prevents 1 MiB doc lockout & notification spoofing) ───
+      match /notifications/{notifId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isAdmin()
+          || (isVerifiedUser() && isNotSuspended() && isSafeCrossUserNotification(userId));
+        allow update: if isAdmin()
+          || (isVerifiedUser() && isOwner(userId) && onlyChanges(['read']));
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
     // ─── Chat Rooms ───────────────────────────────────────────────────────────
     match /chatRooms/{roomId} {
-      allow read, update, delete: if isSignedIn()
+      allow read: if isSignedIn()
         && (request.auth.uid in resource.data.members || isAdmin());
 
-      allow create: if isSignedIn();
+      allow create: if isVerifiedUser() && isNotSuspended()
+        && request.resource.data.members is list
+        && request.resource.data.members.size() == 2
+        && request.auth.uid in request.resource.data.members
+        && request.resource.data.members[0] is string
+        && request.resource.data.members[1] is string
+        && request.resource.data.members[0] != request.resource.data.members[1];
+
+      allow update: if isVerifiedUser()
+        && (isAdmin()
+          || (request.auth.uid in resource.data.members
+              && isNotSuspended()
+              && touchesNoneOf(['members', 'createdAt'])));
+
+      allow delete: if isAdmin();
 
       match /messages/{msgId} {
-        allow read, write: if isSignedIn()
-          && (request.auth.uid in get(/databases/$(database)/documents/chatRooms/$(roomId)).data.members
-            || isAdmin());
+        allow read: if isRoomMember(roomId) || isAdmin();
+
+        allow create: if isAdmin()
+          || (isVerifiedUser()
+              && isRoomMember(roomId)
+              && isNotSuspended()
+              && request.resource.data.senderId == request.auth.uid
+              && request.resource.data.text is string
+              && request.resource.data.text.size() >= 1
+              && request.resource.data.text.size() <= 4000);
+
+        allow update: if isAdmin()
+          || (isVerifiedUser()
+              && isRoomMember(roomId)
+              && isNotSuspended()
+              && onlyChanges(['deletedBy'])
+              && isValidMessageDeletedByAppend());
+
+        allow delete: if isAdmin()
+          || (isVerifiedUser()
+              && isRoomMember(roomId)
+              && isNotSuspended()
+              && isOwner(resource.data.senderId));
       }
     }
 
     // ─── Reports ──────────────────────────────────────────────────────────────
     match /reports/{reportId} {
-      allow create: if isSignedIn();
+      allow create: if isVerifiedUser() && isNotSuspended()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.noteId is string
+        && request.resource.data.noteId.size() >= 1
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 3
+        && request.resource.data.reason.size() <= 1000
+        && request.resource.data.status == 'pending';
       allow read: if isSignedIn()
         && (isOwner(resource.data.reporterId)
           || isOwner(resource.data.uploaderId)
           || isAdmin());
       allow delete: if isAdmin()
-        || (isSignedIn() && isOwner(resource.data.reporterId));
+        || (isVerifiedUser() && isNotSuspended() && isOwner(resource.data.reporterId))
+        || (isVerifiedUser() && isNotSuspended()
+          && isOwner(resource.data.uploaderId)
+          && (!exists(/databases/$(database)/documents/notes/$(resource.data.noteId))
+            || !existsAfter(/databases/$(database)/documents/notes/$(resource.data.noteId))));
     }
 
     // ─── Appeals ──────────────────────────────────────────────────────────────
     match /appeals/{appealId} {
-      allow create: if isSignedIn();
+      // Suspended users must still be able to submit an appeal (email verification required)
+      allow create: if isVerifiedUser()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 5
+        && request.resource.data.reason.size() <= 2000
+        && request.resource.data.status == 'pending';
       allow read, update, delete: if isAdmin();
     }
 
     // ─── Support Queries ──────────────────────────────────────────────────────
     match /queries/{id} {
-      allow create: if isSignedIn();
-      // 🔒 FIX: Users can only read their own queries (not everyone else's)
+      allow create: if isVerifiedUser()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 3
+        && request.resource.data.message.size() <= 2000
+        && request.resource.data.status == 'pending'
+        && request.resource.data.replied == false;
       allow read: if isSignedIn() && (isOwner(resource.data.userId) || isAdmin());
       allow update, delete: if isAdmin();
     }
 
     // ─── Search Logs ──────────────────────────────────────────────────────────
     match /searchLogs/{id} {
-      allow create: if true; // anonymous search logging is fine
+      allow create: if request.resource.data.keys().hasOnly(['query', 'timestamp', 'userEmail', 'userId'])
+        && request.resource.data.query is string
+        && request.resource.data.query.size() >= 3
+        && request.resource.data.query.size() <= 120
+        && (
+          (!isSignedIn() && request.resource.data.userId == 'anonymous')
+          || (isSignedIn() && request.resource.data.userId == request.auth.uid)
+        );
       allow read, delete: if isAdmin();
     }
 
@@ -141,7 +765,7 @@ service cloud.firestore {
 
     // ─── Scheduled Broadcasts ─────────────────────────────────────────────────
     match /scheduled_broadcasts/{id} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
@@ -155,30 +779,55 @@ service cloud.firestore {
     match /notifications/{notifId} {
       allow read: if isSignedIn() && isOwner(resource.data.userId);
       allow create, delete: if isAdmin();
-      allow update: if isSignedIn()
+      allow update: if isVerifiedUser()
         && isOwner(resource.data.userId)
-        && onlyChanges(['read']); // users can only mark as read
+        && onlyChanges(['read']);
     }
 
     // ─── Note Requests / Bounties ─────────────────────────────────────────────
     match /requests/{requestId} {
       allow read: if true;
-      allow create: if isSignedIn()
-        && request.resource.data.requestedBy == request.auth.uid
-        && request.resource.data.fulfilled == false;
-      allow update: if isSignedIn() && (
-        // Owner can modify details or cancel
-        isOwner(resource.data.requestedBy)
-        // Any logged-in user can fulfill
-        || (resource.data.fulfilled == false
-            && request.resource.data.fulfilled == true
-            && request.resource.data.fulfilledBy == request.auth.uid
-            && onlyChanges(['fulfilled', 'fulfilledBy', 'fulfilledByName', 'noteId', 'noteSlug', 'fulfilledAt']))
-        // Admin can update anything
+
+      // Requester must atomically deduct bountyAmount from their own credits and bind lastBountyActionId in the same transaction
+      allow create: if isAdmin()
+        || (isVerifiedUser()
+          && isNotSuspended()
+          && request.resource.data.requestedBy == request.auth.uid
+          && isValidRequestFields(request.resource.data)
+          && request.resource.data.fulfilled == false
+          && request.resource.data.bountyAmount is int
+          && request.resource.data.bountyAmount >= 1
+          && request.resource.data.bountyAmount <= 50
+          && isValidRequestCreateLock(requestId));
+
+      allow update: if isVerifiedUser() && (
+        (isNotSuspended() && (
+          // Owner can only edit title/subject/description while unfulfilled (never bountyAmount)
+          (isOwner(resource.data.requestedBy)
+            && resource.data.fulfilled == false
+            && isValidRequestFields(request.resource.data)
+            && onlyChanges(['title', 'subject', 'description']))
+          // Another verified user can fulfill with a real note they own and bind 1:1 payout lock
+          || (resource.data.fulfilled == false
+              && resource.data.requestedBy != request.auth.uid
+              && request.resource.data.fulfilled == true
+              && request.resource.data.fulfilledBy == request.auth.uid
+              && onlyChanges(['fulfilled', 'fulfilledBy', 'fulfilledByName', 'noteId', 'noteSlug', 'fulfilledAt'])
+              && request.resource.data.noteId is string
+              && existsAfter(/databases/$(database)/documents/notes/$(request.resource.data.noteId))
+              && getAfter(/databases/$(database)/documents/notes/$(request.resource.data.noteId)).data.uploadedBy == request.auth.uid
+              && isValidRequestFulfillLock(requestId))
+        ))
         || isAdmin()
       );
-      allow delete: if isSignedIn()
-        && (isOwner(resource.data.requestedBy) || isAdmin());
+
+      // Canceling an unfulfilled bounty must atomically refund bountyAmount and bind lastBountyActionId in the same transaction
+      allow delete: if isAdmin()
+        || (isVerifiedUser()
+            && isNotSuspended()
+            && isOwner(resource.data.requestedBy)
+            && resource.data.fulfilled == false
+            && isValidRequestDeleteLock(requestId));
     }
 
     // ─── Deny everything else by default ──────────────────────────────────────
@@ -187,4 +836,3 @@ service cloud.firestore {
     }
   }
 }
-

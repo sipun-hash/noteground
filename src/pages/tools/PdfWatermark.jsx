@@ -1,124 +1,71 @@
 import SEO from '../../components/SEO';
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { buildToolStructuredData } from '../../utils/seoSchemas';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import {
-    ChevronLeft, ChevronRight, ChevronDown, X, Upload, Type, Image as ImageIcon, FileText,
-    Check, AlertCircle, RotateCw, Hash, Download, Plus, Sparkles
+    ChevronLeft, ChevronRight, X, Type, Image as ImageIcon, FileText,
+    Check, AlertCircle, RotateCw, Hash, Download, Plus, Sparkles,
+    ArrowRight, Eye, Minimize2, Lock, Unlock
 } from 'lucide-react';
 import JSZip from 'jszip';
-import { PDFDocument, StandardFonts, rgb, degrees } from 'pdf-lib';
+import { StandardFonts, rgb } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
-import { consumeHandoffFiles } from '../../services/toolHandoffStore';
-import ToolChainActions from '../../components/ToolChainActions';
+import { configurePdfWorker } from '../../utils/pdfWorker';
+import { loadEditablePdfDoc } from '../../utils/pdfLoadSafe';
+import { measurePdfTextSafe, drawPdfTextSafe } from '../../utils/pdfTextSafe';
+import {
+    isPdfFile,
+    formatBytesCompact,
+    canvasToThumbnailUrl
+} from '../../utils/pdfMergeHelpers';
+import { consumeHandoffFiles, getChainTargets, setHandoffFiles } from '../../services/toolHandoffStore';
 
-// Set up PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
-
-const SmoothSelect = ({ value, onChange, options, ariaLabel }) => {
-    const [open, setOpen] = useState(false);
-    const containerRef = useRef(null);
-
-    useEffect(() => {
-        if (!open) return;
-        const handleOutside = (e) => {
-            if (containerRef.current && !containerRef.current.contains(e.target)) {
-                setOpen(false);
-            }
-        };
-        const handleKey = (e) => {
-            if (e.key === 'Escape') setOpen(false);
-        };
-        document.addEventListener('mousedown', handleOutside);
-        document.addEventListener('keydown', handleKey);
-        return () => {
-            document.removeEventListener('mousedown', handleOutside);
-            document.removeEventListener('keydown', handleKey);
-        };
-    }, [open]);
-
-    const selectedOption = options.find((opt) => opt.value === value) || options[0];
-
-    return (
-        <div className={`wm-dropdown ${open ? 'is-open' : ''}`} ref={containerRef}>
-            <button
-                type="button"
-                className="wm-dropdown-trigger"
-                onClick={() => setOpen((prev) => !prev)}
-                aria-haspopup="listbox"
-                aria-expanded={open}
-                aria-label={ariaLabel}
-            >
-                <span className="wm-dropdown-value">{selectedOption?.label}</span>
-                <ChevronDown size={14} className="wm-dropdown-chevron" />
-            </button>
-
-            {open && (
-                <div className="wm-dropdown-menu" role="listbox">
-                    {options.map((opt) => {
-                        const isSelected = opt.value === value;
-                        return (
-                            <button
-                                key={opt.value}
-                                type="button"
-                                role="option"
-                                aria-selected={isSelected}
-                                className={`wm-dropdown-item ${isSelected ? 'is-selected' : ''}`}
-                                onClick={() => {
-                                    onChange(opt.value);
-                                    setOpen(false);
-                                }}
-                            >
-                                <span className="wm-dropdown-item-label">{opt.label}</span>
-                                {opt.hint && (
-                                    <span className="wm-dropdown-item-hint">{opt.hint}</span>
-                                )}
-                                {isSelected && <Check size={13} className="wm-dropdown-check" />}
-                            </button>
-                        );
-                    })}
-                </div>
-            )}
-        </div>
-    );
-};
+configurePdfWorker(pdfjsLib);
 
 const FONT_OPTIONS = [
-    { value: 'Helvetica', label: 'Helvetica', hint: 'Sans' },
-    { value: 'TimesRoman', label: 'Times New Roman', hint: 'Serif' },
-    { value: 'Courier', label: 'Courier', hint: 'Mono' }
+    { value: 'Helvetica', label: 'Helvetica' },
+    { value: 'TimesRoman', label: 'Times Serif' },
+    { value: 'Courier', label: 'Courier' }
 ];
 
 const POSITION_OPTIONS = [
-    { value: 'Bottom Center', label: 'Bottom Center' },
-    { value: 'Bottom Right', label: 'Bottom Right' },
-    { value: 'Bottom Left', label: 'Bottom Left' },
-    { value: 'Top Center', label: 'Top Center' },
-    { value: 'Top Right', label: 'Top Right' },
-    { value: 'Top Left', label: 'Top Left' }
+    { value: 'Top Left', label: 'Top L' },
+    { value: 'Top Center', label: 'Top C' },
+    { value: 'Top Right', label: 'Top R' },
+    { value: 'Bottom Left', label: 'Bot L' },
+    { value: 'Bottom Center', label: 'Bot C' },
+    { value: 'Bottom Right', label: 'Bot R' }
 ];
 
 const FORMAT_OPTIONS = [
-    { value: 'Page X of Y', label: 'Page X of Y', hint: '1 of 5' },
-    { value: 'Page 0X of 0Y', label: 'Page 0X of 0Y', hint: '01 of 05' },
-    { value: 'X / Y', label: 'X / Y', hint: '1 / 5' },
-    { value: '0X / 0Y', label: '0X / 0Y', hint: '01 / 05' },
-    { value: 'X', label: 'X', hint: '1' },
-    { value: '0X', label: '0X', hint: '01' }
+    { value: 'Page X of Y', label: 'Page 1 of 5' },
+    { value: 'Page 0X of 0Y', label: 'Page 01 of 05' },
+    { value: 'X / Y', label: '1 / 5' },
+    { value: '0X / 0Y', label: '01 / 05' },
+    { value: 'X', label: '1' },
+    { value: '0X', label: '01' }
 ];
 
 const PAGE_FILTER_OPTIONS = [
-    { value: 'all', label: 'All Pages' },
-    { value: 'odd', label: 'Odd Pages' },
-    { value: 'even', label: 'Even Pages' },
-    { value: 'custom', label: 'Custom Range' }
+    { value: 'all', label: 'All' },
+    { value: 'odd', label: 'Odd' },
+    { value: 'even', label: 'Even' },
+    { value: 'custom', label: 'Range' }
 ];
 
 const MULTI_NUMBER_OPTIONS = [
-    { value: 'restart', label: 'Restart Each PDF', hint: '1..N' },
-    { value: 'continuous', label: 'Continuous Across All', hint: '1..Total' },
-    { value: 'custom', label: 'Custom Per PDF', hint: 'Per File' }
+    { value: 'restart', label: 'Restart 1..N' },
+    { value: 'continuous', label: 'Continuous' },
+    { value: 'custom', label: 'Per PDF' }
 ];
+
+const TOOL_CARD_META = {
+    'pdf-viewer': { icon: Eye, desc: 'Read & annotate' },
+    'pdf-compressor': { icon: Minimize2, desc: 'Reduce file size' },
+    'pdf-protect': { icon: Lock, desc: 'Set password lock' },
+    'pdf-unlock': { icon: Unlock, desc: 'Remove security' }
+};
 
 const PdfWatermark = () => {
     const navigate = useNavigate();
@@ -127,14 +74,14 @@ const PdfWatermark = () => {
     const imageInputRef = useRef(null);
     const previewImgRef = useRef(null);
     const previewCacheRef = useRef(new Map());
+    const pdfDocCacheRef = useRef(new Map());
     const touchStartRef = useRef(null);
+    const resultUrlRef = useRef(null);
 
     const [files, setFiles] = useState([]);
     const [uploading, setUploading] = useState(false);
     const [uploadProgress, setUploadProgress] = useState(0);
     const [uploadStatus, setUploadStatus] = useState('');
-    const [uploadStep, setUploadStep] = useState('read'); // 'read' | 'parse' | 'preview' | 'done'
-    const [uploadMeta, setUploadMeta] = useState({ current: 0, total: 0, fileName: '', fileSize: 0 });
 
     const [processing, setProcessing] = useState(false);
     const [processProgress, setProcessProgress] = useState(0);
@@ -143,95 +90,130 @@ const PdfWatermark = () => {
     const [success, setSuccess] = useState(null);
     const [isDraggingOver, setIsDraggingOver] = useState(false);
 
-    // Tab control inside sidebar
-    const [activeTab, setActiveTab] = useState('watermark'); // 'watermark' | 'numbering'
+    // Completion & tool handoff state
+    const [completeResult, setCompleteResult] = useState(null);
+    const [handoffBusyId, setHandoffBusyId] = useState(null);
 
-    // Watermark Configuration
+    // Sidebar tabs
+    const [activeTab, setActiveTab] = useState('watermark'); // 'watermark' | 'numbering'
     const [watermarkType, setWatermarkType] = useState('text'); // 'text' | 'image'
 
-    // Text watermark settings
+    // Text watermark config
     const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL');
     const [watermarkFont, setWatermarkFont] = useState('Helvetica');
     const [watermarkSize, setWatermarkSize] = useState(48);
-    const [watermarkColor, setWatermarkColor] = useState('#ef4444');
+    const [watermarkColor, setWatermarkColor] = useState('#8b5cf6');
     const [watermarkRotation, setWatermarkRotation] = useState(45);
-    const [watermarkOpacity, setWatermarkOpacity] = useState(0.2);
+    const [watermarkOpacity, setWatermarkOpacity] = useState(0.22);
 
-    // Image watermark settings
-    const [imageWatermark, setImageWatermark] = useState(null); // { bytes, type, name, width, height }
+    // Logo watermark config
+    const [imageWatermark, setImageWatermark] = useState(null);
     const [watermarkImageScale, setWatermarkImageScale] = useState(0.5);
-    const [watermarkImageOpacity, setWatermarkImageOpacity] = useState(0.2);
+    const [watermarkImageOpacity, setWatermarkImageOpacity] = useState(0.25);
     const [imagePreviewUrl, setImagePreviewUrl] = useState(null);
 
-    // Page Numbering Settings
+    // Page numbering config
     const [addPageNumbers, setAddPageNumbers] = useState(false);
     const [pageNumberPosition, setPageNumberPosition] = useState('Bottom Center');
     const [pageNumberFormat, setPageNumberFormat] = useState('Page X of Y');
     const [pageNumberSize, setPageNumberSize] = useState(11);
-    const [pageNumberColor, setPageNumberColor] = useState('#64748b');
+    const [pageNumberColor, setPageNumberColor] = useState('#475569');
     const [pageNumberStart, setPageNumberStart] = useState(1);
     const [addNumberBorder, setAddNumberBorder] = useState(false);
-    const [multiNumberMode, setMultiNumberMode] = useState('restart'); // 'restart' | 'continuous' | 'custom'
+    const [multiNumberMode, setMultiNumberMode] = useState('restart');
 
     // Page range & output
-    const [pageFilterMode, setPageFilterMode] = useState('all'); // 'all' | 'odd' | 'even' | 'custom'
+    const [pageFilterMode, setPageFilterMode] = useState('all');
     const [customPageRange, setCustomPageRange] = useState('1-3');
-    const [outputName, setOutputName] = useState('watermarked_documents');
+    const [outputName, setOutputName] = useState('watermarked_document');
 
     const effectivePageRange = pageFilterMode === 'custom' ? customPageRange : pageFilterMode;
 
-    // Live Preview State
+    // Live preview state
     const [previewData, setPreviewData] = useState(null);
     const [previewFileId, setPreviewFileId] = useState(null);
     const [previewPageNum, setPreviewPageNum] = useState(1);
     const [previewLoading, setPreviewLoading] = useState(false);
     const [previewScaleRatio, setPreviewScaleRatio] = useState(0.5);
 
-    const activePreviewIndex = files.findIndex(f => f.id === previewFileId);
+    const activePreviewIndex = files.findIndex((f) => f.id === previewFileId);
     const activePreviewFile = activePreviewIndex >= 0 ? files[activePreviewIndex] : files[0];
     const resolvedPreviewFileIdx = activePreviewIndex >= 0 ? activePreviewIndex : 0;
 
-    // Clean up object URL on unmount
+    const revokeResultUrl = () => {
+        if (resultUrlRef.current && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(resultUrlRef.current);
+            resultUrlRef.current = null;
+        }
+    };
+
+    const clearCaches = useCallback(() => {
+        if (typeof URL?.revokeObjectURL === 'function') {
+            for (const entry of previewCacheRef.current.values()) {
+                if (entry?.isObjectUrl && entry?.url) {
+                    URL.revokeObjectURL(entry.url);
+                }
+            }
+        }
+        previewCacheRef.current.clear();
+
+        for (const doc of pdfDocCacheRef.current.values()) {
+            doc?.destroy?.();
+        }
+        pdfDocCacheRef.current.clear();
+    }, []);
+
     useEffect(() => {
         return () => {
-            if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+            if (imagePreviewUrl && typeof URL?.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(imagePreviewUrl);
+            }
+            revokeResultUrl();
+            clearCaches();
         };
-    }, [imagePreviewUrl]);
+    }, [imagePreviewUrl, clearCaches]);
 
-    // Load a specific page preview using PDF.js worker
-    const loadPreviewPage = async (fileBytes, pageNumber = 1) => {
+    // Render cached PDF.js page cleanly reusing cached PDFDocumentProxy
+    const loadPreviewPage = async (fileObj, pageNumber = 1) => {
         try {
-            const loadingTask = pdfjsLib.getDocument({ data: fileBytes });
-            const pdf = await loadingTask.promise;
+            let pdf = pdfDocCacheRef.current.get(fileObj.id);
+            if (!pdf) {
+                pdf = await pdfjsLib.getDocument({ data: fileObj.bytes.slice(0) }).promise;
+                pdfDocCacheRef.current.set(fileObj.id, pdf);
+            }
+
             const safePage = Math.min(Math.max(1, pageNumber), pdf.numPages);
             const page = await pdf.getPage(safePage);
-
             const baseViewport = page.getViewport({ scale: 1 });
-            const viewport = page.getViewport({ scale: 1.5 });
+            const scale = Math.min(1.5, Math.max(0.9, 760 / Math.max(1, baseViewport.width)));
+            const viewport = page.getViewport({ scale });
+
             const canvas = document.createElement('canvas');
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
-            const context = canvas.getContext('2d');
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
+            const ctx = canvas.getContext('2d', { alpha: false });
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            context.fillStyle = '#ffffff';
-            context.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: ctx, viewport }).promise;
+            page.cleanup?.();
 
-            await page.render({ canvasContext: context, viewport }).promise;
+            const { url, isObjectUrl } = await canvasToThumbnailUrl(canvas);
             return {
-                dataUrl: canvas.toDataURL('image/webp'),
-                width: viewport.width,
-                height: viewport.height,
+                url,
+                isObjectUrl,
+                width: canvas.width,
+                height: canvas.height,
                 ptWidth: baseViewport.width,
                 ptHeight: baseViewport.height,
                 pageNumber: safePage
             };
         } catch (err) {
-            console.error("Preview render failed:", err);
+            console.error('Preview render failed:', err);
             return null;
         }
     };
 
-    // Keep preview scale ratio 1:1 with rendered preview image dimensions
     const updatePreviewScaleRatio = useCallback(() => {
         if (previewImgRef.current && previewData?.ptHeight) {
             const renderedH = previewImgRef.current.clientHeight;
@@ -255,26 +237,25 @@ const PdfWatermark = () => {
         };
     }, [updatePreviewScaleRatio]);
 
-    // Trigger page rendering when active file or page changes
     useEffect(() => {
         if (files.length === 0) {
             setPreviewData(null);
             setPreviewFileId(null);
             setPreviewPageNum(1);
-            return;
+            return undefined;
         }
 
-        const targetFile = files.find(f => f.id === previewFileId) || files[0];
+        const targetFile = files.find((f) => f.id === previewFileId) || files[0];
         if (targetFile.id !== previewFileId) {
             setPreviewFileId(targetFile.id);
             setPreviewPageNum(1);
-            return;
+            return undefined;
         }
 
         const safePage = Math.min(Math.max(1, previewPageNum), targetFile.pageCount || 1);
         if (safePage !== previewPageNum) {
             setPreviewPageNum(safePage);
-            return;
+            return undefined;
         }
 
         const cacheKey = `${targetFile.id}:${safePage}`;
@@ -282,12 +263,12 @@ const PdfWatermark = () => {
         if (cached) {
             setPreviewData(cached);
             setPreviewLoading(false);
-            return;
+            return undefined;
         }
 
         let cancelled = false;
         setPreviewLoading(true);
-        loadPreviewPage(targetFile.bytes.slice(0), safePage).then(data => {
+        loadPreviewPage(targetFile, safePage).then((data) => {
             if (!cancelled) {
                 if (data) previewCacheRef.current.set(cacheKey, data);
                 setPreviewData(data);
@@ -300,37 +281,27 @@ const PdfWatermark = () => {
         };
     }, [files, previewFileId, previewPageNum]);
 
-    // Keyboard Left/Right navigation across pages
     useEffect(() => {
-        if (!activePreviewFile || activePreviewFile.pageCount <= 1) return;
+        if (!activePreviewFile || activePreviewFile.pageCount <= 1) return undefined;
         const handleKeyDown = (e) => {
             const tag = document.activeElement?.tagName;
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-            if (e.key === 'ArrowLeft') {
-                setPreviewPageNum(prev => Math.max(1, prev - 1));
-            } else if (e.key === 'ArrowRight') {
-                setPreviewPageNum(prev => Math.min(activePreviewFile.pageCount, prev + 1));
-            }
+            if (e.key === 'ArrowLeft') setPreviewPageNum((prev) => Math.max(1, prev - 1));
+            else if (e.key === 'ArrowRight') setPreviewPageNum((prev) => Math.min(activePreviewFile.pageCount, prev + 1));
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [activePreviewFile]);
 
-    const goToPrevPage = () => {
-        setPreviewPageNum(prev => Math.max(1, prev - 1));
-    };
-
+    const goToPrevPage = () => setPreviewPageNum((prev) => Math.max(1, prev - 1));
     const goToNextPage = () => {
         if (!activePreviewFile) return;
-        setPreviewPageNum(prev => Math.min(activePreviewFile.pageCount, prev + 1));
+        setPreviewPageNum((prev) => Math.min(activePreviewFile.pageCount, prev + 1));
     };
 
     const handlePreviewTouchStart = (e) => {
         if (e.touches.length !== 1) return;
-        touchStartRef.current = {
-            x: e.touches[0].clientX,
-            y: e.touches[0].clientY
-        };
+        touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
     };
 
     const handlePreviewTouchEnd = (e) => {
@@ -344,23 +315,16 @@ const PdfWatermark = () => {
         }
     };
 
-    const formatBytes = (bytes) => {
-        if (!bytes) return '0 B';
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-        return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
-    };
-
     const processSelectedFiles = async (selectedFiles) => {
         if (!selectedFiles || selectedFiles.length === 0) return;
 
-        const validCandidates = selectedFiles.filter(f => {
-            const isPdf = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
-            if (!isPdf) {
+        const validCandidates = selectedFiles.filter((f) => {
+            const valid = isPdfFile(f);
+            if (!valid) {
                 setError(`"${f.name}" is not a PDF.`);
                 setTimeout(() => setError(null), 3000);
             }
-            return isPdf;
+            return valid;
         });
 
         if (validCandidates.length === 0) {
@@ -368,46 +332,22 @@ const PdfWatermark = () => {
             return;
         }
 
+        setCompleteResult(null);
         setUploading(true);
-        setUploadProgress(6);
-        setUploadStep('read');
-        setUploadMeta({
-            current: 1,
-            total: validCandidates.length,
-            fileName: validCandidates[0].name,
-            fileSize: validCandidates[0].size
-        });
+        setUploadProgress(8);
         setUploadStatus(`Reading ${validCandidates[0].name}...`);
 
         const newFiles = [];
-        const totalCount = validCandidates.length;
-
-        for (let i = 0; i < totalCount; i++) {
+        for (let i = 0; i < validCandidates.length; i++) {
             const file = validCandidates[i];
-            const basePct = (i / totalCount) * 85;
-            const sliceSpan = 85 / totalCount;
-
-            setUploadMeta({
-                current: i + 1,
-                total: totalCount,
-                fileName: file.name,
-                fileSize: file.size
-            });
-
+            setUploadStatus(`Loading ${file.name}...`);
             try {
-                setUploadStep('read');
-                setUploadStatus(`Reading ${file.name}...`);
-                setUploadProgress(Math.max(8, Math.round(basePct + sliceSpan * 0.25)));
                 const arrayBuffer = await file.arrayBuffer();
                 const bytes = new Uint8Array(arrayBuffer);
-
-                setUploadStep('parse');
-                setUploadStatus(`Inspecting pages in ${file.name}...`);
-                setUploadProgress(Math.round(basePct + sliceSpan * 0.65));
-                const pdfDoc = await PDFDocument.load(bytes);
+                const pdfDoc = await loadEditablePdfDoc(bytes, file.name);
                 const pageCount = pdfDoc.getPageCount();
+                const fileId = `wm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-                const fileId = Math.random().toString(36).substring(2, 11);
                 newFiles.push({
                     id: fileId,
                     name: file.name,
@@ -417,35 +357,29 @@ const PdfWatermark = () => {
                     numberEnabled: true,
                     numberStart: 1
                 });
-
-                if (i === 0 && files.length === 0) {
-                    setUploadStep('preview');
-                    setUploadStatus(`Rendering Page 1 preview (${pageCount} ${pageCount === 1 ? 'page' : 'pages'})...`);
-                    setUploadProgress(88);
-                    const thumb = await loadPreviewPage(bytes.slice(0), 1);
-                    if (thumb) {
-                        previewCacheRef.current.set(`${fileId}:1`, thumb);
-                    }
-                } else {
-                    setUploadProgress(Math.round(basePct + sliceSpan));
-                }
+                setUploadProgress(Math.round(((i + 1) / validCandidates.length) * 100));
             } catch (err) {
-                console.error("Error reading file:", err);
-                setError(`Failed to read "${file.name}".`);
+                console.error('Error reading file:', err);
+                setError(err?.message || `Failed to read "${file.name}".`);
                 setTimeout(() => setError(null), 3000);
             }
         }
 
         if (newFiles.length > 0) {
-            setUploadStep('done');
-            setUploadStatus('Document ready');
-            setUploadProgress(100);
-            await new Promise(resolve => setTimeout(resolve, 360));
-            setFiles(prev => [...prev, ...newFiles]);
+            setFiles((prev) => {
+                const merged = [...prev, ...newFiles];
+                if (prev.length === 0 && newFiles.length === 1) {
+                    setOutputName(`${newFiles[0].name.replace(/\.pdf$/i, '')}_watermarked`);
+                } else if (merged.length > 1) {
+                    setOutputName('watermarked_documents');
+                }
+                return merged;
+            });
         }
 
         setUploading(false);
         setUploadProgress(0);
+        setUploadStatus('');
         if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
@@ -460,7 +394,7 @@ const PdfWatermark = () => {
             processSelectedFiles(handoff.files);
         }
         navigate('/workspace/pdf-watermark', { replace: true });
-    });
+    }, [location.search, navigate]);
 
     const handleFileSelect = (e) => {
         processSelectedFiles(Array.from(e.target.files || []));
@@ -490,17 +424,20 @@ const PdfWatermark = () => {
         const file = e.target.files?.[0];
         if (!file) return;
 
-        if (!file.type.includes('png') && !file.type.includes('jpeg') && !file.type.includes('jpg')) {
-            setError("Please upload a PNG or JPEG image.");
+        const lowerType = (file.type || '').toLowerCase();
+        const lowerName = (file.name || '').toLowerCase();
+        const isPng = lowerType.includes('png') || lowerName.endsWith('.png');
+        const isJpg = lowerType.includes('jpeg') || lowerType.includes('jpg') || /\.jpe?g$/i.test(lowerName);
+
+        if (!isPng && !isJpg) {
+            setError('Please upload a PNG or JPEG logo image.');
             setTimeout(() => setError(null), 3000);
             return;
         }
 
         try {
             const buffer = await file.arrayBuffer();
-            if (imagePreviewUrl) {
-                URL.revokeObjectURL(imagePreviewUrl);
-            }
+            if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
             const objectUrl = URL.createObjectURL(file);
 
             const img = new Image();
@@ -508,17 +445,17 @@ const PdfWatermark = () => {
                 setImagePreviewUrl(objectUrl);
                 setImageWatermark({
                     bytes: new Uint8Array(buffer),
-                    type: file.type,
+                    isPng,
                     name: file.name,
-                    width: img.naturalWidth,
-                    height: img.naturalHeight
+                    width: img.naturalWidth || 200,
+                    height: img.naturalHeight || 200
                 });
             };
             img.onerror = () => {
                 setImagePreviewUrl(objectUrl);
                 setImageWatermark({
                     bytes: new Uint8Array(buffer),
-                    type: file.type,
+                    isPng,
                     name: file.name,
                     width: 200,
                     height: 200
@@ -526,8 +463,8 @@ const PdfWatermark = () => {
             };
             img.src = objectUrl;
         } catch (err) {
-            console.error("Image loading failed:", err);
-            setError("Failed to load image.");
+            console.error('Image loading failed:', err);
+            setError('Failed to load logo image.');
             setTimeout(() => setError(null), 3000);
         } finally {
             if (imageInputRef.current) imageInputRef.current.value = '';
@@ -535,25 +472,33 @@ const PdfWatermark = () => {
     };
 
     const removeFile = (id) => {
-        for (const key of Array.from(previewCacheRef.current.keys())) {
+        for (const [key, entry] of Array.from(previewCacheRef.current.entries())) {
             if (key.startsWith(`${id}:`)) {
+                if (entry?.isObjectUrl && entry?.url) URL.revokeObjectURL(entry.url);
                 previewCacheRef.current.delete(key);
             }
         }
-        setFiles(prev => prev.filter(f => f.id !== id));
+        const doc = pdfDocCacheRef.current.get(id);
+        if (doc) {
+            doc.destroy?.();
+            pdfDocCacheRef.current.delete(id);
+        }
+        setFiles((prev) => prev.filter((f) => f.id !== id));
     };
 
     const updateFileNumberSetting = (id, patch) => {
-        setFiles(prev => prev.map(f => (f.id === id ? { ...f, ...patch } : f)));
+        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
     };
 
     const handleClearAll = () => {
-        previewCacheRef.current.clear();
+        clearCaches();
+        revokeResultUrl();
         setFiles([]);
         setImageWatermark(null);
         setPreviewData(null);
         setPreviewFileId(null);
         setPreviewPageNum(1);
+        setCompleteResult(null);
         if (imagePreviewUrl) {
             URL.revokeObjectURL(imagePreviewUrl);
             setImagePreviewUrl(null);
@@ -568,7 +513,7 @@ const PdfWatermark = () => {
         return rgb(isNaN(r) ? 0 : r, isNaN(g) ? 0 : g, isNaN(b) ? 0 : b);
     };
 
-    const isPageInRange = (pageNum, totalPages, rangeStr) => {
+    const isPageInRange = (pageNum, _totalPages, rangeStr) => {
         const trimmed = rangeStr.trim().toLowerCase();
         if (!trimmed || trimmed === 'all') return true;
         if (trimmed === 'odd') return pageNum % 2 !== 0;
@@ -589,8 +534,8 @@ const PdfWatermark = () => {
                     }
                 }
             }
-        } catch (e) {
-            console.error("Range parsing error:", e);
+        } catch {
+            return false;
         }
         return false;
     };
@@ -632,18 +577,15 @@ const PdfWatermark = () => {
         }
     };
 
-    // Shared numbering calculator used by both Live Preview and PDF Export for exact parity
     const getNumberingForFilePage = (fileObj, fileIndex, pageIndexInFile) => {
         if (!addPageNumbers || !fileObj) return { enabled: false, text: '' };
 
         if (files.length > 1 && multiNumberMode === 'custom') {
             if (fileObj.numberEnabled === false) return { enabled: false, text: '' };
             const start = Math.max(1, parseInt(fileObj.numberStart, 10) || 1);
-            const displayNum = start + pageIndexInFile;
-            const totalForFormat = fileObj.pageCount;
             return {
                 enabled: true,
-                text: formatPageNumber(displayNum, totalForFormat, pageNumberFormat)
+                text: formatPageNumber(start + pageIndexInFile, fileObj.pageCount, pageNumberFormat)
             };
         }
 
@@ -652,21 +594,18 @@ const PdfWatermark = () => {
                 .slice(0, fileIndex)
                 .reduce((sum, f) => sum + (f.pageCount || 0), 0);
             const combinedTotal = files.reduce((sum, f) => sum + (f.pageCount || 0), 0);
-            const displayNum = pageNumberStart + priorPages + pageIndexInFile;
             return {
                 enabled: true,
-                text: formatPageNumber(displayNum, combinedTotal, pageNumberFormat)
+                text: formatPageNumber(pageNumberStart + priorPages + pageIndexInFile, combinedTotal, pageNumberFormat)
             };
         }
 
-        const displayNum = pageNumberStart + pageIndexInFile;
         return {
             enabled: true,
-            text: formatPageNumber(displayNum, fileObj.pageCount, pageNumberFormat)
+            text: formatPageNumber(pageNumberStart + pageIndexInFile, fileObj.pageCount, pageNumberFormat)
         };
     };
 
-    // Exact 1:1 CSS styling matching PDF point metrics scaled by previewScaleRatio
     const getPreviewNumberStyle = (pos) => {
         const scaledMargin = 30 * previewScaleRatio;
         const padX = 8 * previewScaleRatio;
@@ -713,76 +652,89 @@ const PdfWatermark = () => {
         ? getNumberingForFilePage(activePreviewFile, resolvedPreviewFileIdx, previewPageNum - 1)
         : { enabled: false, text: '' };
 
-    const handleApplyWatermark = async (options = {}) => {
-        const skipDownload = Boolean(options && typeof options === 'object' && options.skipDownload === true);
-        if (files.length === 0) return [];
+    const triggerBlobDownload = (url, fileName) => {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    };
+
+    const handleApplyWatermark = async () => {
+        if (files.length === 0) return;
         if (watermarkType === 'image' && !imageWatermark) {
-            setError("Please upload a logo image.");
+            setError('Please upload a logo image first.');
             setTimeout(() => setError(null), 3000);
-            return [];
+            return;
         }
 
         setProcessing(true);
-        setProcessProgress(0);
+        setProcessProgress(5);
+        setProcessStatus('Applying watermark...');
+        setError(null);
 
         try {
             const processedFilesData = [];
-            let completed = 0;
-            const total = files.length;
 
             for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
                 const fileObj = files[fileIdx];
                 setProcessStatus(`Processing ${fileObj.name}...`);
 
-                const pdfDoc = await PDFDocument.load(fileObj.bytes);
-
+                const pdfDoc = await loadEditablePdfDoc(fileObj.bytes, fileObj.name);
                 let fontRef = StandardFonts.Helvetica;
                 if (watermarkFont === 'Courier') fontRef = StandardFonts.Courier;
                 else if (watermarkFont === 'TimesRoman') fontRef = StandardFonts.TimesRoman;
+
                 const fontEmbedded = await pdfDoc.embedFont(fontRef);
                 const numberingFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
                 let imgEmbedded = null;
                 if (watermarkType === 'image' && imageWatermark) {
-                    if (imageWatermark.type.includes('png')) {
-                        imgEmbedded = await pdfDoc.embedPng(imageWatermark.bytes);
-                    } else {
-                        imgEmbedded = await pdfDoc.embedJpg(imageWatermark.bytes);
-                    }
+                    imgEmbedded = imageWatermark.isPng
+                        ? await pdfDoc.embedPng(imageWatermark.bytes)
+                        : await pdfDoc.embedJpg(imageWatermark.bytes);
                 }
 
                 const pages = pdfDoc.getPages();
                 const totalPages = pages.length;
 
-                pages.forEach((page, idx) => {
+                for (let idx = 0; idx < pages.length; idx++) {
+                    const page = pages[idx];
                     const pageNum = idx + 1;
-                    if (!isPageInRange(pageNum, totalPages, effectivePageRange)) return;
+                    if (!isPageInRange(pageNum, totalPages, effectivePageRange)) continue;
 
                     const { width, height } = page.getSize();
 
                     if (watermarkType === 'text' && watermarkText.trim()) {
                         const rgbColor = hexToRgbColor(watermarkColor);
-                        const textWidth = fontEmbedded.widthOfTextAtSize(watermarkText, watermarkSize);
-                        const capHeight = fontEmbedded.heightAtSize(watermarkSize, { descender: false });
+                        const { width: textWidth, height: capHeight } = measurePdfTextSafe({
+                            text: watermarkText,
+                            size: watermarkSize,
+                            font: fontEmbedded,
+                            fontFamily: watermarkFont
+                        });
                         const rad = (parseFloat(watermarkRotation) * Math.PI) / 180;
 
-                        // Exact 2D rotation centering matching CSS translate(-50%, -50%) rotate(-deg)
                         const drawX = width / 2 - ((textWidth / 2) * Math.cos(rad) - (capHeight / 2) * Math.sin(rad));
                         const drawY = height / 2 - ((textWidth / 2) * Math.sin(rad) + (capHeight / 2) * Math.cos(rad));
 
-                        page.drawText(watermarkText, {
+                        await drawPdfTextSafe({
+                            pdfDoc,
+                            page,
+                            text: watermarkText,
                             x: drawX,
                             y: drawY,
                             size: watermarkSize,
                             font: fontEmbedded,
                             color: rgbColor,
                             opacity: parseFloat(watermarkOpacity),
-                            rotate: degrees(parseFloat(watermarkRotation))
+                            rotateDeg: parseFloat(watermarkRotation),
+                            fontFamily: watermarkFont
                         });
                     } else if (watermarkType === 'image' && imgEmbedded) {
                         const imgWidth = imgEmbedded.width * parseFloat(watermarkImageScale);
                         const imgHeight = imgEmbedded.height * parseFloat(watermarkImageScale);
-
                         page.drawImage(imgEmbedded, {
                             x: width / 2 - imgWidth / 2,
                             y: height / 2 - imgHeight / 2,
@@ -796,14 +748,13 @@ const PdfWatermark = () => {
                     if (numberingInfo.enabled && numberingInfo.text) {
                         const text = numberingInfo.text;
                         const rgbColor = hexToRgbColor(pageNumberColor);
-                        const textWidth = numberingFont.widthOfTextAtSize(text, pageNumberSize);
-                        const coords = getPageNumberCoords(
-                            pageNumberPosition,
-                            width,
-                            height,
-                            textWidth,
-                            pageNumberSize
-                        );
+                        const { width: textWidth } = measurePdfTextSafe({
+                            text,
+                            size: pageNumberSize,
+                            font: numberingFont,
+                            fontFamily: 'Helvetica'
+                        });
+                        const coords = getPageNumberCoords(pageNumberPosition, width, height, textWidth, pageNumberSize);
 
                         if (addNumberBorder) {
                             const paddingX = 8;
@@ -833,7 +784,10 @@ const PdfWatermark = () => {
                             });
                         }
 
-                        page.drawText(text, {
+                        await drawPdfTextSafe({
+                            pdfDoc,
+                            page,
+                            text,
                             x: coords.x,
                             y: coords.y,
                             size: pageNumberSize,
@@ -841,74 +795,83 @@ const PdfWatermark = () => {
                             color: rgbColor
                         });
                     }
-                });
+                }
 
                 const savedBytes = await pdfDoc.save();
-
                 processedFilesData.push({
-                    name: fileObj.name.replace(/\.[^/.]+$/, "") + "_watermarked.pdf",
-                    bytes: savedBytes
+                    name: `${fileObj.name.replace(/\.[^/.]+$/, '')}_watermarked.pdf`,
+                    bytes: savedBytes,
+                    pageCount: totalPages
                 });
 
-                completed++;
-                setProcessProgress(Math.round((completed / total) * 100));
+                setProcessProgress(Math.round(((fileIdx + 1) / files.length) * 100));
             }
 
-            if (skipDownload) {
-                return processedFilesData.map((item, idx) => {
-                    const fileName = processedFilesData.length === 1 && outputName.trim()
-                        ? outputName.trim().replace(/\.[^/.]+$/, '') + '.pdf'
-                        : (item.name || `watermarked_${idx + 1}.pdf`);
-                    return new File([item.bytes], fileName, {
-                        type: 'application/pdf',
-                        lastModified: Date.now()
-                    });
-                });
-            }
+            revokeResultUrl();
+            let downloadBlob;
+            let finalFileName;
+            const outFiles = processedFilesData.map((item) => new File([item.bytes], item.name, {
+                type: 'application/pdf',
+                lastModified: Date.now()
+            }));
 
             if (processedFilesData.length === 1) {
-                setProcessStatus('Downloading PDF...');
-                const single = processedFilesData[0];
-                const blob = new Blob([single.bytes], { type: 'application/pdf' });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = outputName.trim()
-                    ? outputName.trim().replace(/\.[^/.]+$/, "") + ".pdf"
-                    : single.name;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                const rawBase = (outputName || '').trim().replace(/\.pdf$/i, '');
+                finalFileName = rawBase ? `${rawBase}.pdf` : processedFilesData[0].name;
+                downloadBlob = new Blob([processedFilesData[0].bytes], { type: 'application/pdf' });
             } else {
-                setProcessStatus('Creating ZIP archive...');
+                setProcessStatus('Packaging ZIP...');
                 const zip = new JSZip();
-                processedFilesData.forEach(item => {
-                    zip.file(item.name, item.bytes);
-                });
-
-                const zipBlob = await zip.generateAsync({ type: 'blob' });
-                const url = URL.createObjectURL(zipBlob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = outputName.trim()
-                    ? outputName.trim().replace(/\.[^/.]+$/, "") + ".zip"
-                    : 'watermarked_pdfs.zip';
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                processedFilesData.forEach((item) => zip.file(item.name, item.bytes));
+                downloadBlob = await zip.generateAsync({ type: 'blob' });
+                const rawBase = (outputName || 'watermarked_documents').trim().replace(/\.(zip|pdf)$/i, '') || 'watermarked_documents';
+                finalFileName = `${rawBase}.zip`;
             }
 
-            setSuccess("Watermarked PDF downloaded.");
-            setTimeout(() => setSuccess(null), 3000);
-            return [];
+            const url = URL.createObjectURL(downloadBlob);
+            resultUrlRef.current = url;
+            triggerBlobDownload(url, finalFileName);
+
+            const totalOutPages = processedFilesData.reduce((sum, f) => sum + f.pageCount, 0);
+            setCompleteResult({
+                fileName: finalFileName,
+                fileCount: processedFilesData.length,
+                pageCount: totalOutPages,
+                sizeBytes: downloadBlob.size,
+                outFiles,
+                previewThumb: previewData?.url || null
+            });
+            setSuccess('Watermarked PDF downloaded!');
+            setTimeout(() => setSuccess(null), 2600);
         } catch (err) {
-            console.error("Watermark generation failed:", err);
+            console.error('Watermark generation failed:', err);
             setError(`Failed: ${err.message || 'Could not process PDF'}`);
-            return [];
         } finally {
             setProcessing(false);
+            setProcessStatus('');
+        }
+    };
+
+    const handleDownloadAgain = () => {
+        if (!completeResult || !resultUrlRef.current) return;
+        triggerBlobDownload(resultUrlRef.current, completeResult.fileName);
+    };
+
+    const chainTools = useMemo(
+        () => getChainTargets('pdf-watermark', completeResult?.outFiles?.length || files.length || 1),
+        [completeResult?.outFiles?.length, files.length]
+    );
+
+    const handleSendToTool = async (tool) => {
+        if (!completeResult?.outFiles?.length || handoffBusyId) return;
+        setHandoffBusyId(tool.id);
+        try {
+            setHandoffFiles(completeResult.outFiles, 'pdf-watermark');
+            navigate(`${tool.route}?handoff=1`);
+        } catch (err) {
+            setError(err.message || 'Could not pass PDF to selected tool.');
+        } finally {
+            setHandoffBusyId(null);
         }
     };
 
@@ -919,39 +882,32 @@ const PdfWatermark = () => {
             ? 'Courier New, monospace'
             : 'Helvetica, Arial, sans-serif';
 
-    const ringRadius = 42;
-    const ringCircumference = 2 * Math.PI * ringRadius;
-    const ringOffset = ringCircumference - (uploadProgress / 100) * ringCircumference;
-
-    const uploadStages = [
-        { key: 'read', label: 'Read' },
-        { key: 'parse', label: 'Inspect' },
-        { key: 'preview', label: 'Preview' }
-    ];
-    const activeStageIndex =
-        uploadStep === 'done' ? 3 : uploadStages.findIndex(s => s.key === uploadStep);
-
     return (
-        <main className="pop-in wm-page">
+        <main className="container pop-in pdf-watermark-container">
             <SEO
-                title="PDF Watermark Tool"
-                description="Add text watermarks, logo overlays, and page numbers to PDFs privately in your browser."
+                title="PDF Watermark - Add Text/Image & Page Numbers Free"
+                description="Add visual text/image watermarks and dynamic page numbers to PDF documents. Customize position, opacity, and styling online on Noteground."
+                canonicalPath="/workspace/pdf-watermark"
+                structuredData={buildToolStructuredData({
+                    name: 'PDF Watermark - Add Text/Image & Page Numbers Free',
+                    description: 'Add visual text/image watermarks and dynamic page numbers to PDF documents. Customize position, opacity, and styling online on Noteground.',
+                    path: '/workspace/pdf-watermark'
+                })}
             />
 
-            {/* Full-Width Header */}
             <header className="wm-header">
                 <div className="wm-header-left">
                     <button
                         type="button"
-                        onClick={() => navigate('/workspace')}
-                        className="wm-bare-icon-btn"
-                        aria-label="Back to Workspace"
+                        onClick={() => (completeResult ? setCompleteResult(null) : navigate('/workspace'))}
+                        className="wm-bare-back-btn"
+                        aria-label={completeResult ? 'Back to Editor' : 'Back to Workspace'}
                         title="Back"
                     >
-                        <ChevronLeft size={19} strokeWidth={2.2} />
+                        <ChevronLeft size={20} strokeWidth={2.1} />
                     </button>
                     <div className="wm-header-brand">
-                        <Type size={17} strokeWidth={2.2} className="wm-brand-icon" />
+                        <Type size={17} strokeWidth={2} className="wm-brand-icon" />
                         <h1 className="wm-title">PDF Watermark</h1>
                     </div>
                 </div>
@@ -960,11 +916,11 @@ const PdfWatermark = () => {
                     <button
                         type="button"
                         onClick={handleClearAll}
-                        className="wm-clear-btn"
+                        className="wm-bare-clear-btn"
                         title="Clear all files"
                     >
-                        <X size={15} />
-                        <span>Clear</span>
+                        <X size={14} strokeWidth={2.1} />
+                        <span>{completeResult ? 'New PDF' : 'Clear'}</span>
                     </button>
                 )}
             </header>
@@ -978,8 +934,96 @@ const PdfWatermark = () => {
                 style={{ display: 'none' }}
             />
 
-            {/* Empty State */}
-            {files.length === 0 ? (
+            {completeResult ? (
+                <section className="wm-complete-wrap" aria-label="Watermarked PDF Ready">
+                    <div className="wm-complete-card">
+                        <div className="wm-complete-top">
+                            <span className="wm-complete-badge">
+                                <Check size={13} strokeWidth={2.5} />
+                                <span>Download Complete</span>
+                            </span>
+                            <h2 className="wm-complete-heading">Your watermarked output is ready</h2>
+                        </div>
+
+                        <div className="wm-final-file-well">
+                            <div className="wm-final-file-row">
+                                <div className="wm-final-thumb">
+                                    {completeResult.previewThumb ? (
+                                        <img src={completeResult.previewThumb} alt={`${completeResult.fileName} cover`} />
+                                    ) : (
+                                        <FileText size={20} color="#8b5cf6" />
+                                    )}
+                                </div>
+                                <div className="wm-final-meta-col">
+                                    <p className="wm-final-filename">{completeResult.fileName}</p>
+                                    <p className="wm-final-specs">
+                                        {completeResult.fileCount} {completeResult.fileCount === 1 ? 'PDF' : 'PDFs'} · {completeResult.pageCount} pages · {formatBytesCompact(completeResult.sizeBytes)}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="wm-complete-actions">
+                            <button
+                                type="button"
+                                onClick={handleDownloadAgain}
+                                className="wm-export-btn wm-download-again-btn"
+                            >
+                                <Download size={15} />
+                                <span>Download Again</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setCompleteResult(null)}
+                                className="wm-secondary-pill-btn"
+                            >
+                                <ChevronLeft size={14} />
+                                <span>Edit Watermark</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="wm-other-tools-section">
+                        <div className="wm-other-tools-header">
+                            <h3>Other Tools</h3>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/workspace')}
+                                className="wm-all-tools-link"
+                            >
+                                <span>All Tools</span>
+                                <ArrowRight size={13} />
+                            </button>
+                        </div>
+
+                        <div className="wm-other-tools-grid">
+                            {chainTools.map((tool) => {
+                                const meta = TOOL_CARD_META[tool.id] || { icon: FileText, desc: 'Continue editing' };
+                                const ToolIcon = meta.icon;
+                                const isBusy = handoffBusyId === tool.id;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => handleSendToTool(tool)}
+                                        disabled={Boolean(handoffBusyId)}
+                                        className="wm-other-tool-card"
+                                    >
+                                        <span className="wm-other-tool-icon">
+                                            {isBusy ? <RotateCw size={16} className="spin" /> : <ToolIcon size={16} strokeWidth={2} />}
+                                        </span>
+                                        <span className="wm-other-tool-text">
+                                            <strong>{tool.label}</strong>
+                                            <span>{meta.desc}</span>
+                                        </span>
+                                        <ArrowRight size={13} className="wm-other-tool-arrow" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            ) : files.length === 0 ? (
                 <section className="wm-empty-wrap">
                     <div
                         onClick={() => fileInputRef.current?.click()}
@@ -1005,7 +1049,7 @@ const PdfWatermark = () => {
                                 <span className="wm-mini-stamp">T</span>
                             </div>
                             <div className="wm-dropzone-icon">
-                                <Upload size={22} strokeWidth={2.1} />
+                                <Type size={20} strokeWidth={2} />
                             </div>
                         </div>
 
@@ -1013,29 +1057,27 @@ const PdfWatermark = () => {
                             Drop PDFs here or <span>browse</span>
                         </h2>
                         <p className="wm-dropzone-sub">
-                            Add text watermarks, logos, or page numbers
+                            Stamp text watermarks, logos &amp; page numbers locally
                         </p>
                     </div>
 
                     <div className="wm-capabilities">
                         <div className="wm-cap-item">
-                            <Type size={18} className="wm-cap-bare-icon is-purple" />
+                            <Type size={14} className="wm-cap-bare-icon is-violet" />
                             <div className="wm-cap-text">
                                 <h3>Text Watermark</h3>
                                 <p>Font, angle &amp; opacity</p>
                             </div>
                         </div>
-
                         <div className="wm-cap-item">
-                            <ImageIcon size={18} className="wm-cap-bare-icon is-blue" />
+                            <ImageIcon size={14} className="wm-cap-bare-icon is-blue" />
                             <div className="wm-cap-text">
                                 <h3>Logo Overlay</h3>
                                 <p>PNG or JPEG scaling</p>
                             </div>
                         </div>
-
                         <div className="wm-cap-item">
-                            <Hash size={18} className="wm-cap-bare-icon is-green" />
+                            <Hash size={14} className="wm-cap-bare-icon is-green" />
                             <div className="wm-cap-text">
                                 <h3>Page Numbers</h3>
                                 <p>Corner &amp; format control</p>
@@ -1044,265 +1086,257 @@ const PdfWatermark = () => {
                     </div>
                 </section>
             ) : (
-                /* Full-Width Studio (Desktop: Docs | Preview | Tools; Mobile: Preview -> Docs -> Tools) */
-                <div className="wm-workspace-grid">
-                    {/* Documents Queue */}
-                    <section
-                        className={`wm-card wm-docs-card ${isDraggingOver ? 'is-dragging' : ''}`}
-                        onDragOver={handleDragOver}
-                        onDragLeave={handleDragLeave}
-                        onDrop={handleDrop}
-                    >
-                        <div className="wm-card-header">
-                            <span className="wm-card-title">
-                                Documents ({files.length})
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => fileInputRef.current?.click()}
-                                className="wm-add-btn"
-                            >
-                                <Plus size={14} />
-                                <span>Add PDFs</span>
-                            </button>
-                        </div>
+                <div className="pdfwm-layout-grid has-files">
+                    <div className="pdfwm-main">
+                        {/* Horizontal Single-Row Files Strip */}
+                        <section className="wm-files-section">
+                            <div className="wm-section-bar">
+                                <div className="wm-section-title-group">
+                                    <h2 className="wm-section-title">Files</h2>
+                                    <span className="wm-count-badge">{files.length} PDF{files.length === 1 ? '' : 's'}</span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="wm-add-pill-btn"
+                                >
+                                    <Plus size={13} /> Add PDFs
+                                </button>
+                            </div>
 
-                        <div className="wm-file-list">
-                            {files.map((file) => {
-                                const isActive = file.id === activePreviewFile?.id;
-                                return (
-                                    <div
-                                        key={file.id}
-                                        onClick={() => {
-                                            setPreviewFileId(file.id);
-                                            setPreviewPageNum(1);
-                                        }}
-                                        className={`wm-file-row ${isActive ? 'is-active' : ''}`}
-                                    >
-                                        <FileText size={16} className="wm-file-bare-icon" />
-                                        <div className="wm-file-info">
-                                            <p className="wm-file-name">{file.name}</p>
-                                            <p className="wm-file-meta">
-                                                {file.pageCount} {file.pageCount === 1 ? 'page' : 'pages'} · {formatBytes(file.size)}
-                                            </p>
+                            <div
+                                className={`wm-files-well ${isDraggingOver ? 'is-dragging' : ''}`}
+                                onDragOver={handleDragOver}
+                                onDragLeave={handleDragLeave}
+                                onDrop={handleDrop}
+                            >
+                                <div className="wm-files-track">
+                                    {files.map((f) => {
+                                        const isActive = f.id === activePreviewFile?.id;
+                                        return (
+                                            <div
+                                                key={f.id}
+                                                onClick={() => {
+                                                    setPreviewFileId(f.id);
+                                                    setPreviewPageNum(1);
+                                                }}
+                                                className={`wm-file-card ${isActive ? 'is-active' : ''}`}
+                                            >
+                                                <span className="wm-file-icon">
+                                                    <FileText size={15} strokeWidth={2} />
+                                                </span>
+                                                <div className="wm-file-details">
+                                                    <p className="wm-file-name" title={f.name}>{f.name}</p>
+                                                    <p className="wm-file-meta">{f.pageCount}p · {formatBytesCompact(f.size)}</p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        removeFile(f.id);
+                                                    }}
+                                                    className="wm-file-remove-btn"
+                                                    aria-label={`Remove ${f.name}`}
+                                                >
+                                                    <X size={13} />
+                                                </button>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </section>
+
+                        {(uploading || processing) && (
+                            <div className="wm-inline-progress" role="status" aria-live="polite">
+                                <div className="wm-inline-progress-top">
+                                    <div className="wm-loader-head">
+                                        <div className="wm-loader-emblem" aria-hidden="true">
+                                            <Sparkles size={14} />
+                                            <span className="wm-loader-scan" />
                                         </div>
+                                        <span className="wm-loader-title">
+                                            {processing ? processStatus || 'Applying watermark...' : uploadStatus || 'Loading PDF...'}
+                                        </span>
+                                    </div>
+                                    <span className="wm-inline-progress-pct">
+                                        {processing ? processProgress : uploadProgress}%
+                                    </span>
+                                </div>
+                                <div className="wm-inline-track">
+                                    <div
+                                        className="wm-inline-fill"
+                                        style={{ width: `${Math.max(8, processing ? processProgress : uploadProgress)}%` }}
+                                    />
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Live Preview Stage */}
+                        <section className="wm-preview-section">
+                            <div className="wm-section-bar">
+                                <div className="wm-section-title-group">
+                                    <h2 className="wm-section-title">Live Preview</h2>
+                                    {!previewPageInRange && <span className="wm-skip-pill">Skipped page</span>}
+                                </div>
+
+                                {activePreviewFile && (
+                                    <div className="wm-page-stepper">
                                         <button
                                             type="button"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                removeFile(file.id);
-                                            }}
-                                            className="wm-file-remove"
-                                            aria-label={`Remove ${file.name}`}
-                                            title="Remove"
+                                            className="wm-step-btn"
+                                            onClick={goToPrevPage}
+                                            disabled={previewPageNum <= 1}
+                                            aria-label="Previous page"
                                         >
-                                            <X size={14} />
+                                            <ChevronLeft size={14} />
+                                        </button>
+                                        <span className="wm-step-label">
+                                            P{previewPageNum} / {activePreviewFile.pageCount}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="wm-step-btn"
+                                            onClick={goToNextPage}
+                                            disabled={previewPageNum >= activePreviewFile.pageCount}
+                                            aria-label="Next page"
+                                        >
+                                            <ChevronRight size={14} />
                                         </button>
                                     </div>
-                                );
-                            })}
-                        </div>
-                    </section>
-
-                    {/* Live Preview with Swipe & Arrow Navigation */}
-                    <section
-                        className={`wm-card wm-preview-card ${isDraggingOver ? 'is-dragging' : ''}`}
-                        onDragOver={handleDragOver}
-                        onDragLeave={handleDragLeave}
-                        onDrop={handleDrop}
-                    >
-                        <div className="wm-card-header">
-                            <div className="wm-preview-head-left">
-                                <span className="wm-card-title">Preview</span>
-                                <span className="wm-pill-meta" title={activePreviewFile?.name}>
-                                    {activePreviewFile?.name}
-                                </span>
-                                {!previewPageInRange && (
-                                    <span className="wm-skip-pill">Skipped</span>
                                 )}
                             </div>
 
-                            {activePreviewFile && (
-                                <div className="wm-page-stepper">
-                                    <button
-                                        type="button"
-                                        className="wm-step-btn"
-                                        onClick={goToPrevPage}
-                                        disabled={previewPageNum <= 1}
-                                        aria-label="Previous page"
-                                    >
-                                        <ChevronLeft size={14} />
-                                    </button>
-                                    <span className="wm-step-label">
-                                        {previewPageNum} / {activePreviewFile.pageCount}
-                                    </span>
-                                    <button
-                                        type="button"
-                                        className="wm-step-btn"
-                                        onClick={goToNextPage}
-                                        disabled={previewPageNum >= activePreviewFile.pageCount}
-                                        aria-label="Next page"
-                                    >
-                                        <ChevronRight size={14} />
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-
-                        <div
-                            className="wm-preview-stage"
-                            onTouchStart={handlePreviewTouchStart}
-                            onTouchEnd={handlePreviewTouchEnd}
-                        >
-                            {activePreviewFile && activePreviewFile.pageCount > 1 && (
-                                <>
-                                    <button
-                                        type="button"
-                                        className="wm-stage-arrow prev"
-                                        onClick={goToPrevPage}
-                                        disabled={previewPageNum <= 1}
-                                        aria-label="Previous page"
-                                    >
-                                        <ChevronLeft size={18} />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="wm-stage-arrow next"
-                                        onClick={goToNextPage}
-                                        disabled={previewPageNum >= activePreviewFile.pageCount}
-                                        aria-label="Next page"
-                                    >
-                                        <ChevronRight size={18} />
-                                    </button>
-                                </>
-                            )}
-
-                            {previewLoading ? (
-                                <div className="wm-preview-state">
-                                    <RotateCw className="spin" size={20} />
-                                    <span>Rendering page {previewPageNum}...</span>
-                                </div>
-                            ) : previewData ? (
-                                <div className="wm-preview-page">
-                                    <img
-                                        ref={previewImgRef}
-                                        src={previewData.dataUrl}
-                                        alt={`PDF page ${previewPageNum} preview`}
-                                        className="wm-preview-img"
-                                        onLoad={updatePreviewScaleRatio}
-                                    />
-
-                                    {/* Text Watermark Layer (Exact 1:1 Scale & Weight) */}
-                                    {previewPageInRange && watermarkType === 'text' && watermarkText.trim() && (
-                                        <div
-                                            style={{
-                                                position: 'absolute',
-                                                top: '50%',
-                                                left: '50%',
-                                                transform: `translate(-50%, -50%) rotate(${-watermarkRotation}deg)`,
-                                                color: watermarkColor,
-                                                opacity: watermarkOpacity,
-                                                fontSize: `${watermarkSize * previewScaleRatio}px`,
-                                                fontFamily: previewFontFamily,
-                                                whiteSpace: 'nowrap',
-                                                pointerEvents: 'none',
-                                                fontWeight: 'normal',
-                                                textAlign: 'center',
-                                                zIndex: 10,
-                                                lineHeight: 1
-                                            }}
-                                        >
-                                            {watermarkText}
-                                        </div>
-                                    )}
-
-                                    {/* Logo Watermark Layer (Exact 1:1 Scale) */}
-                                    {previewPageInRange && watermarkType === 'image' && imagePreviewUrl && (
+                            <div
+                                className="wm-preview-well"
+                                onTouchStart={handlePreviewTouchStart}
+                                onTouchEnd={handlePreviewTouchEnd}
+                            >
+                                {previewLoading ? (
+                                    <div className="wm-preview-state">
+                                        <RotateCw className="spin" size={20} color="#8b5cf6" />
+                                        <span>Rendering Page {previewPageNum}...</span>
+                                    </div>
+                                ) : previewData ? (
+                                    <div className="wm-preview-page">
                                         <img
-                                            src={imagePreviewUrl}
-                                            alt="Watermark logo"
-                                            style={{
-                                                position: 'absolute',
-                                                top: '50%',
-                                                left: '50%',
-                                                transform: 'translate(-50%, -50%)',
-                                                width: imageWatermark?.width
-                                                    ? `${imageWatermark.width * watermarkImageScale * previewScaleRatio}px`
-                                                    : 'auto',
-                                                height: imageWatermark?.height
-                                                    ? `${imageWatermark.height * watermarkImageScale * previewScaleRatio}px`
-                                                    : 'auto',
-                                                maxWidth: 'none',
-                                                maxHeight: 'none',
-                                                opacity: watermarkImageOpacity,
-                                                pointerEvents: 'none',
-                                                zIndex: 10
-                                            }}
+                                            ref={previewImgRef}
+                                            src={previewData.url}
+                                            alt={`PDF page ${previewPageNum} preview`}
+                                            className="wm-preview-img"
+                                            onLoad={updatePreviewScaleRatio}
                                         />
-                                    )}
 
-                                    {/* Page Number Overlay (Exact 1:1 Scale) */}
-                                    {previewPageInRange && previewNumbering.enabled && previewNumbering.text && (
-                                        <div style={getPreviewNumberStyle(pageNumberPosition)}>
-                                            {previewNumbering.text}
-                                        </div>
-                                    )}
-                                </div>
-                            ) : (
-                                <div className="wm-preview-state">
-                                    <span>Preview unavailable</span>
-                                </div>
-                            )}
-                        </div>
-                    </section>
+                                        {previewPageInRange && watermarkType === 'text' && watermarkText.trim() && (
+                                            <div
+                                                style={{
+                                                    position: 'absolute',
+                                                    top: '50%',
+                                                    left: '50%',
+                                                    transform: `translate(-50%, -50%) rotate(${-watermarkRotation}deg)`,
+                                                    color: watermarkColor,
+                                                    opacity: watermarkOpacity,
+                                                    fontSize: `${watermarkSize * previewScaleRatio}px`,
+                                                    fontFamily: previewFontFamily,
+                                                    whiteSpace: 'nowrap',
+                                                    pointerEvents: 'none',
+                                                    fontWeight: 'normal',
+                                                    textAlign: 'center',
+                                                    zIndex: 10,
+                                                    lineHeight: 1
+                                                }}
+                                            >
+                                                {watermarkText}
+                                            </div>
+                                        )}
 
-                    {/* Tools & Options Sidebar */}
-                    <aside className="wm-sidebar">
-                        <div className="wm-card wm-sidebar-card">
-                            <div className="wm-tabs">
+                                        {previewPageInRange && watermarkType === 'image' && imagePreviewUrl && (
+                                            <img
+                                                src={imagePreviewUrl}
+                                                alt="Watermark logo"
+                                                style={{
+                                                    position: 'absolute',
+                                                    top: '50%',
+                                                    left: '50%',
+                                                    transform: 'translate(-50%, -50%)',
+                                                    width: imageWatermark?.width
+                                                        ? `${imageWatermark.width * watermarkImageScale * previewScaleRatio}px`
+                                                        : 'auto',
+                                                    height: imageWatermark?.height
+                                                        ? `${imageWatermark.height * watermarkImageScale * previewScaleRatio}px`
+                                                        : 'auto',
+                                                    maxWidth: 'none',
+                                                    maxHeight: 'none',
+                                                    opacity: watermarkImageOpacity,
+                                                    pointerEvents: 'none',
+                                                    zIndex: 10
+                                                }}
+                                            />
+                                        )}
+
+                                        {previewPageInRange && previewNumbering.enabled && previewNumbering.text && (
+                                            <div style={getPreviewNumberStyle(pageNumberPosition)}>
+                                                {previewNumbering.text}
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="wm-preview-state">
+                                        <span>Preview unavailable</span>
+                                    </div>
+                                )}
+                            </div>
+                        </section>
+                    </div>
+
+                    {/* Right: Controls & Export Sidebar */}
+                    <aside className="pdfwm-sidebar">
+                        <div className="wm-summary-card">
+                            <div className="wm-seg-tabs">
                                 <button
                                     type="button"
+                                    className={`wm-seg-tab ${activeTab === 'watermark' ? 'active' : ''}`}
                                     onClick={() => setActiveTab('watermark')}
-                                    className={`wm-tab-btn ${activeTab === 'watermark' ? 'is-active' : ''}`}
                                 >
                                     Watermark
                                 </button>
                                 <button
                                     type="button"
+                                    className={`wm-seg-tab ${activeTab === 'numbering' ? 'active' : ''}`}
                                     onClick={() => setActiveTab('numbering')}
-                                    className={`wm-tab-btn ${activeTab === 'numbering' ? 'is-active' : ''}`}
                                 >
                                     Page Numbers
                                 </button>
                             </div>
 
-                            {activeTab === 'watermark' && (
-                                <div className="wm-panel">
-                                    <div className="wm-type-switch">
-                                        <button
-                                            type="button"
-                                            onClick={() => setWatermarkType('text')}
-                                            className={`wm-type-btn ${watermarkType === 'text' ? 'is-active' : ''}`}
-                                        >
-                                            <Type size={14} />
-                                            <span>Text</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setWatermarkType('image')}
-                                            className={`wm-type-btn ${watermarkType === 'image' ? 'is-active' : ''}`}
-                                        >
-                                            <ImageIcon size={14} />
-                                            <span>Logo</span>
-                                        </button>
+                            {activeTab === 'watermark' ? (
+                                <div className="wm-tab-body">
+                                    <div className="wm-field-group">
+                                        <div className="wm-option-row two">
+                                            <button
+                                                type="button"
+                                                className={`wm-option-pill ${watermarkType === 'text' ? 'active' : ''}`}
+                                                onClick={() => setWatermarkType('text')}
+                                            >
+                                                <Type size={13} /> <span>Text</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={`wm-option-pill ${watermarkType === 'image' ? 'active' : ''}`}
+                                                onClick={() => setWatermarkType('image')}
+                                            >
+                                                <ImageIcon size={13} /> <span>Logo</span>
+                                            </button>
+                                        </div>
                                     </div>
 
                                     {watermarkType === 'text' ? (
-                                        <div className="wm-form-grid">
-                                            <div className="wm-field wm-span-2">
-                                                <label className="wm-label">Text &amp; Color</label>
+                                        <>
+                                            <div className="wm-field-group">
+                                                <label className="wm-field-label" htmlFor="wm-text-input">Watermark text</label>
                                                 <div className="wm-color-row">
                                                     <input
+                                                        id="wm-text-input"
                                                         type="text"
                                                         value={watermarkText}
                                                         onChange={(e) => setWatermarkText(e.target.value)}
@@ -1319,32 +1353,58 @@ const PdfWatermark = () => {
                                                 </div>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <label className="wm-label">Font</label>
-                                                <SmoothSelect
-                                                    value={watermarkFont}
-                                                    onChange={setWatermarkFont}
-                                                    options={FONT_OPTIONS}
-                                                    ariaLabel="Font Family"
-                                                />
+                                            <div className="wm-field-group">
+                                                <label className="wm-field-label">Font</label>
+                                                <div className="wm-option-row three">
+                                                    {FONT_OPTIONS.map((f) => (
+                                                        <button
+                                                            key={f.value}
+                                                            type="button"
+                                                            className={`wm-option-pill ${watermarkFont === f.value ? 'active' : ''}`}
+                                                            onClick={() => setWatermarkFont(f.value)}
+                                                        >
+                                                            {f.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <label className="wm-label">Size (pt)</label>
-                                                <input
-                                                    type="number"
-                                                    min="8"
-                                                    max="200"
-                                                    value={watermarkSize}
-                                                    onChange={(e) => setWatermarkSize(Math.max(8, parseInt(e.target.value, 10) || 12))}
-                                                    className="wm-input"
-                                                />
+                                            <div className="wm-two-col">
+                                                <div className="wm-field-group">
+                                                    <div className="wm-slider-head">
+                                                        <label className="wm-field-label">Size</label>
+                                                        <span className="wm-slider-val">{watermarkSize}pt</span>
+                                                    </div>
+                                                    <input
+                                                        type="range"
+                                                        min="10"
+                                                        max="140"
+                                                        value={watermarkSize}
+                                                        onChange={(e) => setWatermarkSize(parseInt(e.target.value, 10) || 48)}
+                                                        className="wm-range"
+                                                    />
+                                                </div>
+                                                <div className="wm-field-group">
+                                                    <div className="wm-slider-head">
+                                                        <label className="wm-field-label">Opacity</label>
+                                                        <span className="wm-slider-val">{Math.round(watermarkOpacity * 100)}%</span>
+                                                    </div>
+                                                    <input
+                                                        type="range"
+                                                        min="0.05"
+                                                        max="1.0"
+                                                        step="0.05"
+                                                        value={watermarkOpacity}
+                                                        onChange={(e) => setWatermarkOpacity(parseFloat(e.target.value))}
+                                                        className="wm-range"
+                                                    />
+                                                </div>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <div className="wm-range-head">
-                                                    <label className="wm-label">Rotation</label>
-                                                    <span className="wm-range-val">{watermarkRotation}°</span>
+                                            <div className="wm-field-group">
+                                                <div className="wm-slider-head">
+                                                    <label className="wm-field-label">Rotation</label>
+                                                    <span className="wm-slider-val">{watermarkRotation}°</span>
                                                 </div>
                                                 <input
                                                     type="range"
@@ -1355,28 +1415,13 @@ const PdfWatermark = () => {
                                                     className="wm-range"
                                                 />
                                             </div>
-
-                                            <div className="wm-field">
-                                                <div className="wm-range-head">
-                                                    <label className="wm-label">Opacity</label>
-                                                    <span className="wm-range-val">{Math.round(watermarkOpacity * 100)}%</span>
-                                                </div>
-                                                <input
-                                                    type="range"
-                                                    min="0.05"
-                                                    max="1.0"
-                                                    step="0.05"
-                                                    value={watermarkOpacity}
-                                                    onChange={(e) => setWatermarkOpacity(parseFloat(e.target.value))}
-                                                    className="wm-range"
-                                                />
-                                            </div>
-                                        </div>
+                                        </>
                                     ) : (
-                                        <div className="wm-form-grid">
-                                            <div className="wm-field wm-span-2">
-                                                <label className="wm-label">Logo Image</label>
-                                                <div
+                                        <>
+                                            <div className="wm-field-group">
+                                                <label className="wm-field-label">Logo PNG / JPG</label>
+                                                <button
+                                                    type="button"
                                                     onClick={() => imageInputRef.current?.click()}
                                                     className="wm-logo-picker"
                                                 >
@@ -1388,378 +1433,267 @@ const PdfWatermark = () => {
                                                         style={{ display: 'none' }}
                                                     />
                                                     {imageWatermark && imagePreviewUrl ? (
-                                                        <div className="wm-logo-preview-row">
+                                                        <span className="wm-logo-preview-row">
                                                             <img src={imagePreviewUrl} alt="Logo" className="wm-logo-thumb" />
-                                                            <span className="wm-logo-name">{imageWatermark.name}</span>
-                                                        </div>
+                                                            <span>{imageWatermark.name}</span>
+                                                        </span>
                                                     ) : (
-                                                        <span className="wm-logo-placeholder">Select PNG or JPEG</span>
+                                                        <span className="wm-logo-placeholder">Choose PNG or JPG logo</span>
                                                     )}
-                                                </div>
+                                                </button>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <div className="wm-range-head">
-                                                    <label className="wm-label">Scale</label>
-                                                    <span className="wm-range-val">{watermarkImageScale}x</span>
+                                            <div className="wm-two-col">
+                                                <div className="wm-field-group">
+                                                    <div className="wm-slider-head">
+                                                        <label className="wm-field-label">Scale</label>
+                                                        <span className="wm-slider-val">{watermarkImageScale}x</span>
+                                                    </div>
+                                                    <input
+                                                        type="range"
+                                                        min="0.1"
+                                                        max="2.5"
+                                                        step="0.05"
+                                                        value={watermarkImageScale}
+                                                        onChange={(e) => setWatermarkImageScale(parseFloat(e.target.value))}
+                                                        className="wm-range"
+                                                    />
                                                 </div>
-                                                <input
-                                                    type="range"
-                                                    min="0.1"
-                                                    max="2.5"
-                                                    step="0.05"
-                                                    value={watermarkImageScale}
-                                                    onChange={(e) => setWatermarkImageScale(parseFloat(e.target.value))}
-                                                    className="wm-range"
-                                                />
-                                            </div>
-
-                                            <div className="wm-field">
-                                                <div className="wm-range-head">
-                                                    <label className="wm-label">Opacity</label>
-                                                    <span className="wm-range-val">{Math.round(watermarkImageOpacity * 100)}%</span>
+                                                <div className="wm-field-group">
+                                                    <div className="wm-slider-head">
+                                                        <label className="wm-field-label">Opacity</label>
+                                                        <span className="wm-slider-val">{Math.round(watermarkImageOpacity * 100)}%</span>
+                                                    </div>
+                                                    <input
+                                                        type="range"
+                                                        min="0.05"
+                                                        max="1.0"
+                                                        step="0.05"
+                                                        value={watermarkImageOpacity}
+                                                        onChange={(e) => setWatermarkImageOpacity(parseFloat(e.target.value))}
+                                                        className="wm-range"
+                                                    />
                                                 </div>
-                                                <input
-                                                    type="range"
-                                                    min="0.05"
-                                                    max="1.0"
-                                                    step="0.05"
-                                                    value={watermarkImageOpacity}
-                                                    onChange={(e) => setWatermarkImageOpacity(parseFloat(e.target.value))}
-                                                    className="wm-range"
-                                                />
                                             </div>
-                                        </div>
+                                        </>
                                     )}
                                 </div>
-                            )}
-
-                            {activeTab === 'numbering' && (
-                                <div className="wm-panel">
+                            ) : (
+                                <div className="wm-tab-body">
                                     <label className="wm-toggle-row">
                                         <span>Enable Page Numbers</span>
                                         <input
                                             type="checkbox"
                                             checked={addPageNumbers}
                                             onChange={(e) => setAddPageNumbers(e.target.checked)}
-                                            className="wm-switch-input"
                                         />
-                                        <span className="wm-switch-track" />
                                     </label>
 
                                     {addPageNumbers && (
-                                        <div className="wm-form-grid" style={{ marginTop: '0.65rem' }}>
-                                            <div className="wm-field">
-                                                <label className="wm-label">Position</label>
-                                                <SmoothSelect
-                                                    value={pageNumberPosition}
-                                                    onChange={setPageNumberPosition}
-                                                    options={POSITION_OPTIONS}
-                                                    ariaLabel="Page Number Position"
-                                                />
+                                        <>
+                                            <div className="wm-field-group">
+                                                <label className="wm-field-label">Position</label>
+                                                <div className="wm-option-row three">
+                                                    {POSITION_OPTIONS.map((p) => (
+                                                        <button
+                                                            key={p.value}
+                                                            type="button"
+                                                            className={`wm-option-pill ${pageNumberPosition === p.value ? 'active' : ''}`}
+                                                            onClick={() => setPageNumberPosition(p.value)}
+                                                        >
+                                                            {p.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <label className="wm-label">Format</label>
-                                                <SmoothSelect
-                                                    value={pageNumberFormat}
-                                                    onChange={setPageNumberFormat}
-                                                    options={FORMAT_OPTIONS}
-                                                    ariaLabel="Page Number Format"
-                                                />
+                                            <div className="wm-field-group">
+                                                <label className="wm-field-label">Format</label>
+                                                <div className="wm-option-row three">
+                                                    {FORMAT_OPTIONS.map((f) => (
+                                                        <button
+                                                            key={f.value}
+                                                            type="button"
+                                                            className={`wm-option-pill ${pageNumberFormat === f.value ? 'active' : ''}`}
+                                                            onClick={() => setPageNumberFormat(f.value)}
+                                                        >
+                                                            {f.value}
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <label className="wm-label">Size (pt)</label>
-                                                <input
-                                                    type="number"
-                                                    min="6"
-                                                    max="72"
-                                                    value={pageNumberSize}
-                                                    onChange={(e) => setPageNumberSize(Math.max(6, parseInt(e.target.value, 10) || 8))}
-                                                    className="wm-input"
-                                                />
-                                            </div>
-
-                                            {!(files.length > 1 && multiNumberMode === 'custom') ? (
-                                                <div className="wm-field">
-                                                    <label className="wm-label">Start At</label>
+                                            <div className="wm-two-col">
+                                                <div className="wm-field-group">
+                                                    <label className="wm-field-label">Size (pt)</label>
+                                                    <input
+                                                        type="number"
+                                                        min="6"
+                                                        max="72"
+                                                        value={pageNumberSize}
+                                                        onChange={(e) => setPageNumberSize(Math.max(6, parseInt(e.target.value, 10) || 10))}
+                                                        className="wm-input"
+                                                    />
+                                                </div>
+                                                <div className="wm-field-group">
+                                                    <label className="wm-field-label">Start #</label>
                                                     <input
                                                         type="number"
                                                         min="1"
                                                         value={pageNumberStart}
+                                                        disabled={files.length > 1 && multiNumberMode === 'custom'}
                                                         onChange={(e) => setPageNumberStart(Math.max(1, parseInt(e.target.value, 10) || 1))}
                                                         className="wm-input"
                                                     />
                                                 </div>
-                                            ) : (
-                                                <div className="wm-field">
-                                                    <label className="wm-label">Multi-PDF</label>
-                                                    <SmoothSelect
-                                                        value={multiNumberMode}
-                                                        onChange={setMultiNumberMode}
-                                                        options={MULTI_NUMBER_OPTIONS}
-                                                        ariaLabel="Multi-PDF Numbering Mode"
-                                                    />
-                                                </div>
-                                            )}
+                                            </div>
 
-                                            <div className="wm-field">
-                                                <label className="wm-label">Color</label>
-                                                <div className="wm-color-row">
-                                                    <input
-                                                        type="color"
-                                                        value={pageNumberColor}
-                                                        onChange={(e) => setPageNumberColor(e.target.value)}
-                                                        className="wm-color-swatch"
-                                                    />
-                                                    <input
-                                                        type="text"
-                                                        value={pageNumberColor}
-                                                        onChange={(e) => setPageNumberColor(e.target.value)}
-                                                        className="wm-input wm-hex-input"
-                                                    />
+                                            <div className="wm-two-col">
+                                                <div className="wm-field-group">
+                                                    <label className="wm-field-label">Color</label>
+                                                    <div className="wm-color-row">
+                                                        <input
+                                                            type="color"
+                                                            value={pageNumberColor}
+                                                            onChange={(e) => setPageNumberColor(e.target.value)}
+                                                            className="wm-color-swatch"
+                                                        />
+                                                        <input
+                                                            type="text"
+                                                            value={pageNumberColor}
+                                                            onChange={(e) => setPageNumberColor(e.target.value)}
+                                                            className="wm-input"
+                                                        />
+                                                    </div>
+                                                </div>
+                                                <div className="wm-field-group">
+                                                    <label className="wm-field-label">Badge Box</label>
+                                                    <label className="wm-toggle-row compact">
+                                                        <span>Box</span>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={addNumberBorder}
+                                                            onChange={(e) => setAddNumberBorder(e.target.checked)}
+                                                        />
+                                                    </label>
                                                 </div>
                                             </div>
 
-                                            <div className="wm-field">
-                                                <label className="wm-label">Border</label>
-                                                <label className="wm-toggle-row is-compact">
-                                                    <span>Box</span>
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={addNumberBorder}
-                                                        onChange={(e) => setAddNumberBorder(e.target.checked)}
-                                                        className="wm-switch-input"
-                                                    />
-                                                    <span className="wm-switch-track" />
-                                                </label>
-                                            </div>
-
-                                            {files.length > 1 && multiNumberMode !== 'custom' && (
-                                                <div className="wm-field wm-span-2">
-                                                    <label className="wm-label">Multi-PDF Numbering</label>
-                                                    <SmoothSelect
-                                                        value={multiNumberMode}
-                                                        onChange={setMultiNumberMode}
-                                                        options={MULTI_NUMBER_OPTIONS}
-                                                        ariaLabel="Multi-PDF Numbering Mode"
-                                                    />
+                                            {files.length > 1 && (
+                                                <div className="wm-field-group">
+                                                    <label className="wm-field-label">Multi-PDF sequence</label>
+                                                    <div className="wm-option-row three">
+                                                        {MULTI_NUMBER_OPTIONS.map((opt) => (
+                                                            <button
+                                                                key={opt.value}
+                                                                type="button"
+                                                                className={`wm-option-pill ${multiNumberMode === opt.value ? 'active' : ''}`}
+                                                                onClick={() => setMultiNumberMode(opt.value)}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
                                                 </div>
                                             )}
 
                                             {files.length > 1 && multiNumberMode === 'custom' && (
-                                                <div className="wm-field wm-span-2">
-                                                    <label className="wm-label">Per-PDF Start Number</label>
-                                                    <div className="wm-per-pdf-list">
-                                                        {files.map((file) => {
-                                                            const isPreviewed = file.id === activePreviewFile?.id;
-                                                            return (
-                                                                <div
-                                                                    key={file.id}
-                                                                    className={`wm-per-pdf-row ${isPreviewed ? 'is-active' : ''}`}
-                                                                    onClick={() => {
-                                                                        setPreviewFileId(file.id);
-                                                                        setPreviewPageNum(1);
-                                                                    }}
-                                                                >
-                                                                    <input
-                                                                        type="checkbox"
-                                                                        checked={file.numberEnabled !== false}
-                                                                        onClick={(e) => e.stopPropagation()}
-                                                                        onChange={(e) =>
-                                                                            updateFileNumberSetting(file.id, {
-                                                                                numberEnabled: e.target.checked
-                                                                            })
-                                                                        }
-                                                                        className="wm-per-pdf-check"
-                                                                        title="Enable page numbers for this PDF"
-                                                                    />
-                                                                    <span className="wm-per-pdf-name" title={file.name}>
-                                                                        {file.name}
-                                                                    </span>
-                                                                    <input
-                                                                        type="number"
-                                                                        min="1"
-                                                                        disabled={file.numberEnabled === false}
-                                                                        value={file.numberStart ?? 1}
-                                                                        onClick={(e) => e.stopPropagation()}
-                                                                        onChange={(e) =>
-                                                                            updateFileNumberSetting(file.id, {
-                                                                                numberStart: Math.max(1, parseInt(e.target.value, 10) || 1)
-                                                                            })
-                                                                        }
-                                                                        className="wm-input wm-per-pdf-start"
-                                                                        aria-label={`Starting page for ${file.name}`}
-                                                                    />
-                                                                </div>
-                                                            );
-                                                        })}
-                                                    </div>
+                                                <div className="wm-per-pdf-list">
+                                                    {files.map((f) => (
+                                                        <div key={f.id} className="wm-per-pdf-row">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={f.numberEnabled !== false}
+                                                                onChange={(e) => updateFileNumberSetting(f.id, { numberEnabled: e.target.checked })}
+                                                            />
+                                                            <span title={f.name}>{f.name}</span>
+                                                            <input
+                                                                type="number"
+                                                                min="1"
+                                                                disabled={f.numberEnabled === false}
+                                                                value={f.numberStart ?? 1}
+                                                                onChange={(e) => updateFileNumberSetting(f.id, {
+                                                                    numberStart: Math.max(1, parseInt(e.target.value, 10) || 1)
+                                                                })}
+                                                                className="wm-input wm-per-start"
+                                                            />
+                                                        </div>
+                                                    ))}
                                                 </div>
                                             )}
-                                        </div>
+                                        </>
                                     )}
                                 </div>
                             )}
 
-                            {/* Output Options */}
-                            <div className="wm-output-section">
-                                <div className="wm-output-grid">
-                                    <div className="wm-field">
-                                        <label className="wm-label">Pages</label>
-                                        <SmoothSelect
-                                            value={pageFilterMode}
-                                            onChange={setPageFilterMode}
-                                            options={PAGE_FILTER_OPTIONS}
-                                            ariaLabel="Apply To Pages"
-                                        />
-                                    </div>
+                            <div className="wm-export-divider" />
 
-                                    <div className="wm-field">
-                                        <label className="wm-label">Filename</label>
-                                        <div className="wm-suffix-group">
-                                            <input
-                                                type="text"
-                                                value={outputName}
-                                                onChange={(e) => setOutputName(e.target.value)}
-                                                placeholder="watermarked"
-                                                className="wm-input wm-suffix-input"
-                                            />
-                                            <span className="wm-suffix-tag">
-                                                {files.length > 1 ? '.zip' : '.pdf'}
-                                            </span>
-                                        </div>
-                                    </div>
-
-                                    {pageFilterMode === 'custom' && (
-                                        <div className="wm-field wm-span-2">
-                                            <input
-                                                type="text"
-                                                value={customPageRange}
-                                                onChange={(e) => setCustomPageRange(e.target.value)}
-                                                placeholder="e.g. 1-3, 5, 8"
-                                                className="wm-input"
-                                            />
-                                        </div>
-                                    )}
+                            <div className="wm-field-group">
+                                <label className="wm-field-label">Apply to pages</label>
+                                <div className="wm-option-row four">
+                                    {PAGE_FILTER_OPTIONS.map((opt) => (
+                                        <button
+                                            key={opt.value}
+                                            type="button"
+                                            className={`wm-option-pill ${pageFilterMode === opt.value ? 'active' : ''}`}
+                                            onClick={() => setPageFilterMode(opt.value)}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    ))}
                                 </div>
-
-                                <button
-                                    type="button"
-                                    className="wm-primary-btn"
-                                    onClick={handleApplyWatermark}
-                                    disabled={processing || files.length === 0}
-                                >
-                                    {processing ? (
-                                        <RotateCw className="spin" size={15} />
-                                    ) : (
-                                        <>
-                                            <Download size={15} />
-                                            <span>Apply &amp; Download</span>
-                                        </>
-                                    )}
-                                </button>
-
-                                {files.length > 0 && (
-                                    <ToolChainActions
-                                        currentToolId="pdf-watermark"
-                                        fileCount={files.length}
-                                        disabled={processing || files.length === 0}
-                                        title="Apply & send to"
-                                        onPrepareFiles={() => handleApplyWatermark({ skipDownload: true })}
+                                {pageFilterMode === 'custom' && (
+                                    <input
+                                        type="text"
+                                        value={customPageRange}
+                                        onChange={(e) => setCustomPageRange(e.target.value)}
+                                        placeholder="e.g. 1-3, 5, 8"
+                                        className="wm-input"
+                                        style={{ marginTop: '0.45rem' }}
                                     />
                                 )}
                             </div>
+
+                            <div className="wm-field-group">
+                                <label className="wm-field-label" htmlFor="wm-output-name">File name</label>
+                                <div className="wm-filename-row">
+                                    <input
+                                        id="wm-output-name"
+                                        type="text"
+                                        value={outputName}
+                                        onChange={(e) => setOutputName(e.target.value)}
+                                        placeholder="watermarked_document"
+                                        className="wm-input"
+                                    />
+                                    <span className="wm-ext-badge">{files.length > 1 ? '.zip' : '.pdf'}</span>
+                                </div>
+                            </div>
+
+                            <button
+                                type="button"
+                                className={`wm-export-btn ${processing ? 'is-processing' : ''}`}
+                                onClick={handleApplyWatermark}
+                                disabled={processing || files.length === 0}
+                            >
+                                {processing ? (
+                                    <>
+                                        <RotateCw className="spin" size={15} />
+                                        <span>Applying {processProgress}%</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Download size={15} />
+                                        <span>Apply &amp; Download</span>
+                                    </>
+                                )}
+                            </button>
                         </div>
                     </aside>
                 </div>
             )}
 
-            {/* Creative Upload Progress Visual Overlay */}
-            {uploading && createPortal(
-                <div className="wm-modal-overlay">
-                    <div className="wm-upload-card">
-                        <div className="wm-upload-visual">
-                            <svg className="wm-progress-ring" viewBox="0 0 100 100" aria-hidden="true">
-                                <defs>
-                                    <linearGradient id="wmRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                        <stop offset="0%" stopColor="#8b5cf6" />
-                                        <stop offset="100%" stopColor="#6366f1" />
-                                    </linearGradient>
-                                </defs>
-                                <circle cx="50" cy="50" r={ringRadius} className="wm-ring-bg" />
-                                <circle
-                                    cx="50"
-                                    cy="50"
-                                    r={ringRadius}
-                                    className="wm-ring-fill"
-                                    stroke="url(#wmRingGrad)"
-                                    strokeDasharray={ringCircumference}
-                                    strokeDashoffset={ringOffset}
-                                />
-                            </svg>
-
-                            <div className="wm-scan-doc">
-                                <div className="wm-scan-lines">
-                                    <span />
-                                    <span className="short" />
-                                    <span />
-                                </div>
-                                <div className={`wm-scan-seal ${uploadProgress >= 60 ? 'is-stamped' : ''}`}>
-                                    {uploadStep === 'done' ? <Check size={12} strokeWidth={3} /> : 'PDF'}
-                                </div>
-                                <div className="wm-scan-beam" />
-                            </div>
-                        </div>
-
-                        <div className="wm-upload-badge-row">
-                            <span className="wm-upload-count">
-                                File {uploadMeta.current} of {uploadMeta.total}
-                            </span>
-                            {uploadMeta.fileSize > 0 && (
-                                <span className="wm-upload-size">{formatBytes(uploadMeta.fileSize)}</span>
-                            )}
-                        </div>
-
-                        <h3 className="wm-upload-title">
-                            {uploadStep === 'done' ? 'Ready to Edit' : 'Preparing Document'}
-                        </h3>
-                        <p className="wm-upload-status">{uploadStatus}</p>
-
-                        <div className="wm-depth-progress-wrap">
-                            <div className="wm-depth-progress-track">
-                                <div className="wm-depth-progress-fill" style={{ width: `${uploadProgress}%` }}>
-                                    <span className="wm-depth-progress-glow" />
-                                </div>
-                            </div>
-                            <span className="wm-depth-progress-pct">{uploadProgress}%</span>
-                        </div>
-
-                        <div className="wm-upload-stages">
-                            {uploadStages.map((st, idx) => {
-                                const isDone = idx < activeStageIndex;
-                                const isCurrent = idx === activeStageIndex;
-                                return (
-                                    <div
-                                        key={st.key}
-                                        className={`wm-stage-pill ${isDone ? 'is-done' : ''} ${isCurrent ? 'is-current' : ''}`}
-                                    >
-                                        <span className="wm-stage-dot">
-                                            {isDone ? <Check size={10} strokeWidth={3} /> : idx + 1}
-                                        </span>
-                                        <span>{st.label}</span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                </div>,
-                document.body
-            )}
-
             {error && createPortal(
-                <div className="error-toast pop-in">
+                <div className="error-toast">
                     <AlertCircle color="#ef4444" size={20} />
                     <span>{error}</span>
                     <button onClick={() => setError(null)} className="toast-close-btn"><X size={18} /></button>
@@ -1768,1389 +1702,322 @@ const PdfWatermark = () => {
             )}
 
             {success && createPortal(
-                <div className="success-toast pop-in">
-                    <Check color="#10b981" size={20} />
+                <div className="success-toast">
+                    <Check color="white" size={20} />
                     <span>{success}</span>
                 </div>,
                 document.body
             )}
 
-            {processing && createPortal(
-                <div className="wm-modal-overlay">
-                    <div className="wm-upload-card">
-                        <div className="wm-modal-spinner">
-                            <Sparkles size={22} />
-                        </div>
-                        <h3 className="wm-upload-title">Applying Watermark</h3>
-                        <p className="wm-upload-status">{processStatus}</p>
-                        <div className="wm-depth-progress-wrap">
-                            <div className="wm-depth-progress-track">
-                                <div className="wm-depth-progress-fill" style={{ width: `${processProgress}%` }}>
-                                    <span className="wm-depth-progress-glow" />
-                                </div>
-                            </div>
-                            <span className="wm-depth-progress-pct">{processProgress}%</span>
-                        </div>
-                    </div>
-                </div>,
-                document.body
-            )}
-
             <style>{`
-                .wm-page {
-                    width: 100%;
-                    padding: 0.85rem 1.5rem 2.5rem;
-                    box-sizing: border-box;
-                    --wm-depth-raised: 6px 6px 14px rgba(163, 177, 198, 0.28),
-                                       -6px -6px 14px rgba(255, 255, 255, 0.95);
-                    --wm-depth-raised-sm: 3px 3px 8px rgba(163, 177, 198, 0.26),
-                                          -3px -3px 8px rgba(255, 255, 255, 0.95);
-                    --wm-depth-inset: inset 3px 3px 7px rgba(163, 177, 198, 0.28),
-                                      inset -3px -3px 7px rgba(255, 255, 255, 0.9);
-                    --wm-depth-inset-lg: inset 5px 5px 12px rgba(163, 177, 198, 0.34),
-                                         inset -5px -5px 12px rgba(255, 255, 255, 0.95);
+                /* PDF Watermark - Workspace Violet Depth UI Palette */
+                .pdf-watermark-container {
+                    min-height: 100vh;
+                    min-height: 100svh;
+                    display: flex;
+                    flex-direction: column;
+                    padding-top: 0.75rem;
+                    padding-bottom: 3.5rem;
+                    --wm-depth-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14), 0 4px 12px -6px rgba(139, 92, 246, 0.16), inset 0 1px 0 #ffffff;
+                    --wm-depth-inset-lg: inset 0 4px 10px rgba(139, 92, 246, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+                    --wm-depth-inset-sm: inset 0 2px 5px rgba(139, 92, 246, 0.08);
                 }
 
-                /* Full-Width Header with Bare Icons */
                 .wm-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    height: 46px;
-                    padding: 0 0.85rem;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 12px;
-                    box-shadow: var(--wm-depth-raised);
-                    margin-bottom: 1rem;
+                    position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
+                    gap: 0.75rem; padding: 0.45rem 0 0.75rem; margin-bottom: 0.85rem;
+                    background: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 72%, rgba(248, 250, 252, 0) 100%);
+                    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
                 }
-                .wm-header-left {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.55rem;
+                .wm-header-left { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+                .wm-bare-back-btn {
+                    width: 30px; height: 30px; padding: 0; border: none; border-radius: 999px; background: transparent;
+                    color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+                    flex-shrink: 0; transition: transform 0.16s ease, color 0.16s ease;
                 }
-                .wm-bare-icon-btn {
-                    width: 30px;
-                    height: 30px;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #475569;
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    transition: background 0.15s, color 0.15s;
-                    flex-shrink: 0;
+                .wm-bare-back-btn:hover { color: #8b5cf6; transform: translateX(-1px); }
+                .wm-header-brand { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .wm-brand-icon { color: #8b5cf6; flex-shrink: 0; }
+                .wm-title { font-size: 1.05rem; font-weight: 550; color: #0f172a; margin: 0; line-height: 1.2; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-bare-clear-btn {
+                    display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.25rem 0.2rem; border: none;
+                    background: transparent; color: #8b5cf6; font-size: 0.78rem; font-weight: 500; cursor: pointer;
+                    flex-shrink: 0; transition: opacity 0.16s ease, transform 0.16s ease;
                 }
-                .wm-bare-icon-btn:hover {
-                    background: rgba(15, 23, 42, 0.05);
-                    color: #0f172a;
-                }
-                .wm-header-brand {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.45rem;
-                }
-                .wm-brand-icon {
-                    color: #7c3aed;
-                    flex-shrink: 0;
-                }
-                .wm-title {
-                    font-size: 0.96rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0;
-                    line-height: 1.2;
-                    letter-spacing: -0.01em;
-                }
-                .wm-clear-btn {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 0.3rem;
-                    height: 30px;
-                    padding: 0 0.65rem;
-                    border-radius: 8px;
-                    background: transparent;
-                    color: #dc2626;
-                    border: none;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    transition: background 0.15s;
-                }
-                .wm-clear-btn:hover {
-                    background: #fef2f2;
-                }
+                .wm-bare-clear-btn:hover { opacity: 0.8; transform: translateY(-1px); }
 
-                /* Empty State */
-                .wm-empty-wrap {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 1rem;
-                }
+                /* Empty State Dropzone */
+                .wm-empty-wrap { width: 100%; max-width: 680px; margin: auto; display: flex; flex-direction: column; gap: 1rem; }
                 .wm-dropzone {
-                    position: relative;
-                    height: 220px;
-                    border: 1.5px solid rgba(139, 92, 246, 0.22);
-                    border-radius: 16px;
-                    background: radial-gradient(circle at center, #ffffff 0%, #f8fafc 100%);
-                    box-shadow: var(--wm-depth-inset-lg);
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    text-align: center;
-                    padding: 1.5rem;
-                    cursor: pointer;
+                    position: relative; height: 164px; border: 1.5px dashed rgba(139, 92, 246, 0.34); border-radius: 22px;
+                    background: linear-gradient(135deg, rgb(245, 240, 255) 0%, rgb(235, 224, 254) 52%, rgb(242, 236, 255) 100%);
+                    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+                    padding: 1.15rem 1.25rem; cursor: pointer;
+                    box-shadow: var(--wm-depth-inset-lg), 0 12px 26px -16px rgba(139, 92, 246, 0.24);
+                    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
                     overflow: hidden;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
                 }
-                .wm-dropzone::before {
-                    content: '';
-                    position: absolute;
-                    inset: 12px;
-                    border: 1.5px dashed rgba(139, 92, 246, 0.26);
-                    border-radius: 11px;
-                    pointer-events: none;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-                }
-                .wm-dropzone:hover,
-                .wm-dropzone.is-dragging {
-                    border-color: rgba(139, 92, 246, 0.48);
-                    background: radial-gradient(circle at center, #ffffff 0%, #f5f3ff 100%);
-                }
-                .wm-dropzone:hover::before,
-                .wm-dropzone.is-dragging::before {
-                    inset: 8px;
-                    border-color: rgba(139, 92, 246, 0.52);
-                }
-
-                .wm-hero-emblem {
-                    position: relative;
-                    width: 82px;
-                    height: 62px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 0.85rem;
-                }
+                .wm-dropzone::before { content: ''; position: absolute; inset: 8px; border-radius: 16px; border: 1px dashed rgba(139, 92, 246, 0.16); pointer-events: none; }
+                .wm-dropzone:hover, .wm-dropzone.is-dragging { transform: translateY(-2px); border-color: #8b5cf6; box-shadow: var(--wm-depth-inset-lg), 0 18px 34px -14px rgba(139, 92, 246, 0.32); }
+                .wm-hero-emblem { position: relative; width: 82px; height: 50px; display: flex; align-items: center; justify-content: center; margin-bottom: 0.65rem; }
                 .wm-paper-card {
-                    position: absolute;
-                    width: 34px;
-                    height: 44px;
-                    background: #ffffff;
-                    border: 1px solid rgba(139, 92, 246, 0.16);
-                    border-radius: 6px;
-                    box-shadow: var(--wm-depth-raised-sm);
-                    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-                    pointer-events: none;
+                    position: absolute; width: 32px; height: 38px; border-radius: 6px; background: #ffffff;
+                    border: 1px solid rgba(139, 92, 246, 0.2); box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+                    padding: 5px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+                    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
                 }
-                .wm-paper-back {
-                    left: 6px;
-                    top: 8px;
-                    transform: rotate(-11deg);
-                    padding: 8px 6px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 4px;
-                }
-                .wm-mini-line {
-                    display: block;
-                    height: 3px;
-                    width: 100%;
-                    border-radius: 2px;
-                    background: #e2e8f0;
-                }
+                .wm-paper-back { transform: translate(-18px, 3px) rotate(-13deg); opacity: 0.9; }
+                .wm-paper-front { transform: translate(18px, 3px) rotate(13deg); opacity: 0.94; }
+                .wm-mini-line { display: block; height: 3px; width: 100%; border-radius: 2px; background: #e2e8f0; }
                 .wm-mini-line.short { width: 65%; }
-                .wm-paper-front {
-                    right: 6px;
-                    top: 8px;
-                    transform: rotate(11deg);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .wm-mini-stamp {
-                    font-size: 0.65rem;
-                    font-weight: 800;
-                    color: #8b5cf6;
-                    opacity: 0.7;
-                    border: 1px solid rgba(139, 92, 246, 0.35);
-                    border-radius: 3px;
-                    padding: 1px 4px;
-                    transform: rotate(-12deg);
-                }
-                .wm-dropzone:hover .wm-paper-back,
-                .wm-dropzone.is-dragging .wm-paper-back {
-                    transform: translate(-6px, -3px) rotate(-17deg);
-                }
-                .wm-dropzone:hover .wm-paper-front,
-                .wm-dropzone.is-dragging .wm-paper-front {
-                    transform: translate(6px, -3px) rotate(17deg);
-                }
+                .wm-mini-stamp { font-size: 0.56rem; font-weight: 700; color: #8b5cf6; }
+                .wm-dropzone:hover .wm-paper-back, .wm-dropzone.is-dragging .wm-paper-back { transform: translate(-22px, 0) rotate(-17deg); }
+                .wm-dropzone:hover .wm-paper-front, .wm-dropzone.is-dragging .wm-paper-front { transform: translate(22px, 0) rotate(17deg); }
                 .wm-dropzone-icon {
-                    position: relative;
-                    z-index: 2;
-                    width: 46px;
-                    height: 46px;
-                    border-radius: 12px;
-                    background: #ffffff;
-                    color: #7c3aed;
-                    border: 1px solid rgba(139, 92, 246, 0.16);
-                    box-shadow: var(--wm-depth-raised);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.2s;
+                    position: relative; z-index: 2; width: 44px; height: 44px; border-radius: 13px;
+                    background: linear-gradient(135deg, #a78bfa 0%, #8b5cf6 100%); color: #ffffff;
+                    border: 1px solid rgba(255, 255, 255, 0.35);
+                    box-shadow: 0 8px 18px -6px rgba(139, 92, 246, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+                    display: flex; align-items: center; justify-content: center;
                 }
-                .wm-dropzone:hover .wm-dropzone-icon,
-                .wm-dropzone.is-dragging .wm-dropzone-icon {
-                    transform: translateY(-4px) scale(1.05);
-                    color: #6d28d9;
-                }
-                .wm-dropzone-title {
-                    font-size: 1rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                    line-height: 1.3;
-                    position: relative;
-                    z-index: 2;
-                }
-                .wm-dropzone-title span { color: #7c3aed; }
-                .wm-dropzone-sub {
-                    font-size: 0.8125rem;
-                    color: #64748b;
-                    margin: 0;
-                    line-height: 1.4;
-                    position: relative;
-                    z-index: 2;
-                }
+                .wm-dropzone-title { font-size: 1rem; font-weight: 550; color: #0f172a; margin: 0 0 0.2rem; line-height: 1.3; position: relative; z-index: 2; }
+                .wm-dropzone-title span { color: #8b5cf6; }
+                .wm-dropzone-sub { font-size: 0.78rem; font-weight: 450; color: #475569; margin: 0; line-height: 1.4; position: relative; z-index: 2; }
 
-                /* Capability Strip */
-                .wm-capabilities {
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 1rem;
-                }
+                .wm-capabilities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; width: 100%; }
                 .wm-cap-item {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    padding: 0.85rem 1.05rem;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 13px;
-                    box-shadow: var(--wm-depth-raised);
-                    transition: transform 0.2s ease;
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.38rem; padding: 0.42rem 0.55rem;
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(248, 245, 255) 100%);
+                    border: 1px solid rgba(139, 92, 246, 0.14); border-radius: 999px;
+                    box-shadow: 0 4px 10px -6px rgba(139, 92, 246, 0.14), inset 0 1px 0 #ffffff; min-width: 0;
                 }
-                .wm-cap-item:hover { transform: translateY(-2px); }
                 .wm-cap-bare-icon { flex-shrink: 0; }
-                .wm-cap-bare-icon.is-purple { color: #7c3aed; }
-                .wm-cap-bare-icon.is-blue { color: #2563eb; }
-                .wm-cap-bare-icon.is-green { color: #059669; }
+                .wm-cap-bare-icon.is-violet { color: #8b5cf6; }
+                .wm-cap-bare-icon.is-blue { color: #3b82f6; }
+                .wm-cap-bare-icon.is-green { color: #10b981; }
                 .wm-cap-text { min-width: 0; }
-                .wm-cap-text h3 {
-                    font-size: 0.82rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0;
-                    line-height: 1.25;
-                }
-                .wm-cap-text p {
-                    font-size: 0.72rem;
-                    color: #64748b;
-                    margin: 0.1rem 0 0 0;
-                    line-height: 1.25;
+                .wm-cap-text h3 { font-size: 0.72rem; font-weight: 500; color: #334155; margin: 0; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-cap-text p { display: none; }
+
+                /* Responsive 2-Col Studio Layout */
+                .pdfwm-layout-grid { display: grid; grid-template-columns: 1fr; gap: 1.2rem; align-items: start; max-width: 100%; overflow: hidden; }
+                .pdfwm-main { max-width: 100%; overflow: hidden; min-width: 0; }
+                .pdfwm-sidebar { min-width: 0; width: 100%; }
+                @media (min-width: 960px) {
+                    .pdfwm-layout-grid.has-files { grid-template-columns: minmax(0, 1fr) 310px; }
                 }
 
-                /* Studio Grid: Desktop 3-col, Mobile/Tablet Preview -> Docs -> Tools */
-                .wm-workspace-grid {
-                    display: grid;
-                    grid-template-columns: 1fr;
-                    gap: 0.85rem;
-                    align-items: start;
-                }
-                .wm-preview-card { order: 1; }
-                .wm-docs-card { order: 2; }
-                .wm-sidebar { order: 3; }
-
-                @media (min-width: 769px) and (max-width: 1099px) {
-                    .wm-workspace-grid {
-                        grid-template-columns: minmax(0, 1fr) 330px;
-                    }
-                    .wm-preview-card { order: 1; }
-                    .wm-sidebar { order: 2; grid-row: span 2; }
-                    .wm-docs-card { order: 3; }
-                }
-                @media (min-width: 1100px) {
-                    .wm-workspace-grid {
-                        grid-template-columns: 260px minmax(0, 1fr) 355px;
-                        gap: 1rem;
-                        align-items: stretch;
-                    }
-                    .wm-docs-card { order: 1; }
-                    .wm-preview-card { order: 2; }
-                    .wm-sidebar { order: 3; }
+                .wm-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; margin-bottom: 0.6rem; }
+                .wm-section-title-group { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+                .wm-section-title { margin: 0; font-size: 0.86rem; font-weight: 550; color: #0f172a; }
+                .wm-count-badge { font-size: 0.68rem; font-weight: 550; color: #8b5cf6; background: rgba(139, 92, 246, 0.1); padding: 0.15rem 0.52rem; border-radius: 999px; }
+                .wm-skip-pill { font-size: 0.66rem; font-weight: 550; color: #d97706; background: #fef3c7; padding: 0.15rem 0.48rem; border-radius: 999px; }
+                .wm-add-pill-btn {
+                    display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.35rem 0.78rem; border-radius: 999px;
+                    border: 1px solid rgba(139, 92, 246, 0.22); background: linear-gradient(135deg, rgba(139, 92, 246, 0.1) 0%, rgba(139, 92, 246, 0.18) 100%);
+                    color: #8b5cf6; font-size: 0.72rem; font-weight: 550; cursor: pointer;
                 }
 
-                /* Shared Card with Depth */
-                .wm-card {
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 13px;
-                    box-shadow: var(--wm-depth-raised);
-                    overflow: hidden;
+                .wm-files-well {
+                    background: linear-gradient(135deg, rgb(245, 240, 255) 0%, rgb(235, 224, 254) 52%, rgb(242, 236, 255) 100%);
+                    border: 1.5px solid rgba(139, 92, 246, 0.16); border-radius: 18px; padding: 0.62rem;
+                    box-shadow: var(--wm-depth-inset-lg); overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
                 }
-                .wm-card.is-dragging {
-                    border-color: #8b5cf6;
-                    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.15), var(--wm-depth-raised);
+                .wm-files-track { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0.6rem; width: max-content; min-width: 100%; align-items: stretch; touch-action: pan-x; }
+                .wm-file-card {
+                    flex: 0 0 220px; width: 220px; display: flex; align-items: center; gap: 0.55rem; padding: 0.52rem 0.65rem;
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-left: 3px solid transparent; border-radius: 0;
+                    cursor: pointer; box-shadow: 0 4px 10px -8px rgba(15, 23, 42, 0.12); transition: border-color 0.15s ease;
                 }
-                .wm-card-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.6rem;
-                    padding: 0.55rem 0.85rem;
-                    border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+                .wm-file-card.is-active { border-left-color: #8b5cf6; box-shadow: 0 6px 14px -8px rgba(139, 92, 246, 0.24); }
+                .wm-file-icon { color: #8b5cf6; display: flex; align-items: center; flex-shrink: 0; }
+                .wm-file-details { flex: 1; min-width: 0; }
+                .wm-file-name { font-size: 0.76rem; font-weight: 550; color: #0f172a; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-file-meta { font-size: 0.65rem; font-weight: 450; color: #64748b; margin: 0.06rem 0 0; }
+                .wm-file-remove-btn {
+                    width: 22px; height: 22px; border-radius: 999px; border: none; background: transparent; color: #94a3b8;
+                    display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
                 }
-                .wm-card-title {
-                    font-size: 0.8rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    flex-shrink: 0;
-                }
+                .wm-file-remove-btn:hover { color: #8b5cf6; background: rgba(139, 92, 246, 0.1); }
 
-                /* Documents Rail */
-                .wm-docs-card {
-                    display: flex;
-                    flex-direction: column;
+                /* Non-blocking Inline Progress Banner */
+                .wm-inline-progress {
+                    background: linear-gradient(135deg, #ffffff 0%, rgb(248, 245, 255) 55%, rgb(241, 234, 254) 100%);
+                    border: 1px solid rgba(139, 92, 246, 0.18); border-radius: 16px; padding: 0.7rem 0.9rem; margin-top: 0.85rem;
+                    box-shadow: 0 10px 22px -12px rgba(139, 92, 246, 0.2), inset 0 1px 0 #ffffff;
                 }
-                .wm-add-btn {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 0.25rem;
-                    height: 26px;
-                    padding: 0 0.5rem;
-                    border-radius: 7px;
-                    background: transparent;
-                    color: #7c3aed;
-                    border: none;
-                    font-size: 0.75rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    flex-shrink: 0;
-                    transition: background 0.15s;
-                }
-                .wm-add-btn:hover { background: #f5f3ff; }
-                .wm-file-list {
-                    display: flex;
-                    flex-direction: column;
-                    flex: 1;
-                    max-height: 440px;
-                    overflow-y: auto;
-                }
-                .wm-file-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.55rem;
-                    padding: 0.6rem 0.85rem;
-                    border-bottom: 1px solid rgba(226, 232, 240, 0.6);
-                    cursor: pointer;
-                    transition: background 0.15s;
-                }
-                .wm-file-row:last-child { border-bottom: none; }
-                .wm-file-row:hover { background: rgba(248, 250, 252, 0.9); }
-                .wm-file-row.is-active {
-                    background: #faf5ff;
-                    box-shadow: inset 3px 0 0 #8b5cf6;
-                }
-                .wm-file-bare-icon {
-                    color: #7c3aed;
-                    flex-shrink: 0;
-                }
-                .wm-file-info {
-                    flex: 1;
-                    min-width: 0;
-                }
-                .wm-file-name {
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                    color: #0f172a;
-                    margin: 0;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .wm-file-meta {
-                    font-size: 0.68rem;
-                    color: #64748b;
-                    margin: 0.1rem 0 0 0;
-                }
-                .wm-file-remove {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 6px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #94a3b8;
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    flex-shrink: 0;
-                    transition: background 0.15s, color 0.15s;
-                }
-                .wm-file-remove:hover {
-                    background: #fee2e2;
-                    color: #dc2626;
-                }
+                .wm-inline-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
+                .wm-loader-head { display: flex; align-items: center; gap: 0.55rem; min-width: 0; flex: 1; }
+                .wm-loader-emblem { position: relative; width: 28px; height: 28px; border-radius: 8px; background: rgba(139, 92, 246, 0.1); color: #8b5cf6; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+                .wm-loader-scan { position: absolute; left: 2px; right: 2px; height: 2px; background: #8b5cf6; animation: wmScanBeam 1.2s ease-in-out infinite; }
+                .wm-loader-title { font-size: 0.75rem; font-weight: 550; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-inline-progress-pct { font-size: 0.72rem; font-weight: 600; color: #8b5cf6; }
+                .wm-inline-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(139, 92, 246, 0.12); overflow: hidden; }
+                .wm-inline-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #c4b5fd 0%, #a78bfa 45%, #8b5cf6 100%); transition: width 0.2s ease; }
+                @keyframes wmScanBeam { 0%, 100% { top: 4px; opacity: 0.4; } 50% { top: calc(100% - 6px); opacity: 1; } }
 
-                /* Center Preview Card */
-                .wm-preview-card {
-                    display: flex;
-                    flex-direction: column;
+                /* Live WYSIWYG Preview Stage */
+                .wm-preview-section { margin-top: 1.15rem; }
+                .wm-page-stepper { display: inline-flex; align-items: center; gap: 0.35rem; background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 999px; padding: 0.18rem 0.35rem; }
+                .wm-step-btn { width: 24px; height: 24px; border-radius: 999px; border: none; background: transparent; color: #475569; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+                .wm-step-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+                .wm-step-label { font-size: 0.7rem; font-weight: 550; color: #334155; padding: 0 0.25rem; }
+                .wm-preview-well {
+                    background: linear-gradient(135deg, rgb(245, 240, 255) 0%, rgb(235, 224, 254) 52%, rgb(242, 236, 255) 100%);
+                    border: 1.5px solid rgba(139, 92, 246, 0.16); border-radius: 18px; padding: 1.1rem;
+                    box-shadow: var(--wm-depth-inset-lg); display: flex; align-items: center; justify-content: center; min-height: 360px;
                 }
-                .wm-preview-head-left {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.45rem;
-                    min-width: 0;
-                    flex: 1;
-                }
-                .wm-pill-meta {
-                    font-size: 0.68rem;
-                    font-weight: 600;
-                    color: #64748b;
-                    background: #f1f5f9;
-                    box-shadow: var(--wm-depth-inset);
-                    padding: 0.16rem 0.5rem;
-                    border-radius: 999px;
-                    max-width: 180px;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .wm-skip-pill {
-                    font-size: 0.64rem;
-                    font-weight: 600;
-                    color: #b45309;
-                    background: #fef3c7;
-                    padding: 0.14rem 0.45rem;
-                    border-radius: 999px;
-                    flex-shrink: 0;
-                }
-                .wm-page-stepper {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 0.2rem;
-                    background: #f1f5f9;
-                    box-shadow: var(--wm-depth-inset);
-                    padding: 2px 4px;
-                    border-radius: 999px;
-                    flex-shrink: 0;
-                }
-                .wm-step-btn {
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #475569;
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    transition: background 0.15s, color 0.15s;
-                }
-                .wm-step-btn:hover:not(:disabled) {
-                    background: #ffffff;
-                    color: #0f172a;
-                }
-                .wm-step-btn:disabled {
-                    opacity: 0.35;
-                    cursor: not-allowed;
-                }
-                .wm-step-label {
-                    font-size: 0.68rem;
-                    font-weight: 700;
-                    color: #334155;
-                    padding: 0 0.25rem;
-                    font-variant-numeric: tabular-nums;
-                    white-space: nowrap;
-                }
-
-                .wm-preview-stage {
-                    position: relative;
-                    flex: 1;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    background: #eef2f6;
-                    box-shadow: var(--wm-depth-inset-lg);
-                    min-height: 410px;
-                    padding: 1.15rem 2.75rem;
-                    touch-action: pan-y;
-                    user-select: none;
-                }
-                .wm-stage-arrow {
-                    position: absolute;
-                    top: 50%;
-                    transform: translateY(-50%);
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 50%;
-                    background: rgba(255, 255, 255, 0.92);
-                    border: 1px solid rgba(255, 255, 255, 0.95);
-                    box-shadow: var(--wm-depth-raised-sm);
-                    color: #334155;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    z-index: 15;
-                    transition: all 0.16s ease;
-                }
-                .wm-stage-arrow.prev { left: 0.65rem; }
-                .wm-stage-arrow.next { right: 0.65rem; }
-                .wm-stage-arrow:hover:not(:disabled) {
-                    background: #ffffff;
-                    color: #7c3aed;
-                    transform: translateY(-50%) scale(1.06);
-                }
-                .wm-stage-arrow:disabled {
-                    opacity: 0.3;
-                    cursor: not-allowed;
-                    box-shadow: none;
-                }
-
-                .wm-preview-state {
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    gap: 0.45rem;
-                    color: #64748b;
-                    font-size: 0.78rem;
-                    font-weight: 600;
-                }
-                /* Sharp paper corners — zero border radius */
                 .wm-preview-page {
-                    position: relative;
-                    display: inline-block;
-                    max-width: 100%;
-                    background: #ffffff;
-                    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
-                    border-radius: 0px;
-                    overflow: hidden;
+                    position: relative; display: inline-flex; background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1);
+                    border-radius: 0; overflow: hidden; box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.22);
                 }
-                .wm-preview-img {
-                    display: block;
-                    max-width: 100%;
-                    max-height: 420px;
-                    width: auto;
-                    height: auto;
-                    border-radius: 0px;
-                    user-select: none;
-                    pointer-events: none;
-                }
+                .wm-preview-img { display: block; max-width: 100%; max-height: 440px; width: auto; height: auto; object-fit: contain; }
+                .wm-preview-state { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; color: #64748b; font-size: 0.76rem; font-weight: 500; }
 
-                /* Right Controls Sidebar */
-                .wm-sidebar {
-                    position: relative;
-                    z-index: 20;
+                /* Sidebar Controls */
+                .wm-summary-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(249, 247, 255) 100%);
+                    border: 1px solid rgba(139, 92, 246, 0.16); border-radius: 20px; padding: 1.1rem;
+                    box-shadow: var(--wm-depth-card); position: sticky; top: 3.4rem; width: 100%; box-sizing: border-box;
                 }
-                .wm-sidebar-card {
-                    padding: 0.9rem;
-                    overflow: visible;
-                    height: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    box-sizing: border-box;
+                .wm-seg-tabs {
+                    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.3rem; padding: 0.28rem;
+                    border-radius: 13px; background: linear-gradient(135deg, rgb(245, 240, 255) 0%, rgb(235, 224, 254) 100%);
+                    box-shadow: var(--wm-depth-inset-sm); margin-bottom: 0.9rem;
                 }
-                .wm-panel { flex: 1; }
-                .wm-tabs {
-                    display: grid;
-                    grid-template-columns: 1fr 1fr;
-                    gap: 4px;
-                    padding: 3px;
-                    background: #eef2f6;
-                    box-shadow: var(--wm-depth-inset);
-                    border-radius: 10px;
-                    margin-bottom: 0.8rem;
-                }
-                .wm-tab-btn {
-                    height: 31px;
-                    border: none;
-                    border-radius: 7px;
-                    background: transparent;
-                    color: #64748b;
-                    font-size: 0.76rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    transition: all 0.18s;
-                }
-                .wm-tab-btn.is-active {
-                    background: #ffffff;
-                    color: #0f172a;
-                    box-shadow: var(--wm-depth-raised-sm);
-                }
+                .wm-seg-tab { border: none; border-radius: 9px; padding: 0.44rem 0.4rem; background: transparent; color: #475569; font-size: 0.73rem; font-weight: 550; cursor: pointer; transition: all 0.16s ease; }
+                .wm-seg-tab.active { background: #ffffff; color: #8b5cf6; box-shadow: 0 4px 10px -4px rgba(139, 92, 246, 0.25), inset 0 1px 0 #ffffff; }
 
-                .wm-type-switch {
-                    display: grid;
-                    grid-template-columns: 1fr 1fr;
-                    gap: 0.45rem;
-                    margin-bottom: 0.75rem;
-                }
-                .wm-type-btn {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.35rem;
-                    height: 32px;
-                    border-radius: 8px;
-                    border: 1px solid rgba(255, 255, 255, 0.85);
-                    background: #f8fafc;
-                    box-shadow: var(--wm-depth-raised-sm);
-                    color: #64748b;
-                    font-size: 0.76rem;
-                    font-weight: 600;
-                    cursor: pointer;
-                    transition: all 0.18s;
-                }
-                .wm-type-btn.is-active {
-                    border-color: rgba(139, 92, 246, 0.35);
-                    background: #f5f3ff;
-                    color: #6d28d9;
-                    box-shadow: var(--wm-depth-inset);
-                }
-
-                .wm-form-grid {
-                    display: grid;
-                    grid-template-columns: repeat(2, minmax(0, 1fr));
-                    gap: 0.65rem;
-                }
-                .wm-output-grid {
-                    display: grid;
-                    grid-template-columns: 0.85fr 1.15fr;
-                    gap: 0.65rem;
-                }
-                .wm-field {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.28rem;
-                    min-width: 0;
-                }
-                .wm-span-2 { grid-column: span 2; }
-                .wm-label {
-                    font-size: 0.69rem;
-                    font-weight: 600;
-                    color: #475569;
-                }
+                .wm-field-group { margin-bottom: 0.82rem; }
+                .wm-field-label { display: block; font-size: 0.69rem; font-weight: 500; color: #475569; margin-bottom: 0.32rem; }
+                .wm-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
                 .wm-input {
-                    width: 100%;
-                    height: 34px;
-                    padding: 0 0.6rem;
-                    border: 1px solid rgba(226, 232, 240, 0.6);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--wm-depth-inset);
-                    color: #0f172a;
-                    font-size: 0.78rem;
-                    font-weight: 500;
-                    outline: none;
-                    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-                    box-sizing: border-box;
+                    width: 100%; min-width: 0; padding: 0.46rem 0.62rem; font-size: 0.76rem; font-weight: 500;
+                    border: 1px solid rgba(15, 23, 42, 0.12); border-radius: 10px; outline: none; color: #0f172a; background: #ffffff; box-sizing: border-box;
                 }
-                .wm-input:focus {
-                    border-color: #8b5cf6;
-                    background: #ffffff;
-                    box-shadow: var(--wm-depth-inset), 0 0 0 2px rgba(139, 92, 246, 0.14);
-                }
+                .wm-input:focus { border-color: #8b5cf6; box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.12); }
+                .wm-color-row { display: flex; align-items: center; gap: 0.38rem; }
+                .wm-color-swatch { width: 34px; height: 32px; border: 1px solid rgba(15, 23, 42, 0.12); border-radius: 9px; padding: 2px; background: #ffffff; cursor: pointer; flex-shrink: 0; }
 
-                /* Smooth Custom Filter Dropdown UI */
-                .wm-dropdown {
-                    position: relative;
-                    width: 100%;
+                .wm-option-row { display: grid; gap: 0.3rem; }
+                .wm-option-row.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+                .wm-option-row.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+                .wm-option-row.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+                .wm-option-pill {
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 10px;
+                    padding: 0.38rem 0.25rem; font-size: 0.67rem; font-weight: 500; color: #475569; cursor: pointer;
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.25rem; transition: all 0.15s ease;
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
                 }
-                .wm-dropdown-trigger {
-                    width: 100%;
-                    height: 34px;
-                    padding: 0 0.55rem 0 0.65rem;
-                    border: 1px solid rgba(226, 232, 240, 0.65);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--wm-depth-inset);
-                    color: #0f172a;
-                    font-size: 0.78rem;
-                    font-weight: 500;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.35rem;
-                    cursor: pointer;
-                    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-                    box-sizing: border-box;
-                }
-                .wm-dropdown-trigger:hover {
-                    background: #ffffff;
-                    border-color: rgba(139, 92, 246, 0.35);
-                }
-                .wm-dropdown.is-open .wm-dropdown-trigger {
-                    border-color: #8b5cf6;
-                    background: #ffffff;
-                    box-shadow: var(--wm-depth-inset), 0 0 0 2px rgba(139, 92, 246, 0.14);
-                }
-                .wm-dropdown-value {
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    min-width: 0;
-                    text-align: left;
-                }
-                .wm-dropdown-chevron {
-                    color: #64748b;
-                    flex-shrink: 0;
-                    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.15s;
-                }
-                .wm-dropdown.is-open .wm-dropdown-chevron {
-                    transform: rotate(180deg);
-                    color: #7c3aed;
-                }
-                .wm-dropdown-menu {
-                    position: absolute;
-                    top: calc(100% + 5px);
-                    left: 0;
-                    min-width: max(100%, 170px);
-                    padding: 4px;
-                    background: #ffffff;
-                    border: 1px solid rgba(226, 232, 240, 0.9);
-                    border-radius: 10px;
-                    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
-                    z-index: 80;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 2px;
-                    transform-origin: top center;
-                    animation: wmDropReveal 0.16s cubic-bezier(0.16, 1, 0.3, 1);
-                }
-                @keyframes wmDropReveal {
-                    from { opacity: 0; transform: translateY(-4px) scale(0.97); }
-                    to { opacity: 1; transform: translateY(0) scale(1); }
-                }
-                .wm-dropdown-item {
-                    width: 100%;
-                    padding: 0.42rem 0.55rem;
-                    border: none;
-                    border-radius: 7px;
-                    background: transparent;
-                    color: #334155;
-                    font-size: 0.76rem;
-                    font-weight: 500;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 0.4rem;
-                    cursor: pointer;
-                    text-align: left;
-                    transition: background 0.12s, color 0.12s;
-                }
-                .wm-dropdown-item:hover {
-                    background: #f8fafc;
-                    color: #0f172a;
-                }
-                .wm-dropdown-item.is-selected {
-                    background: #f5f3ff;
-                    color: #6d28d9;
-                    font-weight: 600;
-                }
-                .wm-dropdown-item-label {
-                    flex: 1;
-                    min-width: 0;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .wm-dropdown-item-hint {
-                    font-size: 0.66rem;
-                    color: #94a3b8;
-                    font-weight: 500;
-                    flex-shrink: 0;
-                }
-                .wm-dropdown-item.is-selected .wm-dropdown-item-hint { color: #8b5cf6; }
-                .wm-dropdown-check { color: #7c3aed; flex-shrink: 0; }
+                .wm-option-pill:hover { border-color: rgba(139, 92, 246, 0.32); color: #8b5cf6; }
+                .wm-option-pill.active { background: linear-gradient(135deg, #a78bfa 0%, #8b5cf6 100%); color: #ffffff; border-color: transparent; font-weight: 550; }
 
-                /* Per-PDF Custom Numbering List */
-                .wm-per-pdf-list {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.35rem;
-                    max-height: 112px;
-                    overflow-y: auto;
-                    padding: 0.35rem;
-                    background: #f1f5f9;
-                    box-shadow: var(--wm-depth-inset);
-                    border-radius: 9px;
-                }
-                .wm-per-pdf-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.45rem;
-                    padding: 0.3rem 0.45rem;
-                    background: #ffffff;
-                    border-radius: 7px;
-                    border: 1px solid transparent;
-                    cursor: pointer;
-                    transition: border-color 0.15s, background 0.15s;
-                }
-                .wm-per-pdf-row.is-active {
-                    border-color: rgba(139, 92, 246, 0.4);
-                    background: #faf5ff;
-                }
-                .wm-per-pdf-check {
-                    width: 14px;
-                    height: 14px;
-                    accent-color: #7c3aed;
-                    cursor: pointer;
-                    flex-shrink: 0;
-                }
-                .wm-per-pdf-name {
-                    flex: 1;
-                    min-width: 0;
-                    font-size: 0.72rem;
-                    font-weight: 600;
-                    color: #0f172a;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .wm-per-pdf-start {
-                    width: 54px;
-                    height: 26px;
-                    padding: 0 0.35rem;
-                    font-size: 0.72rem;
-                    text-align: center;
-                    flex-shrink: 0;
-                }
+                .wm-slider-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.2rem; }
+                .wm-slider-head .wm-field-label { margin-bottom: 0; }
+                .wm-slider-val { font-size: 0.67rem; font-weight: 600; color: #8b5cf6; }
+                .wm-range { width: 100%; accent-color: #8b5cf6; cursor: pointer; }
 
-                .wm-color-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.4rem;
-                }
-                .wm-color-swatch {
-                    width: 34px;
-                    height: 34px;
-                    padding: 2px;
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    border-radius: 8px;
-                    background: #ffffff;
-                    box-shadow: var(--wm-depth-raised-sm);
-                    cursor: pointer;
-                    flex-shrink: 0;
-                }
-                .wm-hex-input {
-                    text-transform: uppercase;
-                    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-                    font-size: 0.72rem;
-                    padding: 0 0.45rem;
-                }
-
-                .wm-range-head {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                }
-                .wm-range-val {
-                    font-size: 0.69rem;
-                    font-weight: 600;
-                    color: #0f172a;
-                    font-variant-numeric: tabular-nums;
-                }
-                .wm-range {
-                    width: 100%;
-                    height: 18px;
-                    margin: 0;
-                    accent-color: #7c3aed;
-                    cursor: pointer;
-                }
-
-                /* Logo Picker */
                 .wm-logo-picker {
-                    height: 48px;
-                    border: 1.5px dashed rgba(139, 92, 246, 0.3);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--wm-depth-inset);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 0 0.65rem;
-                    cursor: pointer;
-                    transition: border-color 0.15s, background 0.15s;
+                    width: 100%; padding: 0.55rem 0.7rem; border: 1.5px dashed rgba(139, 92, 246, 0.3); border-radius: 12px;
+                    background: rgb(248, 245, 255); color: #64748b; font-size: 0.73rem; font-weight: 500; cursor: pointer;
+                    display: flex; align-items: center; justify-content: center;
                 }
-                .wm-logo-picker:hover {
-                    border-color: #8b5cf6;
-                    background: #faf5ff;
-                }
-                .wm-logo-placeholder {
-                    font-size: 0.75rem;
-                    font-weight: 500;
-                    color: #64748b;
-                }
-                .wm-logo-preview-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.5rem;
-                    width: 100%;
-                    min-width: 0;
-                }
-                .wm-logo-thumb {
-                    width: 30px;
-                    height: 30px;
-                    object-fit: contain;
-                    border-radius: 5px;
-                    background: #ffffff;
-                    box-shadow: var(--wm-depth-raised-sm);
-                    flex-shrink: 0;
-                }
-                .wm-logo-name {
-                    font-size: 0.74rem;
-                    font-weight: 600;
-                    color: #0f172a;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
+                .wm-logo-preview-row { display: inline-flex; align-items: center; gap: 0.5rem; color: #0f172a; }
+                .wm-logo-thumb { width: 24px; height: 24px; object-fit: contain; }
 
-                /* Toggle Switch */
                 .wm-toggle-row {
-                    position: relative;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    padding: 0.48rem 0.65rem;
-                    background: #f8fafc;
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    box-shadow: var(--wm-depth-raised-sm);
-                    border-radius: 8px;
-                    cursor: pointer;
-                    font-size: 0.76rem;
-                    font-weight: 600;
-                    color: #0f172a;
+                    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.75rem;
+                    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 11px;
+                    padding: 0.45rem 0.68rem; font-size: 0.73rem; font-weight: 550; color: #334155; cursor: pointer;
                 }
-                .wm-toggle-row.is-compact {
-                    height: 34px;
-                    padding: 0 0.6rem;
-                }
-                .wm-switch-input {
-                    position: absolute;
-                    opacity: 0;
-                    width: 0;
-                    height: 0;
-                }
-                .wm-switch-track {
-                    position: relative;
-                    width: 32px;
-                    height: 18px;
-                    border-radius: 999px;
-                    background: #cbd5e1;
-                    box-shadow: inset 1px 1px 3px rgba(0, 0, 0, 0.15);
-                    transition: background 0.2s;
-                    flex-shrink: 0;
-                }
-                .wm-switch-track::after {
-                    content: '';
-                    position: absolute;
-                    top: 2px;
-                    left: 2px;
-                    width: 14px;
-                    height: 14px;
-                    border-radius: 50%;
-                    background: #ffffff;
-                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-                    transition: transform 0.2s;
-                }
-                .wm-switch-input:checked + .wm-switch-track { background: #7c3aed; }
-                .wm-switch-input:checked + .wm-switch-track::after { transform: translateX(14px); }
+                .wm-toggle-row.compact { margin-bottom: 0; padding: 0.38rem 0.55rem; }
+                .wm-toggle-row input { accent-color: #8b5cf6; width: 15px; height: 15px; cursor: pointer; }
 
-                /* Output Section */
-                .wm-output-section {
-                    margin-top: 0.85rem;
-                    padding-top: 0.85rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.8);
-                }
-                .wm-suffix-group {
-                    display: flex;
-                    align-items: center;
-                    height: 34px;
-                    border: 1px solid rgba(226, 232, 240, 0.6);
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    box-shadow: var(--wm-depth-inset);
-                    overflow: hidden;
-                }
-                .wm-suffix-group:focus-within {
-                    border-color: #8b5cf6;
-                    background: #ffffff;
-                    box-shadow: var(--wm-depth-inset), 0 0 0 2px rgba(139, 92, 246, 0.14);
-                }
-                .wm-suffix-input {
-                    border: none !important;
-                    background: transparent !important;
-                    box-shadow: none !important;
-                    height: 100%;
-                    border-radius: 0;
-                }
-                .wm-suffix-tag {
-                    padding: 0 0.45rem;
-                    height: 100%;
-                    display: flex;
-                    align-items: center;
-                    background: #eef2f6;
-                    border-left: 1px solid rgba(226, 232, 240, 0.8);
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #64748b;
-                    flex-shrink: 0;
-                }
+                .wm-per-pdf-list { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.75rem; max-height: 140px; overflow-y: auto; }
+                .wm-per-pdf-row { display: flex; align-items: center; gap: 0.4rem; font-size: 0.7rem; color: #334155; }
+                .wm-per-pdf-row span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-per-start { width: 52px !important; padding: 0.25rem 0.35rem !important; text-align: center; }
 
-                .wm-primary-btn {
-                    margin-top: 0.8rem;
-                    width: 100%;
-                    height: 40px;
-                    border-radius: 10px;
-                    border: none;
-                    background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
-                    color: #ffffff;
-                    font-size: 0.82rem;
-                    font-weight: 600;
-                    box-shadow: 0 5px 15px rgba(124, 58, 237, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                }
-                .wm-primary-btn:hover:not(:disabled) {
-                    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
-                    box-shadow: 0 8px 22px rgba(124, 58, 237, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-                    transform: translateY(-1px);
-                }
-                .wm-primary-btn:disabled {
-                    background: #cbd5e1;
-                    color: #64748b;
-                    box-shadow: none;
-                    cursor: not-allowed;
-                }
+                .wm-export-divider { height: 1px; background: rgba(15, 23, 42, 0.07); margin: 0.75rem 0; }
+                .wm-filename-row { display: flex; align-items: center; gap: 0.4rem; }
+                .wm-ext-badge { font-size: 0.68rem; font-weight: 550; color: #8b5cf6; background: rgba(139, 92, 246, 0.1); padding: 0.4rem 0.55rem; border-radius: 10px; flex-shrink: 0; }
 
-                /* Creative Upload Progress Modal */
-                .wm-modal-overlay {
-                    position: fixed;
-                    inset: 0;
-                    background: rgba(15, 23, 42, 0.52);
-                    backdrop-filter: blur(8px);
-                    -webkit-backdrop-filter: blur(8px);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 1rem;
-                    z-index: 200000;
-                    animation: wmFadeIn 0.18s ease-out;
+                .wm-export-btn {
+                    width: 100%; border: none; padding: 0.74rem 1rem; font-weight: 550;
+                    display: flex; align-items: center; justify-content: center; gap: 7px;
+                    cursor: pointer; transition: all 0.2s ease; font-size: 0.82rem; border-radius: 999px; color: #ffffff;
+                    background: linear-gradient(135deg, #a78bfa 0%, #8b5cf6 100%);
+                    box-shadow: 0 8px 18px -6px rgba(139, 92, 246, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
                 }
-                @keyframes wmFadeIn {
-                    from { opacity: 0; }
-                    to { opacity: 1; }
-                }
-                .wm-upload-card {
-                    width: 100%;
-                    max-width: 370px;
-                    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-                    border: 1px solid rgba(255, 255, 255, 0.95);
-                    border-radius: 20px;
-                    padding: 1.85rem 1.65rem 1.5rem;
-                    text-align: center;
-                    box-shadow: 0 24px 50px rgba(15, 23, 42, 0.22),
-                                inset 0 1px 0 rgba(255, 255, 255, 1);
-                }
+                .wm-export-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 22px -6px rgba(139, 92, 246, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32); }
+                .wm-export-btn:disabled { opacity: 0.45; cursor: not-allowed; background: #cbd5e1 !important; box-shadow: none !important; color: #64748b !important; }
 
-                .wm-upload-visual {
-                    position: relative;
-                    width: 104px;
-                    height: 104px;
-                    margin: 0 auto 1.1rem;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
+                /* Post-Download Completion & Other Tools */
+                .wm-complete-wrap { width: 100%; max-width: 720px; margin: 0.75rem auto 0; display: flex; flex-direction: column; gap: 1.5rem; }
+                .wm-complete-card {
+                    background: linear-gradient(180deg, #ffffff 0%, rgb(249, 247, 255) 100%);
+                    border: 1px solid rgba(139, 92, 246, 0.16); border-radius: 22px; padding: 1.35rem;
+                    box-shadow: var(--wm-depth-card); display: flex; flex-direction: column; gap: 1rem;
                 }
-                .wm-progress-ring {
-                    position: absolute;
-                    inset: 0;
-                    width: 100%;
-                    height: 100%;
-                    transform: rotate(-90deg);
+                .wm-complete-top { display: flex; flex-direction: column; align-items: flex-start; gap: 0.45rem; }
+                .wm-complete-badge { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.28rem 0.72rem; border-radius: 999px; background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.22); color: #059669; font-size: 0.72rem; font-weight: 550; }
+                .wm-complete-heading { margin: 0; font-size: 1.12rem; font-weight: 600; color: #0f172a; letter-spacing: -0.015em; }
+                .wm-final-file-well {
+                    background: linear-gradient(135deg, rgb(245, 240, 255) 0%, rgb(235, 224, 254) 52%, rgb(242, 236, 255) 100%);
+                    border: 1px solid rgba(139, 92, 246, 0.16); border-radius: 16px; padding: 0.85rem; box-shadow: var(--wm-depth-inset-lg);
                 }
-                .wm-ring-bg {
-                    fill: none;
-                    stroke: #e2e8f0;
-                    stroke-width: 5;
+                .wm-final-file-row { background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 0; padding: 0.7rem 0.85rem; display: flex; align-items: center; gap: 0.85rem; box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.12); }
+                .wm-final-thumb { width: 44px; height: 58px; border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 0; background: #f8fafc; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+                .wm-final-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+                .wm-final-meta-col { min-width: 0; flex: 1; }
+                .wm-final-filename { margin: 0 0 0.22rem; font-size: 0.92rem; font-weight: 600; color: #0f172a; word-break: break-word; }
+                .wm-final-specs { margin: 0; font-size: 0.74rem; font-weight: 450; color: #64748b; }
+                .wm-complete-actions { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+                .wm-download-again-btn { flex: 1; min-width: 170px; }
+                .wm-secondary-pill-btn {
+                    display: inline-flex; align-items: center; justify-content: center; gap: 0.32rem; padding: 0.72rem 1.05rem;
+                    border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.12); background: #ffffff; color: #334155;
+                    font-size: 0.8rem; font-weight: 550; cursor: pointer; transition: all 0.18s ease;
                 }
-                .wm-ring-fill {
-                    fill: none;
-                    stroke-width: 5;
-                    stroke-linecap: round;
-                    transition: stroke-dashoffset 0.25s ease;
-                    filter: drop-shadow(0 0 6px rgba(139, 92, 246, 0.35));
-                }
+                .wm-secondary-pill-btn:hover { border-color: rgba(139, 92, 246, 0.35); color: #8b5cf6; }
 
-                .wm-scan-doc {
-                    position: relative;
-                    width: 48px;
-                    height: 60px;
-                    background: #ffffff;
-                    border: 1px solid rgba(139, 92, 246, 0.22);
-                    border-radius: 7px;
-                    box-shadow: 4px 4px 10px rgba(163, 177, 198, 0.35),
-                                -3px -3px 8px rgba(255, 255, 255, 0.95);
-                    padding: 10px 8px;
-                    display: flex;
-                    flex-direction: column;
-                    justify-content: space-between;
-                    overflow: hidden;
+                .wm-other-tools-section { display: flex; flex-direction: column; gap: 0.72rem; }
+                .wm-other-tools-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+                .wm-other-tools-header h3 { margin: 0; font-size: 0.9rem; font-weight: 550; color: #0f172a; }
+                .wm-all-tools-link { display: inline-flex; align-items: center; gap: 0.28rem; border: none; background: transparent; color: #8b5cf6; font-size: 0.76rem; font-weight: 550; cursor: pointer; padding: 0.2rem 0.1rem; }
+                .wm-other-tools-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 0.65rem; }
+                .wm-other-tool-card {
+                    display: flex; align-items: center; gap: 0.65rem; padding: 0.72rem 0.85rem; background: #ffffff;
+                    border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 16px;
+                    box-shadow: 0 6px 16px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff; cursor: pointer; text-align: left;
+                    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
                 }
-                .wm-scan-lines {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 4px;
-                }
-                .wm-scan-lines span {
-                    display: block;
-                    height: 3px;
-                    width: 100%;
-                    background: #e2e8f0;
-                    border-radius: 2px;
-                }
-                .wm-scan-lines span.short { width: 68%; }
-                .wm-scan-seal {
-                    align-self: center;
-                    font-size: 0.56rem;
-                    font-weight: 800;
-                    letter-spacing: 0.04em;
-                    color: #94a3b8;
-                    border: 1px dashed #cbd5e1;
-                    border-radius: 4px;
-                    padding: 2px 5px;
-                    transform: rotate(-8deg);
-                    transition: all 0.25s ease;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .wm-scan-seal.is-stamped {
-                    color: #7c3aed;
-                    background: #f5f3ff;
-                    border: 1px solid rgba(139, 92, 246, 0.45);
-                    transform: rotate(-8deg) scale(1.06);
-                }
-                .wm-scan-beam {
-                    position: absolute;
-                    left: 0;
-                    right: 0;
-                    height: 3px;
-                    background: linear-gradient(90deg, transparent, #8b5cf6, transparent);
-                    box-shadow: 0 0 10px rgba(139, 92, 246, 0.75);
-                    animation: wmScanSweep 1.35s ease-in-out infinite;
-                }
-                @keyframes wmScanSweep {
-                    0% { top: 4px; opacity: 0.4; }
-                    50% { top: calc(100% - 7px); opacity: 1; }
-                    100% { top: 4px; opacity: 0.4; }
-                }
+                .wm-other-tool-card:hover { transform: translateY(-2px); border-color: rgba(139, 92, 246, 0.3); box-shadow: 0 10px 22px -10px rgba(139, 92, 246, 0.22); }
+                .wm-other-tool-icon { width: 34px; height: 34px; border-radius: 10px; background: rgba(139, 92, 246, 0.1); color: #8b5cf6; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+                .wm-other-tool-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+                .wm-other-tool-text strong { font-size: 0.78rem; font-weight: 550; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-other-tool-text span { font-size: 0.67rem; font-weight: 450; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                .wm-other-tool-arrow { color: #94a3b8; flex-shrink: 0; }
 
-                .wm-upload-badge-row {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.45rem;
-                    margin-bottom: 0.55rem;
-                }
-                .wm-upload-count,
-                .wm-upload-size {
-                    font-size: 0.68rem;
-                    font-weight: 700;
-                    padding: 0.18rem 0.55rem;
-                    border-radius: 999px;
-                }
-                .wm-upload-count { background: #f5f3ff; color: #7c3aed; }
-                .wm-upload-size { background: #f1f5f9; color: #475569; }
-                .wm-upload-title {
-                    font-size: 1.02rem;
-                    font-weight: 700;
-                    color: #0f172a;
-                    margin: 0 0 0.25rem 0;
-                }
-                .wm-upload-status {
-                    font-size: 0.78rem;
-                    color: #64748b;
-                    margin: 0 0 1.15rem 0;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
+                .error-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); background: #ffffff; padding: 0.85rem 1.35rem; border-radius: 14px; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14); display: flex; align-items: center; gap: 10px; z-index: 10000; border: 1px solid #fee2e2; font-size: 0.82rem; }
+                .success-toast { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); color: #ffffff; padding: 0.78rem 1.35rem; border-radius: 999px; display: flex; align-items: center; gap: 10px; z-index: 10000; font-size: 0.82rem; font-weight: 550; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2); background: #0f172a; }
+                .toast-close-btn { background: none; border: none; color: #94a3b8; cursor: pointer; }
+                .spin { animation: spin 1s linear infinite; }
+                @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-                .wm-depth-progress-wrap {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.65rem;
-                }
-                .wm-depth-progress-track {
-                    flex: 1;
-                    height: 10px;
-                    background: #eef2f6;
-                    border-radius: 999px;
-                    box-shadow: inset 2px 2px 4px rgba(163, 177, 198, 0.35),
-                                inset -2px -2px 4px rgba(255, 255, 255, 0.9);
-                    overflow: hidden;
-                    padding: 1.5px;
-                }
-                .wm-depth-progress-fill {
-                    position: relative;
-                    height: 100%;
-                    border-radius: 999px;
-                    background: linear-gradient(90deg, #8b5cf6 0%, #6366f1 100%);
-                    transition: width 0.2s ease;
-                    overflow: hidden;
-                }
-                .wm-depth-progress-glow {
-                    position: absolute;
-                    top: 0;
-                    right: 0;
-                    width: 18px;
-                    height: 100%;
-                    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65));
-                }
-                .wm-depth-progress-pct {
-                    font-size: 0.78rem;
-                    font-weight: 700;
-                    color: #7c3aed;
-                    min-width: 36px;
-                    text-align: right;
-                    font-variant-numeric: tabular-nums;
-                }
-
-                .wm-upload-stages {
-                    margin-top: 1.15rem;
-                    padding-top: 0.9rem;
-                    border-top: 1px solid rgba(226, 232, 240, 0.8);
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 0.45rem;
-                }
-                .wm-stage-pill {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.35rem;
-                    padding: 0.35rem 0.45rem;
-                    border-radius: 8px;
-                    font-size: 0.7rem;
-                    font-weight: 600;
-                    color: #94a3b8;
-                    background: #f8fafc;
-                    box-shadow: inset 1px 1px 3px rgba(163, 177, 198, 0.2),
-                                inset -1px -1px 3px rgba(255, 255, 255, 0.85);
-                    transition: all 0.2s;
-                }
-                .wm-stage-dot {
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 50%;
-                    background: #e2e8f0;
-                    color: #64748b;
-                    font-size: 0.62rem;
-                    font-weight: 700;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                .wm-stage-pill.is-current { color: #6d28d9; background: #f5f3ff; }
-                .wm-stage-pill.is-current .wm-stage-dot { background: #7c3aed; color: #ffffff; }
-                .wm-stage-pill.is-done { color: #059669; background: #ecfdf5; }
-                .wm-stage-pill.is-done .wm-stage-dot { background: #10b981; color: #ffffff; }
-
-                .wm-modal-spinner {
-                    width: 50px;
-                    height: 50px;
-                    margin: 0 auto 1rem;
-                    border-radius: 14px;
-                    background: #f5f3ff;
-                    color: #7c3aed;
-                    box-shadow: 4px 4px 10px rgba(163, 177, 198, 0.3),
-                                -4px -4px 10px rgba(255, 255, 255, 0.95);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-
-                .spin {
-                    animation: wm-spin 1s linear infinite;
-                }
-                @keyframes wm-spin {
-                    from { transform: rotate(0deg); }
-                    to { transform: rotate(360deg); }
-                }
-
-                /* Tablet & Mobile Responsiveness */
                 @media (max-width: 768px) {
-                    .wm-page {
-                        padding: 0.5rem 0.75rem 3rem;
-                    }
-                    .wm-header {
-                        position: sticky;
-                        top: 0.5rem;
-                        z-index: 50;
-                        height: 44px;
-                        margin-bottom: 0.75rem;
-                    }
-                    .wm-title { font-size: 0.9rem; }
-                    .wm-clear-btn span { display: none; }
-                    .wm-clear-btn {
-                        width: 30px;
-                        padding: 0;
-                        justify-content: center;
-                    }
-                    .wm-dropzone { height: 185px; }
-                    .wm-capabilities {
-                        grid-template-columns: 1fr;
-                        gap: 0.55rem;
-                    }
-                    .wm-preview-stage {
-                        min-height: 245px;
-                        padding: 0.75rem 2.25rem;
-                    }
-                    .wm-preview-img {
-                        max-height: 240px;
-                    }
-                    .wm-stage-arrow {
-                        width: 28px;
-                        height: 28px;
-                    }
-                    .wm-stage-arrow.prev { left: 0.35rem; }
-                    .wm-stage-arrow.next { right: 0.35rem; }
-                    .wm-pill-meta { max-width: 110px; }
-
-                    /* Compact Documents strip shortly below Preview on mobile */
-                    .wm-docs-card .wm-card-header {
-                        padding: 0.45rem 0.75rem;
-                    }
-                    .wm-file-list {
-                        max-height: 112px;
-                    }
-                    .wm-file-row {
-                        padding: 0.42rem 0.75rem;
-                    }
+                    .pdf-watermark-container { padding-top: 0 !important; padding-bottom: 5.5rem !important; }
+                    .wm-header { margin: 0 -0.75rem 0.85rem; padding: calc(env(safe-area-inset-top, 0px) + 0.65rem) 0.75rem 0.65rem; }
+                    .wm-title { font-size: 0.94rem; }
+                    .wm-dropzone { height: 148px; }
+                    .wm-cap-item { padding: 0.38rem 0.42rem; gap: 0.3rem; }
+                    .wm-cap-text h3 { font-size: 0.66rem; }
+                    .wm-files-well { padding: 0.55rem; border-radius: 16px; }
+                    .wm-preview-well { padding: 0.72rem; border-radius: 16px; min-height: 260px; }
+                    .wm-preview-img { max-height: 300px; }
+                    .wm-summary-card { position: static; margin-top: 0.25rem; padding: 1rem; }
+                    .wm-complete-card { padding: 1rem; border-radius: 18px; }
+                    .wm-other-tools-grid { grid-template-columns: 1fr; }
                 }
             `}</style>
         </main>

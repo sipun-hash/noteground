@@ -1,4 +1,5 @@
 import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -8,10 +9,12 @@ import { generateSlug } from '../utils/slugify';
 import { db } from '../services/firebase';
 import { cacheService } from '../services/cacheService';
 import { useDebounce } from '../hooks/useDebounce';
+import { syncPublicProfile } from '../services/publicProfile';
+import { formatRelativeTimeCompact } from '../utils/dateFormat';
 import { 
     collection, 
-    addDoc, 
     updateDoc, 
+    setDoc,
     doc, 
     query, 
     where, 
@@ -21,7 +24,6 @@ import {
     arrayUnion, 
     getDocs, 
     serverTimestamp,
-    deleteDoc,
     limit,
     runTransaction
 } from 'firebase/firestore';
@@ -42,16 +44,20 @@ import {
     Link2, 
     Send, 
     Sparkles,
-    Trash2
+    Trash2,
+    HelpCircle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ConfirmModal, ButtonLoader } from '../components/Feedback';
 import { CompactNoteItemSkeleton } from '../components/Skeleton';
+import { getCreditSystemGuide } from '../utils/creditRules';
 
 const Bounties = () => {
     const { currentUser, userProfile } = useAuth();
     const config = useConfig();
-    const { creditsPerUpload = 5 } = config;
+    const { creditsPerUpload = 5, downloadCost = 1, autoVerifyNotes = false } = config;
+    const creditGuide = useMemo(() => getCreditSystemGuide({ creditsPerUpload, downloadCost }), [creditsPerUpload, downloadCost]);
+    const [showBountyGuide, setShowBountyGuide] = useState(false);
     const navigate = useNavigate();
     const location = useLocation();
 
@@ -187,28 +193,38 @@ const Bounties = () => {
 
         setSubmittingRequest(true);
         try {
-            // Deduct credits from user profile
             const userRef = doc(db, 'users', currentUser.uid);
-            await updateDoc(userRef, {
-                credits: increment(-bounty)
-            });
+            const reqRef = doc(collection(db, 'requests'));
 
-            // Create request document
-            await addDoc(collection(db, 'requests'), {
-                title,
-                subject: subject.toLowerCase(),
-                description,
-                bountyAmount: bounty,
-                requestedBy: currentUser.uid,
-                userName: currentUser.displayName || 'Anonymous Student',
-                userPhoto: currentUser.photoURL || '',
-                fulfilled: false,
-                fulfilledBy: null,
-                fulfilledByName: null,
-                noteId: null,
-                noteSlug: null,
-                createdAt: serverTimestamp(),
-                fulfilledAt: null
+            await runTransaction(db, async (transaction) => {
+                const userSnap = await transaction.get(userRef);
+                const liveCredits = userSnap.exists() ? Number(userSnap.data().credits ?? 0) : 0;
+                if (liveCredits < bounty) {
+                    throw new Error(`Insufficient credits. You need ${bounty} credits, but you only have ${liveCredits}.`);
+                }
+
+                transaction.update(userRef, {
+                    credits: increment(-bounty),
+                    lastBountyActionId: reqRef.id,
+                    lastCreditAction: `bounty_stake:${reqRef.id}`
+                });
+
+                transaction.set(reqRef, {
+                    title,
+                    subject: subject.toLowerCase(),
+                    description,
+                    bountyAmount: bounty,
+                    requestedBy: currentUser.uid,
+                    userName: currentUser.displayName || 'Anonymous Student',
+                    userPhoto: currentUser.photoURL || '',
+                    fulfilled: false,
+                    fulfilledBy: null,
+                    fulfilledByName: null,
+                    noteId: null,
+                    noteSlug: null,
+                    createdAt: serverTimestamp(),
+                    fulfilledAt: null
+                });
             });
 
             // Reset request form
@@ -221,7 +237,7 @@ const Bounties = () => {
             setShowRequestModal(false);
         } catch (err) {
             console.error("Error creating request:", err);
-            setRequestError('Failed to create request. Please try again.');
+            setRequestError(err.message || 'Failed to create request. Please try again.');
         } finally {
             setSubmittingRequest(false);
         }
@@ -250,7 +266,9 @@ const Bounties = () => {
 
                 // Atomically refund credits and delete the request
                 transaction.update(userRef, {
-                    credits: increment(reqData.bountyAmount || selectedRequest.bountyAmount || 5)
+                    credits: increment(reqData.bountyAmount || selectedRequest.bountyAmount || 5),
+                    lastBountyActionId: reqRef.id,
+                    lastCreditAction: `bounty_refund:${reqRef.id}`
                 });
                 transaction.delete(reqRef);
             });
@@ -274,6 +292,10 @@ const Bounties = () => {
             setFulfillError('Please select a PDF file to upload.');
             return;
         }
+        if (selectedRequest?.requestedBy === currentUser?.uid) {
+            setFulfillError('You cannot fulfill your own request.');
+            return;
+        }
 
         setSubmittingFulfillment(true);
         try {
@@ -293,71 +315,94 @@ const Bounties = () => {
                 }
             }
 
-            // 2. Upload file to Cloudinary
-            const { url, publicId, pages } = await uploadToCloudinary(fulfillFile);
+            // 2. Upload file to Cloudinary (strictly verified PDF)
+            const { url, publicId, pages } = await uploadToCloudinary(fulfillFile, { expectPdf: true });
 
-            // 3. Create Note doc
-            const noteRef = await addDoc(collection(db, 'notes'), {
-                title: `${selectedRequest.title} (Fulfillment)`,
-                subject: selectedRequest.subject.trim().toLowerCase(),
-                slug: finalSlug,
-                description: `Uploaded to fulfill note request bounty: "${selectedRequest.description}"`,
-                fileURL: url,
-                publicId,
-                pages: pages || 1,
-                uploadedBy: currentUser.uid,
-                userName: currentUser.displayName || 'Anonymous Student',
-                userPhoto: currentUser.photoURL || '',
-                downloadCount: 0,
-                viewCount: 0,
-                verified: true, // Auto-verify bounty fulfillments as they are reviewed by peer requester
-                createdAt: serverTimestamp()
-            });
-
-            // 4. Update request document
+            const reward = Number.isInteger(creditsPerUpload) ? creditsPerUpload : 5;
             const requestRef = doc(db, 'requests', selectedRequest.id);
-            await updateDoc(requestRef, {
-                fulfilled: true,
-                fulfilledBy: currentUser.uid,
-                fulfilledByName: currentUser.displayName || 'Anonymous Student',
-                noteId: noteRef.id,
-                noteSlug: finalSlug,
-                fulfilledAt: serverTimestamp()
-            });
-
-            // 5. Reward the fulfiller: Bounty Amount + standard upload reward
-            const totalReward = selectedRequest.bountyAmount + creditsPerUpload;
             const fulfillerRef = doc(db, 'users', currentUser.uid);
+            const noteRef = doc(collection(db, 'notes'));
+            let totalReward = Number(selectedRequest.bountyAmount || 0) + reward;
 
-            const fulfillerNotif = {
-                id: 'bf_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-                type: 'credit',
-                title: 'Bounty Reward Claimed!',
-                message: `You earned +${totalReward} credits for fulfilling the request "${selectedRequest.title}" with a new upload.`,
-                time: new Date().toISOString(),
-                read: false
-            };
+            await runTransaction(db, async (transaction) => {
+                const reqSnap = await transaction.get(requestRef);
+                if (!reqSnap.exists()) throw new Error('Request no longer exists.');
+                const reqData = reqSnap.data();
+                if (reqData.fulfilled) throw new Error('This request has already been fulfilled.');
+                if (reqData.requestedBy === currentUser.uid) throw new Error('You cannot fulfill your own request.');
 
-            await updateDoc(fulfillerRef, {
-                uploadCount: increment(1),
-                credits: increment(totalReward),
-                notifications: arrayUnion(fulfillerNotif)
+                const bountyAmt = Number(reqData.bountyAmount || selectedRequest.bountyAmount || 0);
+                totalReward = bountyAmt + reward;
+
+                const rawReqTitle = String(selectedRequest?.title || 'Requested Note').trim() || 'Requested Note';
+                const fulfillSuffix = ' (Fulfillment)';
+                const fulfillTitle = `${rawReqTitle.slice(0, 180 - fulfillSuffix.length).trim()}${fulfillSuffix}`;
+                const fulfillPrefix = 'Uploaded to fulfill note request bounty: "';
+                const fulfillDescBody = String(selectedRequest?.description || '').trim().slice(0, 2000 - fulfillPrefix.length - 1);
+                const fulfillSubject = String(selectedRequest?.subject || 'general').trim().toLowerCase().slice(0, 80) || 'general';
+                transaction.set(noteRef, {
+                    title: fulfillTitle,
+                    subject: fulfillSubject,
+                    slug: finalSlug,
+                    description: `${fulfillPrefix}${fulfillDescBody}"`,
+                    fileURL: url,
+                    publicId,
+                    pages: pages || 1,
+                    uploadedBy: currentUser.uid,
+                    userName: (currentUser.displayName || 'Anonymous Student').trim().slice(0, 80) || 'Anonymous Student',
+                    userPhoto: currentUser.photoURL || '',
+                    downloadCount: 0,
+                    viewCount: 0,
+                    verified: !!autoVerifyNotes,
+                    rewardCredits: reward,
+                    createdAt: serverTimestamp()
+                });
+
+                transaction.update(requestRef, {
+                    fulfilled: true,
+                    fulfilledBy: currentUser.uid,
+                    fulfilledByName: currentUser.displayName || 'Anonymous Student',
+                    noteId: noteRef.id,
+                    noteSlug: finalSlug,
+                    fulfilledAt: serverTimestamp()
+                });
+
+                const fulfillerNotif = {
+                    id: 'bf_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                    type: 'credit',
+                    title: 'Bounty Reward Claimed!',
+                    message: `You earned +${totalReward} credits for fulfilling "${selectedRequest.title.slice(0, 80)}" with a new upload.`,
+                    time: new Date().toISOString(),
+                    read: false
+                };
+
+                transaction.update(fulfillerRef, {
+                    uploadCount: increment(1),
+                    credits: increment(totalReward),
+                    lastRewardNoteId: noteRef.id,
+                    lastBountyActionId: requestRef.id,
+                    lastCreditAction: `bounty_upload:${noteRef.id}:${requestRef.id}`,
+                    notifications: arrayUnion(fulfillerNotif)
+                });
             });
 
-            // 6. Notify the requester
-            const requesterRef = doc(db, 'users', selectedRequest.requestedBy);
-            const requesterNotif = {
-                id: 'br_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-                type: 'award',
-                title: 'Bounty Request Fulfilled!',
-                message: `${currentUser.displayName || 'A classmate'} fulfilled your request for "${selectedRequest.title}". Click to download.`,
-                time: new Date().toISOString(),
-                read: false
-            };
+            syncPublicProfile(currentUser.uid, { uploadCount: Number(userProfile?.uploadCount || 0) + 1 });
 
-            await updateDoc(requesterRef, {
-                notifications: arrayUnion(requesterNotif)
-            });
+            // Notify the requester via dedicated inbox subcollection (best-effort; never breaks atomic fulfillment)
+            try {
+                const notifId = 'br_' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
+                const requesterNotifRef = doc(db, 'users', selectedRequest.requestedBy, 'notifications', notifId);
+                await setDoc(requesterNotifRef, {
+                    id: notifId,
+                    type: 'award',
+                    title: 'Bounty Request Fulfilled!',
+                    message: `${(currentUser.displayName || 'A classmate').slice(0, 50)} fulfilled your request for "${selectedRequest.title.slice(0, 80)}".`,
+                    time: new Date().toISOString(),
+                    read: false,
+                    senderId: currentUser.uid,
+                    requestId: requestRef.id
+                });
+            } catch { /* ignore notification permission/missing-user error */ }
 
             // Reset states
             setFulfillFile(null);
@@ -365,7 +410,7 @@ const Bounties = () => {
             setSelectedRequest(null);
         } catch (err) {
             console.error("Fulfillment upload failed:", err);
-            setFulfillError('Upload failed. Please try again.');
+            setFulfillError(err.message || 'Upload failed. Please try again.');
         } finally {
             setSubmittingFulfillment(false);
         }
@@ -378,57 +423,73 @@ const Bounties = () => {
             setFulfillError('Please select one of your uploaded notes.');
             return;
         }
+        if (selectedRequest?.requestedBy === currentUser?.uid) {
+            setFulfillError('You cannot fulfill your own request.');
+            return;
+        }
 
         setSubmittingFulfillment(true);
         try {
-            // 1. Update request document
             const requestRef = doc(db, 'requests', selectedRequest.id);
-            await updateDoc(requestRef, {
-                fulfilled: true,
-                fulfilledBy: currentUser.uid,
-                fulfilledByName: currentUser.displayName || 'Anonymous Student',
-                noteId: selectedExistingNote.id,
-                noteSlug: selectedExistingNote.slug,
-                fulfilledAt: serverTimestamp()
-            });
-
-            // 2. Reward the fulfiller: Bounty Amount only (already got upload reward before)
             const fulfillerRef = doc(db, 'users', currentUser.uid);
-            const fulfillerNotif = {
-                id: 'bfl_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-                type: 'credit',
-                title: 'Bounty Claimed!',
-                message: `You earned +${selectedRequest.bountyAmount} credits for linking your note to the request "${selectedRequest.title}".`,
-                time: new Date().toISOString(),
-                read: false
-            };
 
-            await updateDoc(fulfillerRef, {
-                credits: increment(selectedRequest.bountyAmount),
-                notifications: arrayUnion(fulfillerNotif)
+            await runTransaction(db, async (transaction) => {
+                const reqSnap = await transaction.get(requestRef);
+                if (!reqSnap.exists()) throw new Error('Request no longer exists.');
+                const reqData = reqSnap.data();
+                if (reqData.fulfilled) throw new Error('This request has already been fulfilled.');
+                if (reqData.requestedBy === currentUser.uid) throw new Error('You cannot fulfill your own request.');
+
+                const bountyAmt = Number(reqData.bountyAmount || selectedRequest.bountyAmount || 0);
+
+                transaction.update(requestRef, {
+                    fulfilled: true,
+                    fulfilledBy: currentUser.uid,
+                    fulfilledByName: currentUser.displayName || 'Anonymous Student',
+                    noteId: selectedExistingNote.id,
+                    noteSlug: selectedExistingNote.slug,
+                    fulfilledAt: serverTimestamp()
+                });
+
+                const fulfillerNotif = {
+                    id: 'bfl_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                    type: 'credit',
+                    title: 'Bounty Claimed!',
+                    message: `You earned +${bountyAmt} credits for linking your note to "${selectedRequest.title.slice(0, 80)}".`,
+                    time: new Date().toISOString(),
+                    read: false
+                };
+
+                transaction.update(fulfillerRef, {
+                    credits: increment(bountyAmt),
+                    lastBountyActionId: requestRef.id,
+                    lastCreditAction: `bounty_link:${requestRef.id}`,
+                    notifications: arrayUnion(fulfillerNotif)
+                });
             });
 
-            // 3. Notify the requester
-            const requesterRef = doc(db, 'users', selectedRequest.requestedBy);
-            const requesterNotif = {
-                id: 'br_' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-                type: 'award',
-                title: 'Bounty Request Fulfilled!',
-                message: `${currentUser.displayName || 'A classmate'} linked their note to fulfill your request for "${selectedRequest.title}".`,
-                time: new Date().toISOString(),
-                read: false
-            };
-
-            await updateDoc(requesterRef, {
-                notifications: arrayUnion(requesterNotif)
-            });
+            // Notify the requester via dedicated inbox subcollection (best-effort)
+            try {
+                const notifId = 'br_' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
+                const requesterNotifRef = doc(db, 'users', selectedRequest.requestedBy, 'notifications', notifId);
+                await setDoc(requesterNotifRef, {
+                    id: notifId,
+                    type: 'award',
+                    title: 'Bounty Request Fulfilled!',
+                    message: `${(currentUser.displayName || 'A classmate').slice(0, 50)} linked their note to fulfill "${selectedRequest.title.slice(0, 80)}".`,
+                    time: new Date().toISOString(),
+                    read: false,
+                    senderId: currentUser.uid,
+                    requestId: requestRef.id
+                });
+            } catch { /* ignore */ }
 
             setShowFulfillModal(false);
             setSelectedRequest(null);
             setSelectedExistingNote(null);
         } catch (err) {
             console.error("Fulfillment linking failed:", err);
-            setFulfillError('Linking failed. Please try again.');
+            setFulfillError(err.message || 'Linking failed. Please try again.');
         } finally {
             setSubmittingFulfillment(false);
         }
@@ -455,19 +516,7 @@ const Bounties = () => {
         });
     }, [requests, debouncedSearch, activeTab, currentUser]);
 
-    const formatTime = (timestamp) => {
-        if (!timestamp) return 'Just now';
-        const date = timestamp.toDate();
-        const diffMs = Date.now() - date.getTime();
-        const diffMins = Math.floor(diffMs / 60000);
-        const diffHours = Math.floor(diffMins / 60);
-        const diffDays = Math.floor(diffHours / 24);
-
-        if (diffMins < 1) return 'Just now';
-        if (diffMins < 60) return `${diffMins}m ago`;
-        if (diffHours < 24) return `${diffHours}h ago`;
-        return `${diffDays}d ago`;
-    };
+    const formatTime = (timestamp) => formatRelativeTimeCompact(timestamp);
 
     const handleFileChange = (e) => {
         const file = e.target.files[0];
@@ -487,7 +536,19 @@ const Bounties = () => {
 
     return (
         <div className="bounties-wrapper">
-            <SEO title="Note Bounties – Request & Fulfill Academic Material" description="Stuck on a subject? Stake download credits and request missing PYQs, lecture notes, or lab manuals. Help others by fulfilling active note bounties." />
+            <SEO
+                title="Note Bounties – Request & Fulfill Academic Material"
+                description="Stuck on a subject? Stake download credits and request missing PYQs, lecture notes, or lab manuals. Help others by fulfilling active note bounties."
+                canonicalPath="/bounties"
+                structuredData={[
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'WebPage',
+                        name: 'Note Bounties – Request & Fulfill Academic Material | Noteground',
+                        url: 'https://noteground.in/bounties'
+                    }
+                ]}
+            />
 
             <style>{`
                 .bounties-wrapper {
@@ -1008,8 +1069,30 @@ const Bounties = () => {
                         Note <span style={{ background: 'linear-gradient(135deg, #a855f7 0%, #6366f1 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>Bounties</span>
                     </h1>
                     <p className="bounties-subtitle">
-                        Stake credits to request study material, or fulfill active bounties.
+                        Stake credits to request missing notes, earn payouts immediately when fulfilling requests, or cancel open requests anytime for a full refund.
                     </p>
+                    <button
+                        type="button"
+                        onClick={() => setShowBountyGuide(v => !v)}
+                        aria-expanded={showBountyGuide}
+                        style={{
+                            marginTop: '0.45rem',
+                            background: 'rgba(124, 58, 237, 0.08)',
+                            color: '#6d28d9',
+                            border: '1px solid rgba(124, 58, 237, 0.16)',
+                            borderRadius: '999px',
+                            padding: '0.28rem 0.72rem',
+                            fontSize: '0.72rem',
+                            fontWeight: '800',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.35rem',
+                            cursor: 'pointer'
+                        }}
+                    >
+                        <HelpCircle size={13} />
+                        {showBountyGuide ? 'Hide how credits & bounties work' : 'How credits, payouts & refunds work'}
+                    </button>
                 </div>
                 <button className="bounties-cta-btn" onClick={() => {
                     if (!currentUser) navigate('/login');
@@ -1018,6 +1101,43 @@ const Bounties = () => {
                     <Plus size={16} strokeWidth={3} /> Request Note
                 </button>
             </div>
+
+            {showBountyGuide && (
+                <div
+                    style={{
+                        background: '#ffffff',
+                        borderRadius: '18px',
+                        padding: '1rem 1.2rem',
+                        marginBottom: '1.15rem',
+                        border: '1px solid rgba(124, 58, 237, 0.14)',
+                        boxShadow: '0 4px 14px rgba(124, 58, 237, 0.06)',
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                        gap: '0.85rem',
+                        fontSize: '0.75rem',
+                        lineHeight: 1.5
+                    }}
+                >
+                    <div>
+                        <div style={{ fontWeight: '850', color: '#6d28d9', marginBottom: '0.2rem' }}>1. Earn &amp; Spend Credits</div>
+                        <p style={{ margin: 0, color: 'var(--text-muted)', fontWeight: '600' }}>
+                            New accounts start with +5 credits. Upload PDFs (+{creditsPerUpload}), fulfill bounties (+5 to +50), or spend -{downloadCost} credit once per unique note download (re-downloads are free).
+                        </p>
+                    </div>
+                    <div>
+                        <div style={{ fontWeight: '850', color: '#047857', marginBottom: '0.2rem' }}>2. When Rewards Are Paid</div>
+                        <p style={{ margin: 0, color: 'var(--text-muted)', fontWeight: '600' }}>
+                            {creditGuide.payoutTiming}
+                        </p>
+                    </div>
+                    <div>
+                        <div style={{ fontWeight: '850', color: '#b45309', marginBottom: '0.2rem' }}>3. If Unfulfilled</div>
+                        <p style={{ margin: 0, color: 'var(--text-muted)', fontWeight: '600' }}>
+                            {creditGuide.unfulfilledPolicy}
+                        </p>
+                    </div>
+                </div>
+            )}
 
             {/* Controls Row */}
             <div className="bounties-controls">
@@ -1388,9 +1508,9 @@ const Bounties = () => {
                                                 </motion.div>
                                             )}
                                         </AnimatePresence>
-                                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '3px', marginTop: '0.2rem' }}>
-                                            <Zap size={11} fill="currentColor" style={{ color: '#d97706' }} /> 
-                                            Credits will be reserved from your balance ({userProfile?.credits ?? 0} remaining).
+                                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '0.25rem', lineHeight: 1.4 }}>
+                                            <Zap size={11} fill="currentColor" style={{ color: '#d97706', flexShrink: 0 }} /> 
+                                            Staked credits are reserved now ({userProfile?.credits ?? 0} remaining). Open requests never auto-expire — if unfulfilled, cancel anytime in My Requests for a 100% refund.
                                         </span>
                                     </div>
 
@@ -1519,8 +1639,8 @@ const Bounties = () => {
                                                 )}
                                             </div>
 
-                                            <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '600' }}>
-                                                * Fulfilling by uploading a new PDF will also award you the base network reward of +{creditsPerUpload} credits! Total: <span style={{ color: '#059669', fontWeight: '800' }}>{selectedRequest.bountyAmount + creditsPerUpload} credits</span>.
+                                            <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '600', lineHeight: 1.45 }}>
+                                                * Uploading a new PDF pays the staked bounty (+{selectedRequest.bountyAmount}) plus +{creditsPerUpload} upload credits (<span style={{ color: '#059669', fontWeight: '800' }}>{selectedRequest.bountyAmount + creditsPerUpload} total</span>), credited immediately upon submission.
                                             </span>
 
                                             <button 
@@ -1576,6 +1696,10 @@ const Bounties = () => {
                                                 ))}
                                             </div>
                                         )}
+
+                                        <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '600', lineHeight: 1.45 }}>
+                                            * Linking an existing upload pays the staked bounty (+{selectedRequest.bountyAmount} credits) immediately upon confirmation.
+                                        </span>
 
                                         <button 
                                             type="button" 

@@ -70,7 +70,7 @@ const ToolChainActions = ({
                 <ArrowRight size={11} /> {title}
             </span>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.38rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: '0.42rem', width: '100%' }}>
                 {targets.map((tool) => {
                     const Icon = ICON_BY_TOOL[tool.id] || Eye;
                     const isBusy = busyToolId === tool.id;
@@ -83,22 +83,25 @@ const ToolChainActions = ({
                             style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
+                                justifyContent: 'center',
                                 gap: '0.32rem',
-                                padding: '0.38rem 0.65rem',
-                                borderRadius: '8px',
+                                padding: '0.45rem 0.6rem',
+                                borderRadius: '10px',
                                 border: '1px solid #e2e8f0',
                                 background: '#ffffff',
                                 color: '#334155',
                                 fontSize: '0.72rem',
-                                fontWeight: 600,
+                                fontWeight: 550,
+                                minWidth: 0,
+                                width: '100%',
                                 cursor: disabled || busyToolId ? 'not-allowed' : 'pointer',
                                 opacity: disabled ? 0.5 : 1,
-                                boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                                boxShadow: '0 2px 6px rgba(15, 23, 42, 0.05)',
                                 transition: 'all 0.15s ease'
                             }}
                         >
-                            {isBusy ? <Loader2 size={12} className="spin" /> : <Icon size={12} />}
-                            <span>{tool.label}</span>
+                            {isBusy ? <Loader2 size={12} className="spin" /> : <Icon size={12} style={{ flexShrink: 0 }} />}
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{tool.label}</span>
                         </button>
                     );
                 })}

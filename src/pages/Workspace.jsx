@@ -1,4 +1,5 @@
- import SEO from '../components/SEO';
+import SEO from '../components/SEO';
+import { SITE_SCHEMAS } from '../utils/seoSchemas';
 import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -6,39 +7,45 @@ import {
     Scan, LayoutGrid, Search, ArrowRight, Sparkles,
     Briefcase, Image as ImageIcon, FileText, GraduationCap,
     Clock, Plus, CheckCircle2, CopyPlus, Scissors, ArrowUpDown, FileImage, Combine, Unlock, Lock, Type,
-    Wrench, X
+    Wrench, X, BookOpen, Crop
 } from 'lucide-react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
-import { getPrefetchProps } from '../routes/routeLoaders';
+import { scheduleWorkspaceToolsPrefetch } from '../routes/routeLoaders';
+import { createFastTouchNavProps } from '../utils/mobileNav';
+
+const mixWithWhite = (r, g, b, weight) => {
+    const nr = Math.round(255 - (255 - r) * weight);
+    const ng = Math.round(255 - (255 - g) * weight);
+    const nb = Math.round(255 - (255 - b) * weight);
+    return `rgb(${nr}, ${ng}, ${nb})`;
+};
 
 const getPastelStyles = (bg) => {
     const match = bg ? bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/) : null;
-    if (match) {
-        const [_, rStr, gStr, bStr] = match;
-        const r = parseInt(rStr, 10);
-        const g = parseInt(gStr, 10);
-        const b = parseInt(bStr, 10);
-        return {
-            pastelBg: `rgba(${r}, ${g}, ${b}, 0.14)`,
-            pillBg: `rgba(${r}, ${g}, ${b}, 0.22)`,
-            pillColor: `rgb(${Math.floor(r * 0.42)}, ${Math.floor(g * 0.42)}, ${Math.floor(b * 0.42)})`,
-            shadowColor: `rgba(${r}, ${g}, ${b}, 0.28)`,
-            fadedBtnBg: `rgba(${r}, ${g}, ${b}, 0.16)`,
-            fadedBtnBorder: `rgba(${r}, ${g}, ${b}, 0.28)`
-        };
-    }
+    const r = match ? parseInt(match[1], 10) : 99;
+    const g = match ? parseInt(match[2], 10) : 102;
+    const b = match ? parseInt(match[3], 10) : 241;
+
     return {
-        pastelBg: 'rgba(99, 102, 241, 0.14)',
-        pillBg: 'rgba(99, 102, 241, 0.22)',
-        pillColor: '#3730a3',
-        shadowColor: 'rgba(99, 102, 241, 0.28)',
-        fadedBtnBg: 'rgba(99, 102, 241, 0.16)',
-        fadedBtnBorder: 'rgba(99, 102, 241, 0.28)'
+        pastelBg: `linear-gradient(135deg, ${mixWithWhite(r, g, b, 0.09)} 0%, ${mixWithWhite(r, g, b, 0.19)} 52%, ${mixWithWhite(r, g, b, 0.11)} 100%)`,
+        heroBorder: `rgba(${r}, ${g}, ${b}, 0.18)`,
+        heroInsetShadow: `inset 0 4px 10px rgba(${r}, ${g}, ${b}, 0.1), inset 0 -4px 10px rgba(255, 255, 255, 0.85)`,
+        cardSurface: `linear-gradient(180deg, #ffffff 0%, ${mixWithWhite(r, g, b, 0.045)} 100%)`,
+        cardBorder: `rgba(${r}, ${g}, ${b}, 0.14)`,
+        cardHoverBorder: `rgba(${r}, ${g}, ${b}, 0.3)`,
+        cardShadow: `0 4px 12px rgba(${r}, ${g}, ${b}, 0.07), 0 2px 4px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95)`,
+        cardHoverShadow: `0 12px 24px -6px rgba(${r}, ${g}, ${b}, 0.22), 0 4px 10px rgba(15, 23, 42, 0.05), inset 0 1px 0 #ffffff`,
+        pillBg: `rgba(${r}, ${g}, ${b}, 0.22)`,
+        pillColor: `rgb(${Math.floor(r * 0.42)}, ${Math.floor(g * 0.42)}, ${Math.floor(b * 0.42)})`,
+        shadowColor: `rgba(${r}, ${g}, ${b}, 0.28)`,
+        fadedBtnBg: `linear-gradient(135deg, rgba(${r}, ${g}, ${b}, 0.12) 0%, rgba(${r}, ${g}, ${b}, 0.24) 100%)`,
+        fadedBtnBorder: `rgba(${r}, ${g}, ${b}, 0.24)`,
+        fadedBtnShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 6px rgba(${r}, ${g}, ${b}, 0.1)`
     };
 };
 
 const Workspace = () => {
-    
+    const navigate = useNavigate();
     const [searchParams, setSearchParams] = useSearchParams();
     const categoryParam = searchParams.get('category');
     const [search, setSearch] = useState('');
@@ -46,32 +53,21 @@ const Workspace = () => {
     useEffect(() => {
         localStorage.setItem('noteground_has_visited_workspace', 'true');
         window.dispatchEvent(new Event('workspace_visited_change'));
+        return scheduleWorkspaceToolsPrefetch();
     }, []);
 
     const tools = useMemo(() => [
+        // 1. PDF & Document Tools (Reading -> Organizing -> Converting -> Optimizing -> Printing & Security)
         {
-            id: 'resume',
-            title: 'Resume Builder',
-            description: 'Craft professional, ATS-friendly resumes with modern templates.',
-            icon: FileUser,
+            id: 'pdf-viewer',
+            title: 'PDF Viewer & Annotator',
+            description: 'Open, read, highlight text, add sticky margin notes, and export annotated PDFs privately in your browser.',
+            icon: BookOpen,
             color: '#ffffffff',
-            bg: 'rgba(99, 101, 241, 1)',
-            category: 'Career',
+            bg: 'rgba(79, 70, 229, 1)',
+            category: 'Document',
             status: 'Free',
-            url: 'https://i-love-resume.netlify.app/',
-            features: ['ATS-optimized', 'Premium themes']
-        },
-        {
-            id: 'passphoto',
-            title: 'Passphoto Gen',
-            description: 'Generate perfectly sized passport photos for IDs and applications.',
-            icon: Camera,
-            color: '#ffffffff',
-            bg: 'rgba(16, 185, 129, 1)',
-            category: 'Utility',
-            status: 'Free',
-            url: 'https://passport-photo-maker.noteground.in/',
-            features: ['Auto alignment', 'Instant sizing']
+            features: ['Highlight & notes', 'Offline PWA']
         },
         {
             id: 'pdf-merge',
@@ -107,6 +103,17 @@ const Workspace = () => {
             features: ['Visual sort', 'Page rotation']
         },
         {
+            id: 'pdf-crop',
+            title: 'Crop PDF',
+            description: 'Auto-detect content margins or trim PDF pages precisely in your browser.',
+            icon: Crop,
+            color: '#ffffffff',
+            bg: 'rgba(13, 148, 136, 1)',
+            category: 'Document',
+            status: 'Free',
+            features: ['Auto boundary', 'All / Per page']
+        },
+        {
             id: 'pdf-to-img',
             title: 'PDF to Image',
             description: 'Convert your PDF pages into high-quality JPEG/PNG images.',
@@ -129,39 +136,6 @@ const Workspace = () => {
             features: ['Drag & Sort', 'Adjust margins']
         },
         {
-            id: 'scanner',
-            title: 'Quick Scanner',
-            description: 'Convert physical notes into high-quality digital PDF scans.',
-            icon: Scan,
-            color: '#ffffffff',
-            bg: 'rgba(6, 181, 212, 1)',
-            category: 'Utility',
-            status: 'Free',
-            features: ['Magic enhance', 'Negative filter']
-        },
-        {
-            id: 'micro-pdf',
-            title: 'Micro PDF Xerox',
-            description: 'Compress multiple pages onto a single sheet with custom N-up grids, zero-margin cropping, and folding guides.',
-            icon: LayoutGrid,
-            color: '#ffffffff',
-            bg: 'rgba(244, 63, 94, 1)',
-            category: 'Document',
-            status: 'Free',
-            features: ['Folding guides', 'N-up layouts']
-        },
-        {
-            id: 'img-compressor',
-            title: 'Image Size Optimizer',
-            description: 'Customize image file sizes in KB or MB with a professional balance between dimensions, format, and quality.',
-            icon: ImageIcon,
-            color: '#ffffffff',
-            bg: 'rgba(244, 63, 94, 1)',
-            category: 'Utility',
-            status: 'Free',
-            features: ['Iterative fit', 'WebP/PNG/JPG']
-        },
-        {
             id: 'pdf-compressor',
             title: 'PDF Size Optimizer',
             description: 'Customize PDF file sizes in KB or MB completely client-side with smart layer rescaling, resource compression, and metadata stripping.',
@@ -172,17 +146,27 @@ const Workspace = () => {
             status: 'Free',
             features: ['Layer scale', 'Client-side fit']
         },
-
         {
-            id: 'pdf-unlock',
-            title: 'Unlock PDF',
-            description: 'Remove password, security, and owner restrictions from protected PDF files client-side.',
-            icon: Unlock,
+            id: 'micro-pdf',
+            title: 'Pages per Sheet',
+            description: 'Print 2, 4, 9, or custom PDF pages on a single sheet with margin crop and fold guides.',
+            icon: LayoutGrid,
             color: '#ffffffff',
             bg: 'rgba(244, 63, 94, 1)',
             category: 'Document',
             status: 'Free',
-            features: ['Instantly Decrypt', 'Batch Unlock']
+            features: ['Multi-page grid', 'Margin crop']
+        },
+        {
+            id: 'pdf-watermark',
+            title: 'PDF Watermark',
+            description: 'Add visual text/image watermarks and dynamic page numbers to PDFs client-side.',
+            icon: Type,
+            color: '#ffffffff',
+            bg: 'rgba(139, 92, 246, 1)',
+            category: 'Document',
+            status: 'Free',
+            features: ['Text/Image logo', 'Page Numbers']
         },
         {
             id: 'pdf-protect',
@@ -196,17 +180,73 @@ const Workspace = () => {
             features: ['AES-256 Lock', 'Restrict Print']
         },
         {
-            id: 'pdf-watermark',
-            title: 'PDF Watermark',
-            description: 'Add visual text/image watermarks and dynamic page numbers to PDFs client-side.',
-            icon: Type,
+            id: 'pdf-unlock',
+            title: 'Unlock PDF',
+            description: 'Remove password, security, and owner restrictions from protected PDF files client-side.',
+            icon: Unlock,
             color: '#ffffffff',
-            bg: 'rgba(139, 92, 246, 1)',
+            bg: 'rgba(244, 63, 94, 1)',
             category: 'Document',
             status: 'Free',
-            features: ['Text/Image logo', 'Page Numbers']
+            features: ['Instantly Decrypt', 'Batch Unlock']
+        },
+
+        // 2. Scan & Image Utilities
+        {
+            id: 'scanner',
+            title: 'Quick Scanner',
+            description: 'Convert physical notes into high-quality digital PDF scans.',
+            icon: Scan,
+            color: '#ffffffff',
+            bg: 'rgba(6, 181, 212, 1)',
+            category: 'Utility',
+            status: 'Free',
+            features: ['Magic enhance', 'Negative filter']
+        },
+        {
+            id: 'img-compressor',
+            title: 'Image Size Optimizer',
+            description: 'Customize image file sizes in KB or MB with a professional balance between dimensions, format, and quality.',
+            icon: ImageIcon,
+            color: '#ffffffff',
+            bg: 'rgba(244, 63, 94, 1)',
+            category: 'Utility',
+            status: 'Free',
+            features: ['Iterative fit', 'WebP/PNG/JPG']
+        },
+        {
+            id: 'passphoto',
+            title: 'Passphoto Gen',
+            description: 'Generate perfectly sized passport photos for IDs and applications.',
+            icon: Camera,
+            color: '#ffffffff',
+            bg: 'rgba(16, 185, 129, 1)',
+            category: 'Utility',
+            status: 'Free',
+            url: 'https://passport-photo-maker.noteground.in/',
+            features: ['Auto alignment', 'Instant sizing']
+        },
+
+        // 3. Career Tools
+        {
+            id: 'resume',
+            title: 'Resume Builder',
+            description: 'Craft professional, ATS-friendly resumes with modern templates.',
+            icon: FileUser,
+            color: '#ffffffff',
+            bg: 'rgba(99, 101, 241, 1)',
+            category: 'Career',
+            status: 'Free',
+            url: 'https://i-love-resume.netlify.app/',
+            features: ['ATS-optimized', 'Premium themes']
         }
     ], []);
+
+    const sectionConfig = useMemo(() => ([
+        { id: 'Document', title: 'PDF & Document Tools', icon: FileText },
+        { id: 'Utility', title: 'Scan & Image Utilities', icon: Wrench },
+        { id: 'Career', title: 'Career Tools', icon: Briefcase }
+    ]), []);
 
     const categoryList = useMemo(() => {
         const knownConfig = {
@@ -280,11 +320,122 @@ const Workspace = () => {
         });
     }, [tools, selectedCategory, search]);
 
+    const groupedSections = useMemo(() => {
+        return sectionConfig
+            .map(sec => ({
+                ...sec,
+                items: filteredTools.filter(t => t.category.toLowerCase() === sec.id.toLowerCase())
+            }))
+            .filter(sec => sec.items.length > 0);
+    }, [sectionConfig, filteredTools]);
+
+    const renderToolCard = (tool) => {
+        const isComingSoon = tool.status === 'Coming Soon';
+        const isExternal = !!tool.url;
+        const pastel = getPastelStyles(tool.bg);
+
+        const cardInner = (
+            <>
+                {/* Upper Tinted Hero Container */}
+                <div
+                    className="modern-card-hero"
+                    style={{
+                        background: pastel.pastelBg,
+                        borderColor: pastel.heroBorder,
+                        boxShadow: pastel.heroInsetShadow
+                    }}
+                >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+                            <tool.icon size={15} strokeWidth={2.2} style={{ color: tool.bg, flexShrink: 0 }} />
+                            <h2 className="modern-card-title">{tool.title}</h2>
+                        </div>
+                        {isComingSoon && (
+                            <span className="modern-card-soon-badge">Soon</span>
+                        )}
+                    </div>
+
+                    <p className="modern-card-desc">{tool.description}</p>
+                </div>
+
+                {/* Clean Minimal Footer */}
+                <div className="modern-card-footer">
+                    <span className="modern-card-explore-text">
+                        {isComingSoon ? 'Soon' : 'Explore'}
+                    </span>
+
+                    <div className="modern-card-arrow-btn">
+                        <ArrowRight size={14} strokeWidth={2.4} className="modern-card-arrow-icon" />
+                    </div>
+                </div>
+            </>
+        );
+
+        const cardStyleVars = {
+            '--brand-color': tool.bg,
+            '--brand-shadow': pastel.shadowColor,
+            '--card-surface': pastel.cardSurface,
+            '--card-border': pastel.cardBorder,
+            '--card-hover-border': pastel.cardHoverBorder,
+            '--card-shadow': pastel.cardShadow,
+            '--card-hover-shadow': pastel.cardHoverShadow,
+            '--faded-btn-bg': pastel.fadedBtnBg,
+            '--faded-btn-border': pastel.fadedBtnBorder,
+            '--faded-btn-shadow': pastel.fadedBtnShadow
+        };
+
+        const sharedMotionProps = {
+            variants: itemVariants,
+            className: `soft-card ${isComingSoon ? 'is-coming-soon' : ''}`,
+            style: cardStyleVars
+        };
+
+        if (isComingSoon) {
+            return (
+                <motion.div key={tool.id} {...sharedMotionProps}>
+                    {cardInner}
+                </motion.div>
+            );
+        }
+
+        if (isExternal) {
+            return (
+                <motion.a
+                    key={tool.id}
+                    href={tool.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    {...sharedMotionProps}
+                    style={{ ...sharedMotionProps.style, textDecoration: 'none', color: 'inherit' }}
+                >
+                    {cardInner}
+                </motion.a>
+            );
+        }
+
+        const targetPath = `/workspace/${tool.id}`;
+        return (
+            <Link
+                key={tool.id}
+                to={targetPath}
+                {...createFastTouchNavProps(navigate, targetPath)}
+                className="soft-card"
+                style={{
+                    textDecoration: 'none',
+                    color: 'inherit',
+                    ...cardStyleVars
+                }}
+            >
+                {cardInner}
+            </Link>
+        );
+    };
+
     const containerVariants = {
         hidden: { opacity: 0 },
         visible: {
             opacity: 1,
-            transition: { staggerChildren: 0.1 }
+            transition: { staggerChildren: 0.025 }
         }
     };
 
@@ -294,67 +445,24 @@ const Workspace = () => {
     };
 
     return (
-        <main className="container pop-in" style={{ paddingBottom: '6rem', paddingTop: '1.5rem' }}>
-            <SEO title="Student Workspace – Free Academic Tools" description="Access free student tools on Noteground: merge, split, compress, watermark PDFs, convert images, build resumes, scan documents, and more — all in one workspace." />
-            {/* ── Header ── */}
-            <header style={{ marginBottom: '2.5rem' }}>
-                <motion.div
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}
-                >
-                    <div style={{
-                        background: 'var(--primary)',
-                        color: 'white',
-                        padding: '0.5rem',
-                        borderRadius: '20px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
-                    }}>
-                        <LayoutGrid size={20} />
-                    </div>
-                    <h1 style={{ fontSize: '1.5rem', fontWeight: '900', letterSpacing: '-0.5px' }}>Student Workspace</h1>
-                </motion.div>
-                <motion.p
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ delay: 0.1 }}
-                    style={{ color: 'var(--text-muted)', fontSize: '0.9rem', maxWidth: '500px', lineHeight: '1.5' }}
-                >
-                    A collection of professional tools designed to enhance your academic and career journey.
-                </motion.p>
-            </header>
+        <main className="container pop-in" style={{ paddingBottom: '6rem', paddingTop: '1.25rem' }}>
+            <SEO
+                title="PDF & Study Tools - Free Online PDF Utilities"
+                description="Access free client-side PDF tools on Noteground: merge, split, compress, annotate, watermark, protect, unlock PDFs, scan notes, and build resumes."
+                canonicalPath="/workspace"
+                structuredData={[
+                    ...SITE_SCHEMAS,
+                    {
+                        '@type': 'CollectionPage',
+                        name: 'PDF & Study Tools - Free Online PDF Utilities | Noteground',
+                        url: 'https://noteground.in/workspace'
+                    }
+                ]}
+            />
+            <h1 className="workspace-sr-only">Free Online PDF &amp; Study Tools</h1>
 
-            {/* ── Filter & Search Toolbar ── */}
-            <div className="workspace-toolbar" style={{ marginBottom: '2rem' }}>
-                {/* Search Bar with Clear Button */}
-                <div className="workspace-search-container">
-                    <div className="premium-border-wrapper workspace-search-box">
-                        <Search size={18} color="var(--text-muted)" className="workspace-search-icon" />
-                        <input
-                            type="text"
-                            placeholder="Search tools or categories..."
-                            value={search}
-                            onChange={(e) => setSearch(e.target.value)}
-                            className="soft-input workspace-search-input"
-                        />
-                        {search && (
-                            <button
-                                type="button"
-                                onClick={() => setSearch('')}
-                                className="workspace-clear-btn"
-                                aria-label="Clear search"
-                                title="Clear search"
-                            >
-                                <X size={14} />
-                            </button>
-                        )}
-                    </div>
-                </div>
-
-                {/* Category Filter Pills & Results Info */}
+            {/* ── Filter & Search Toolbar (Single Row on Desktop) ── */}
+            <div className="workspace-toolbar" style={{ marginBottom: '1.5rem' }}>
                 <div className="workspace-filter-row">
                     <div className="workspace-category-scroll" role="tablist" aria-label="Tool Categories">
                         {categoryList.map((cat) => {
@@ -377,126 +485,82 @@ const Workspace = () => {
                         })}
                     </div>
 
-                    <div className="workspace-results-info">
-                        <span className="workspace-results-count">
-                            {filteredTools.length} of {tools.length} {tools.length === 1 ? 'tool' : 'tools'}
-                        </span>
-                        {(selectedCategory !== 'All' || search.trim()) && (
+                    {(selectedCategory !== 'All' || search.trim()) && (
+                        <button
+                            type="button"
+                            onClick={handleResetAllFilters}
+                            className="workspace-reset-link"
+                        >
+                            Clear filters
+                        </button>
+                    )}
+                </div>
+
+                <div className="workspace-search-container">
+                    <div className="premium-border-wrapper workspace-search-box">
+                        <Search size={17} color="var(--text-muted)" className="workspace-search-icon" />
+                        <input
+                            type="text"
+                            placeholder="Search tools..."
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            className="soft-input workspace-search-input"
+                        />
+                        {search && (
                             <button
                                 type="button"
-                                onClick={handleResetAllFilters}
-                                className="workspace-reset-link"
+                                onClick={() => setSearch('')}
+                                className="workspace-clear-btn"
+                                aria-label="Clear search"
+                                title="Clear search"
                             >
-                                Clear filters
+                                <X size={14} />
                             </button>
                         )}
                     </div>
                 </div>
             </div>
 
-            {/* ── Tools Grid ── */}
-            <motion.div
-                key={selectedCategory}
-                variants={containerVariants}
-                initial="hidden"
-                animate="visible"
-                className="workspace-tools-grid"
-            >
-                {filteredTools.map((tool) => {
-                    const isComingSoon = tool.status === 'Coming Soon';
-                    const isExternal = !!tool.url;
-                    const pastel = getPastelStyles(tool.bg);
-
-                    // Modern card inner content
-                    const cardInner = (
-                        <>
-                            {/* Upper Tinted Hero Container */}
-                            <div className="modern-card-hero" style={{ background: pastel.pastelBg }}>
-                                {/* Title row with minimal inline icon */}
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
-                                        <tool.icon size={15} strokeWidth={2.2} style={{ color: tool.bg, flexShrink: 0 }} />
-                                        <h3 className="modern-card-title">{tool.title}</h3>
+            {/* ── Tools Partitions & Grid ── */}
+            {filteredTools.length > 0 && (
+                selectedCategory === 'All' ? (
+                    <div className="workspace-sections-stack">
+                        {groupedSections.map((section) => {
+                            const SectionIcon = section.icon;
+                            return (
+                                <section key={section.id} className="workspace-partition" aria-label={section.title}>
+                                    <div className="workspace-partition-header">
+                                        <div className="workspace-partition-title-wrap">
+                                            <SectionIcon size={15} strokeWidth={2.2} className="workspace-partition-icon" aria-hidden="true" />
+                                            <h2 className="workspace-partition-title">{section.title}</h2>
+                                        </div>
+                                        <span className="workspace-partition-line" aria-hidden="true" />
                                     </div>
-                                    {isComingSoon && (
-                                        <span className="modern-card-soon-badge">Soon</span>
-                                    )}
-                                </div>
-
-                                {/* Description */}
-                                <p className="modern-card-desc">{tool.description}</p>
-                            </div>
-
-                            {/* Clean Minimal Footer: Explore + Dark Squircle Arrow Button */}
-                            <div className="modern-card-footer">
-                                <span className="modern-card-explore-text">
-                                    {isComingSoon ? 'Soon' : 'Explore'}
-                                </span>
-
-                                <div className="modern-card-arrow-btn">
-                                    <ArrowRight size={14} strokeWidth={2.4} className="modern-card-arrow-icon" />
-                                </div>
-                            </div>
-                        </>
-                    );
-
-                    const sharedMotionProps = {
-                        variants: itemVariants,
-                        className: `soft-card ${isComingSoon ? 'is-coming-soon' : ''}`,
-                        style: {
-                            '--brand-color': tool.bg,
-                            '--brand-shadow': pastel.shadowColor,
-                            '--faded-btn-bg': pastel.fadedBtnBg,
-                            '--faded-btn-border': pastel.fadedBtnBorder
-                        }
-                    };
-
-                    // Coming Soon: not clickable, no href
-                    if (isComingSoon) {
-                        return (
-                            <motion.div key={tool.id} {...sharedMotionProps}>
-                                {cardInner}
-                            </motion.div>
-                        );
-                    }
-
-                    // External tools (Resume Builder, Passphoto Gen): real <a> with target=_blank
-                    if (isExternal) {
-                        return (
-                            <motion.a
-                                key={tool.id}
-                                href={tool.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                {...sharedMotionProps}
-                                style={{ ...sharedMotionProps.style, textDecoration: 'none', color: 'inherit' }}
-                            >
-                                {cardInner}
-                            </motion.a>
-                        );
-                    }
-
-                    // Internal tools: React Router Link with hover/touch chunk prefetching
-                    return (
-                        <Link
-                            key={tool.id}
-                            to={`/workspace/${tool.id}`}
-                            {...getPrefetchProps(`/workspace/${tool.id}`)}
-                            className="soft-card"
-                            style={{
-                                textDecoration: 'none',
-                                color: 'inherit',
-                                '--brand-color': tool.bg,
-                                '--brand-shadow': pastel.shadowColor,
-                                '--faded-btn-bg': pastel.fadedBtnBg,
-                                '--faded-btn-border': pastel.fadedBtnBorder
-                            }}
-                        >
-                            {cardInner}
-                        </Link>
-                    );
-                })}
-            </motion.div>
+                                    <motion.div
+                                        key={`${selectedCategory}-${section.id}`}
+                                        variants={containerVariants}
+                                        initial="hidden"
+                                        animate="visible"
+                                        className="workspace-tools-grid"
+                                    >
+                                        {section.items.map(renderToolCard)}
+                                    </motion.div>
+                                </section>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <motion.div
+                        key={selectedCategory}
+                        variants={containerVariants}
+                        initial="hidden"
+                        animate="visible"
+                        className="workspace-tools-grid"
+                    >
+                        {filteredTools.map(renderToolCard)}
+                    </motion.div>
+                )
+            )}
 
             {/* ── Empty State ── */}
             {filteredTools.length === 0 && (
@@ -518,7 +582,7 @@ const Workspace = () => {
                     <h3 style={{ fontWeight: '800', fontSize: '1.2rem', marginBottom: '0.4rem' }}>No tools found</h3>
                     <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', maxWidth: '420px', margin: '0 auto 1.5rem', lineHeight: '1.5' }}>
                         {search.trim()
-                            ? `No tools matching "${search}" in ${selectedCategory === 'All' ? 'the workspace' : selectedCategory}.`
+                            ? `No tools matching "${search}" in ${selectedCategory === 'All' ? 'PDF & Study Tools' : selectedCategory}.`
                             : `No tools currently found in ${selectedCategory}.`}
                     </p>
                     <button
@@ -545,21 +609,38 @@ const Workspace = () => {
 
 
             <style>{`
+                /* ── Accessible Screen-Reader Page Heading ── */
+                .workspace-sr-only {
+                    position: absolute;
+                    width: 1px;
+                    height: 1px;
+                    padding: 0;
+                    margin: -1px;
+                    overflow: hidden;
+                    clip: rect(0, 0, 0, 0);
+                    white-space: nowrap;
+                    border: 0;
+                }
+
                 /* ── Toolbar & Category Filter Styling ── */
                 .workspace-toolbar {
                     display: flex;
-                    flex-direction: column;
-                    gap: 1.25rem;
+                    flex-direction: row;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 1rem;
+                    flex-wrap: nowrap;
                 }
 
                 .workspace-search-container {
                     display: flex;
                     align-items: center;
+                    flex-shrink: 0;
                 }
 
                 .workspace-search-box {
-                    max-width: 400px;
-                    width: 100%;
+                    width: 290px;
+                    max-width: 100%;
                     position: relative;
                     display: flex;
                     align-items: center;
@@ -567,15 +648,15 @@ const Workspace = () => {
 
                 .workspace-search-icon {
                     position: absolute;
-                    left: 1.25rem;
+                    left: 1.15rem;
                     z-index: 2;
                     pointer-events: none;
                 }
 
                 .workspace-search-input {
-                    padding-left: 3rem !important;
-                    padding-right: 2.5rem !important;
-                    font-size: 0.9rem !important;
+                    padding-left: 2.85rem !important;
+                    padding-right: 2.4rem !important;
+                    font-size: 0.88rem !important;
                     width: 100%;
                 }
 
@@ -605,17 +686,19 @@ const Workspace = () => {
                 .workspace-filter-row {
                     display: flex;
                     align-items: center;
-                    justify-content: space-between;
-                    gap: 1rem;
+                    gap: 0.75rem;
+                    min-width: 0;
+                    flex: 1;
                     flex-wrap: wrap;
                 }
 
                 .workspace-category-scroll {
                     display: flex;
                     align-items: center;
-                    gap: 0.6rem;
+                    gap: 0.55rem;
                     overflow-x: auto;
-                    padding: 2px 2px 6px 2px;
+                    padding: 2px;
+                    max-width: 100%;
                     -webkit-overflow-scrolling: touch;
                     scrollbar-width: none;
                 }
@@ -707,20 +790,6 @@ const Workspace = () => {
                     color: #ffffff;
                 }
 
-                /* ── Results Info ── */
-                .workspace-results-info {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.75rem;
-                    font-size: 0.8rem;
-                }
-
-                .workspace-results-count {
-                    color: var(--text-muted);
-                    font-weight: 700;
-                    font-size: 0.8rem;
-                }
-
                 .workspace-reset-link {
                     display: inline-flex;
                     align-items: center;
@@ -747,10 +816,55 @@ const Workspace = () => {
                     transform: scale(0.97);
                 }
 
+                /* ── Partitioned Sections ── */
+                .workspace-sections-stack {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.85rem;
+                }
+
+                .workspace-partition {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.95rem;
+                }
+
+                .workspace-partition-header {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.75rem;
+                }
+
+                .workspace-partition-title-wrap {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    flex-shrink: 0;
+                }
+
+                .workspace-partition-icon {
+                    color: #6366f1;
+                }
+
+                .workspace-partition-title {
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                    letter-spacing: -0.01em;
+                    color: #0f172a;
+                    margin: 0;
+                }
+
+                .workspace-partition-line {
+                    flex: 1;
+                    height: 1px;
+                    background: linear-gradient(90deg, rgba(15, 23, 42, 0.1) 0%, rgba(15, 23, 42, 0.02) 100%);
+                }
+
                 .workspace-tools-grid {
                     display: grid;
                     grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
                     gap: 0.95rem;
+                    width: 100%;
                 }
 
                 .soft-card {
@@ -760,21 +874,26 @@ const Workspace = () => {
                     flex-direction: column;
                     justify-content: space-between;
                     min-height: 228px;
+                    min-width: 0;
+                    width: 100%;
+                    max-width: 100%;
+                    box-sizing: border-box;
+                    overflow: hidden;
                     position: relative;
                     border-radius: 20px;
-                    border: 1px solid rgba(255, 255, 255, 0.9);
-                    background: rgba(255, 255, 255, 0.95);
+                    border: 1px solid var(--card-border, rgba(15, 23, 42, 0.08));
+                    background: var(--card-surface, rgba(255, 255, 255, 0.96));
                     backdrop-filter: blur(25px);
                     -webkit-backdrop-filter: blur(25px);
-                    box-shadow: 4px 4px 10px rgba(0, 0, 0, 0.1), inset 0 3px 6px rgba(255, 255, 255, 1);
+                    box-shadow: var(--card-shadow, 4px 4px 10px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 1));
                     transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.22s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.22s ease;
                     touch-action: manipulation;
                 }
 
                 .soft-card:hover {
                     transform: translateY(-4px);
-                    box-shadow: 5px 8px 16px rgba(0, 0, 0, 0.13), 0 6px 16px -4px var(--brand-shadow, rgba(0, 0, 0, 0.1)), inset 0 3px 6px rgba(255, 255, 255, 1);
-                    border-color: rgba(255, 255, 255, 1);
+                    box-shadow: var(--card-hover-shadow, 5px 8px 16px rgba(0, 0, 0, 0.13), 0 6px 16px -4px var(--brand-shadow, rgba(0, 0, 0, 0.1)), inset 0 1px 0 rgba(255, 255, 255, 1));
+                    border-color: var(--card-hover-border, rgba(255, 255, 255, 1));
                 }
 
                 .soft-card:active {
@@ -789,8 +908,8 @@ const Workspace = () => {
 
                 .soft-card.is-coming-soon:hover {
                     transform: none;
-                    box-shadow: 4px 4px 10px rgba(0, 0, 0, 0.1), inset 0 3px 6px rgba(255, 255, 255, 1);
-                    border-color: rgba(255, 255, 255, 0.9);
+                    box-shadow: var(--card-shadow, 4px 4px 10px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 1));
+                    border-color: var(--card-border, rgba(15, 23, 42, 0.08));
                 }
 
                 .soft-card.is-coming-soon .modern-card-arrow-btn {
@@ -807,10 +926,13 @@ const Workspace = () => {
                     flex-direction: column;
                     justify-content: space-between;
                     min-height: 138px;
+                    min-width: 0;
+                    width: 100%;
+                    box-sizing: border-box;
                     gap: 0.85rem;
                     transition: all 0.22s ease;
-                    border: none;
-                    box-shadow: none;
+                    border: 1px solid rgba(15, 23, 42, 0.06);
+                    box-shadow: inset 0 4px 10px rgba(15, 23, 42, 0.05), inset 0 -4px 10px rgba(255, 255, 255, 0.8);
                 }
 
                 .modern-card-title {
@@ -869,80 +991,199 @@ const Workspace = () => {
                     width: 32px;
                     height: 32px;
                     border-radius: 9px;
-                    background: var(--faded-btn-bg, rgba(99, 101, 241, 0.16));
+                    background: var(--faded-btn-bg, linear-gradient(135deg, rgba(99, 101, 241, 0.12) 0%, rgba(99, 101, 241, 0.24) 100%));
                     border: 1px solid var(--faded-btn-border, rgba(99, 102, 241, 0.28));
                     color: var(--brand-color);
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    box-shadow: none;
+                    box-shadow: var(--faded-btn-shadow, inset 0 1px 0 rgba(255, 255, 255, 0.7));
+                    transition: transform 0.18s ease, box-shadow 0.18s ease;
+                }
+
+                .soft-card:hover .modern-card-arrow-btn {
+                    transform: translateX(2px);
                 }
 
                 .modern-card-arrow-icon {
                     display: block;
                 }
 
+                @media (max-width: 900px) {
+                    .workspace-toolbar {
+                        flex-direction: column-reverse;
+                        align-items: stretch;
+                        gap: 0.85rem;
+                    }
+                    .workspace-search-container,
+                    .workspace-search-box {
+                        width: 100%;
+                    }
+                }
+
                 @media (max-width: 640px) {
                     .workspace-toolbar {
                         gap: 0.85rem;
-                        margin-bottom: 1.35rem !important;
-                    }
-                    .workspace-search-box {
-                        max-width: 100%;
+                        margin-bottom: 1.25rem !important;
                     }
                     .workspace-filter-row {
                         flex-direction: column;
                         align-items: flex-start;
-                        gap: 0.6rem;
+                        gap: 0.55rem;
+                    }
+                    .workspace-sections-stack {
+                        gap: 1.35rem;
+                    }
+                    .workspace-partition {
+                        gap: 0.7rem;
+                    }
+                    .workspace-partition-title {
+                        font-size: 0.82rem;
                     }
                     .workspace-category-scroll {
                         width: 100%;
-                        padding-bottom: 6px;
+                        padding-bottom: 4px;
                         gap: 0.45rem;
                     }
                     .workspace-cat-pill {
                         padding: 0.42rem 0.85rem;
                         font-size: 0.78rem;
                     }
-                    .workspace-results-info {
-                        width: 100%;
-                        justify-content: space-between;
-                    }
-                    .workspace-tools-grid {
-                        grid-template-columns: repeat(2, 1fr) !important;
+                    /* ── Partitioned Sections ── */
+                .workspace-sections-stack {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.85rem;
+                }
+
+                .workspace-partition {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.95rem;
+                }
+
+                .workspace-partition-header {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.75rem;
+                }
+
+                .workspace-partition-title-wrap {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    flex-shrink: 0;
+                }
+
+                .workspace-partition-icon {
+                    color: #6366f1;
+                }
+
+                .workspace-partition-title {
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                    letter-spacing: -0.01em;
+                    color: #0f172a;
+                    margin: 0;
+                }
+
+                .workspace-partition-line {
+                    flex: 1;
+                    height: 1px;
+                    background: linear-gradient(90deg, rgba(15, 23, 42, 0.1) 0%, rgba(15, 23, 42, 0.02) 100%);
+                }
+
+                .workspace-tools-grid {
+                        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
                         gap: 0.65rem !important;
                     }
                     .soft-card {
-                        padding: 0.65rem !important;
-                        min-height: 192px !important;
+                        padding: 0.55rem !important;
+                        min-height: 162px !important;
                         border-radius: 16px !important;
+                        backdrop-filter: none !important;
+                        -webkit-backdrop-filter: none !important;
                         box-shadow: 3px 3px 7px rgba(0, 0, 0, 0.09), inset 0 2px 5px rgba(255, 255, 255, 1) !important;
                     }
                     .modern-card-hero {
-                        padding: 1.25rem 0.95rem 1.35rem !important;
+                        padding: 0.9rem 0.75rem 0.95rem !important;
                         border-radius: 12px !important;
-                        min-height: 118px !important;
-                        gap: 0.55rem !important;
+                        min-height: 102px !important;
+                        gap: 0.45rem !important;
                     }
                     .modern-card-title {
-                        font-size: 0.8rem !important;
-                        font-weight: 500 !important;
+                        font-size: 0.78rem !important;
+                        font-weight: 600 !important;
+                        white-space: normal !important;
+                        display: -webkit-box !important;
+                        -webkit-line-clamp: 2 !important;
+                        -webkit-box-orient: vertical !important;
+                        line-height: 1.25 !important;
                     }
                     .modern-card-desc {
                         font-size: 0.66rem !important;
-                        min-height: 1.95rem !important;
-                        line-height: 1.42 !important;
+                        min-height: 1.85rem !important;
+                        line-height: 1.4 !important;
                     }
                     .modern-card-footer {
-                        padding: 0.6rem 0.3rem 0.22rem !important;
+                        padding: 0.5rem 0.25rem 0.18rem !important;
                     }
                     .modern-card-explore-text {
-                        font-size: 0.76rem !important;
+                        font-size: 0.74rem !important;
                     }
                     .modern-card-arrow-btn {
-                        width: 27px !important;
-                        height: 27px !important;
+                        width: 26px !important;
+                        height: 26px !important;
                         border-radius: 7px !important;
+                    }
+                }
+                @media (max-width: 360px) {
+                    /* ── Partitioned Sections ── */
+                .workspace-sections-stack {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1.85rem;
+                }
+
+                .workspace-partition {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.95rem;
+                }
+
+                .workspace-partition-header {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.75rem;
+                }
+
+                .workspace-partition-title-wrap {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    flex-shrink: 0;
+                }
+
+                .workspace-partition-icon {
+                    color: #6366f1;
+                }
+
+                .workspace-partition-title {
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                    letter-spacing: -0.01em;
+                    color: #0f172a;
+                    margin: 0;
+                }
+
+                .workspace-partition-line {
+                    flex: 1;
+                    height: 1px;
+                    background: linear-gradient(90deg, rgba(15, 23, 42, 0.1) 0%, rgba(15, 23, 42, 0.02) 100%);
+                }
+
+                .workspace-tools-grid {
+                        grid-template-columns: minmax(0, 1fr) !important;
                     }
                 }
             `}</style>

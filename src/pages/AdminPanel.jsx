@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import {
     collection, getDocs, deleteDoc, doc, updateDoc,
     query, orderBy, onSnapshot, setDoc, getDoc, arrayUnion, increment,
-    addDoc, serverTimestamp, limit, writeBatch
+    addDoc, serverTimestamp, limit, writeBatch, runTransaction
 } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import {
@@ -22,8 +22,8 @@ import VerifiedBadge from '../components/VerifiedBadge';
 import BroadcastModal from '../components/BroadcastModal';
 import { deleteNoteWithReconciliation } from '../services/noteActions';
 import { throttle } from '../utils/throttle';
-
-const ADMIN_EMAIL = 'mrsipun476@gmail.com';
+import { isAdminUser } from '../utils/adminAuth';
+import { toTimestampMs } from '../utils/dateFormat';
 
 const ICON_MAP = {
     Bell, Info, Shield, Zap, Star, Heart, Flag, AlertOctagon, Sparkles, Smile, Rocket, Award, Gift, AlertTriangle, MessageSquare
@@ -194,9 +194,9 @@ const AdminPanel = () => {
     const [users, setUsers] = useState([]);
     const [siteConfig, setSiteConfig] = useState({
         siteName: 'Noteground',
-        brandingTagline: 'THE SMART WAY TO SHARE NOTES.',
-        heroTitle: 'The Smart Way to Share Notes.',
-        heroSubtitle: 'Free academic notes by students, for students.',
+        brandingTagline: 'FIND, UPLOAD & EDIT STUDY PDFS.',
+        heroTitle: 'Find & Share Academic Notes.',
+        heroSubtitle: 'Search student-shared PDFs for lectures and exams, upload your notes to earn credits, or use client-side PDF tools.',
         primaryColor: '#2d3436',
         accentColor: '#6366f1',
         bgColor: '#ebf0f3',
@@ -367,16 +367,14 @@ const AdminPanel = () => {
         acc[queryStr].count += 1;
         
         // Update to the most recent timestamp if needed
-        if (log.timestamp && acc[queryStr].lastSearched) {
-             if (log.timestamp.toMillis && acc[queryStr].lastSearched.toMillis) {
-                 if (log.timestamp.toMillis() > acc[queryStr].lastSearched.toMillis()) {
-                     acc[queryStr].lastSearched = log.timestamp;
-                     acc[queryStr].lastUser = log.userEmail || 'Anonymous';
-                     acc[queryStr].lastUserId = log.userId || 'anonymous';
-                 }
-             }
-        } else if (log.timestamp) {
-             acc[queryStr].lastSearched = log.timestamp;
+        const nextLogMs = toTimestampMs(log.timestamp);
+        const prevLogMs = toTimestampMs(acc[queryStr].lastSearched);
+        if (nextLogMs !== null && (prevLogMs === null || nextLogMs > prevLogMs)) {
+            acc[queryStr].lastSearched = log.timestamp;
+            acc[queryStr].lastUser = log.userEmail || 'Anonymous';
+            acc[queryStr].lastUserId = log.userId || 'anonymous';
+        } else if (log.timestamp && !acc[queryStr].lastSearched) {
+            acc[queryStr].lastSearched = log.timestamp;
         }
 
         return acc;
@@ -435,7 +433,7 @@ const AdminPanel = () => {
     useEffect(() => {
         if (loading) return;
         if (!currentUser) { navigate('/login'); return; }
-        if (currentUser.email !== ADMIN_EMAIL) { navigate('/'); return; }
+        if (!isAdminUser(currentUser)) { navigate('/'); return; }
     }, [currentUser, loading, navigate]);
 
     const showToast = (msg, type = 'success') => {
@@ -557,7 +555,7 @@ const AdminPanel = () => {
             // Calculate Audience for Log/Targeting
             let targetAudience = users;
             if (broadcastTarget === 'verified') targetAudience = users.filter(u => u.verified);
-            if (broadcastTarget === 'new') targetAudience = users.filter(u => u.createdAt && (Date.now() - u.createdAt.toMillis()) < 604800000);
+            if (broadcastTarget === 'new') targetAudience = users.filter(u => { const ms = toTimestampMs(u.createdAt); return ms !== null && (Date.now() - ms) < 604800000; });
 
             if (isImmediate) {
                 // 1. Batch Process
@@ -672,11 +670,15 @@ const AdminPanel = () => {
         setUserToBan(null);
         const isBanned = user.reports >= 5;
         try {
+            const nextReports = isBanned ? 0 : 5;
             await updateDoc(doc(db, 'users', user.id), {
-                reports: isBanned ? 0 : 5
+                reports: nextReports
             });
+            await setDoc(doc(db, 'publicProfiles', user.id), {
+                suspended: !isBanned
+            }, { merge: true }).catch(() => {});
             showToast(isBanned ? 'User unbanned.' : 'User banned.', isBanned ? 'success' : 'error');
-            setUsers(p => p.map(u => u.id === user.id ? { ...u, reports: isBanned ? 0 : 5 } : u));
+            setUsers(p => p.map(u => u.id === user.id ? { ...u, reports: nextReports } : u));
         } catch { }
     };
 
@@ -693,6 +695,13 @@ const AdminPanel = () => {
         if (!userToEdit) return;
         try {
             await setDoc(doc(db, 'users', userToEdit.id), updatedData, { merge: true });
+            if (updatedData.verified !== undefined || updatedData.name !== undefined || updatedData.displayName !== undefined) {
+                const publicMirror = {};
+                if (updatedData.name !== undefined) publicMirror.name = updatedData.name;
+                if (updatedData.displayName !== undefined) publicMirror.displayName = updatedData.displayName;
+                if (updatedData.verified !== undefined) publicMirror.verified = Boolean(updatedData.verified);
+                await setDoc(doc(db, 'publicProfiles', userToEdit.id), publicMirror, { merge: true }).catch(() => {});
+            }
             setUsers(p => p.map(u => u.id === userToEdit.id ? { ...u, ...updatedData } : u));
             setUserToEdit(null);
             showToast('User profile updated successfully!', 'success');
@@ -751,7 +760,7 @@ const AdminPanel = () => {
                     })
                 }, { merge: true });
 
-                // Notify Uploader (Inform them they were cleared)
+                // Notify Uploader (Inform them they were cleared; no strike was added before admin review)
                 await setDoc(doc(db, 'users', report.uploaderId), {
                     notifications: arrayUnion({
                         id: 'du_' + Date.now() + Math.random().toString(36).substr(2, 4),
@@ -761,11 +770,6 @@ const AdminPanel = () => {
                         read: false
                     })
                 }, { merge: true });
-
-                // 3. Decrement uploader's report count
-                await updateDoc(doc(db, 'users', report.uploaderId), {
-                    reports: increment(-1)
-                });
             }
             await deleteDoc(doc(db, 'reports', reportId));
             showToast('Report dismissed.');
@@ -802,13 +806,17 @@ const AdminPanel = () => {
                     })
                 }, { merge: true });
 
-                // 3. Decrement uploader's report count
+                // 3. Issue +1 compliance strike to the uploader for confirmed violation
                 await updateDoc(doc(db, 'users', report.uploaderId), {
-                    reports: increment(-1)
+                    reports: increment(1)
                 });
+                const targetUploader = users.find(u => u.id === report.uploaderId);
+                if (targetUploader && Number(targetUploader.reports || 0) + 1 >= 5) {
+                    await setDoc(doc(db, 'publicProfiles', report.uploaderId), { suspended: true }, { merge: true }).catch(() => {});
+                }
             }
 
-            await deleteNoteWithReconciliation(noteId, null, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+            await deleteNoteWithReconciliation(noteId, null, { defaultCreditReward: siteConfig?.creditsPerUpload || 5, isAdminAction: true });
             const reportsToDelete = reports.filter(r => r.noteId === noteId);
             for (const r of reportsToDelete) {
                 await deleteDoc(doc(db, 'reports', r.id));
@@ -824,20 +832,34 @@ const AdminPanel = () => {
         setAppealToResolve(null);
         try {
             if (approved) {
-                // 1. Unban the user by decrementing reports by 1
-                // This unblocks them (4 strikes) but keeps them on high alert
-                await updateDoc(doc(db, 'users', appeal.userId), {
-                    reports: increment(-1),
-                    notifications: arrayUnion({
-                        id: 'appeal_ok_' + Date.now(),
-                        type: 'success',
-                        title: 'Account Recovered',
-                        message: '🛡️ Your appeal was reviewed and approved! Your account has been reinstated with a one-strike reduction. Please follow community guidelines strictly.',
-                        time: new Date().toISOString(),
-                        read: false
-                    })
+                // 1. Unban the user by reducing strikes by 1, capped at 4 so >=6-strike accounts still reinstate
+                const userRef = doc(db, 'users', appeal.userId);
+                await runTransaction(db, async (transaction) => {
+                    const userSnap = await transaction.get(userRef);
+                    if (!userSnap.exists()) {
+                        throw new Error('User record not found.');
+                    }
+                    const userData = userSnap.data() || {};
+                    const liveReports = Number(userData.reports || 0);
+                    const nextReports = Math.min(4, Math.max(0, liveReports - 1));
+                    const existingNotifications = Array.isArray(userData.notifications) ? userData.notifications : [];
+                    transaction.update(userRef, {
+                        reports: nextReports,
+                        notifications: [
+                            ...existingNotifications,
+                            {
+                                id: 'appeal_ok_' + Date.now(),
+                                type: 'success',
+                                title: 'Account Recovered',
+                                message: '🛡️ Your appeal was reviewed and approved! Your account has been reinstated. Please follow community guidelines strictly.',
+                                time: new Date().toISOString(),
+                                read: false
+                            }
+                        ]
+                    });
                 });
-                showToast('User account reinstated ( -1 Strike )', 'success');
+                await setDoc(doc(db, 'publicProfiles', appeal.userId), { suspended: false }, { merge: true }).catch(() => {});
+                showToast('User account reinstated (Strikes <= 4)', 'success');
             } else {
                 // 2. Just notify them of rejection
                 await updateDoc(doc(db, 'users', appeal.userId), {
@@ -886,9 +908,9 @@ const AdminPanel = () => {
             setSiteConfig(p => ({
                 ...p,
                 siteName: 'Noteground',
-                brandingTagline: 'THE SMART WAY TO SHARE NOTES.',
-                heroTitle: 'The Smart Way to Share Notes.',
-                heroSubtitle: 'Free academic notes by students, for students.',
+                brandingTagline: 'FIND, UPLOAD & EDIT STUDY PDFS.',
+                heroTitle: 'Find & Share Academic Notes.',
+                heroSubtitle: 'Search student-shared PDFs for lectures and exams, upload your notes to earn credits, or use client-side PDF tools.',
                 metaDescription: 'Share and download academic notes for free.'
             }));
         } else if (pendingReset === 'design') {
@@ -931,7 +953,7 @@ const AdminPanel = () => {
         setNoteToDelete(null);
         setDeleting(id);
         try {
-            await deleteNoteWithReconciliation(id, noteToDelete, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+            await deleteNoteWithReconciliation(id, noteToDelete, { defaultCreditReward: siteConfig?.creditsPerUpload || 5, isAdminAction: true });
             showToast(`"${title}" deleted. Credits reconciled.`);
         } catch { showToast('Delete failed.', 'error'); }
         setDeleting(null);
@@ -940,7 +962,7 @@ const AdminPanel = () => {
     const handleConfirmWipe = async () => {
         setShowWipeModal(false);
         const count = notes.length;
-        for (const n of notes) await deleteNoteWithReconciliation(n.id, n, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+        for (const n of notes) await deleteNoteWithReconciliation(n.id, n, { defaultCreditReward: siteConfig?.creditsPerUpload || 5, isAdminAction: true });
         showToast(`All ${count} notes deleted and credits reconciled.`, 'error');
     };
 
@@ -1172,7 +1194,7 @@ const AdminPanel = () => {
         try {
             for (const id of selectedNotes) {
                 const n = notes.find(item => item.id === id);
-                await deleteNoteWithReconciliation(id, n, { defaultCreditReward: siteConfig?.creditsPerUpload || 5 });
+                await deleteNoteWithReconciliation(id, n, { defaultCreditReward: siteConfig?.creditsPerUpload || 5, isAdminAction: true });
             }
             showToast(`${count} notes deleted and credits reconciled.`);
             setSelectedNotes(new Set());
@@ -1194,7 +1216,7 @@ const AdminPanel = () => {
     };
 
     if (loading) return null;
-    if (!currentUser || currentUser.email !== ADMIN_EMAIL) return null;
+    if (!isAdminUser(currentUser)) return null;
 
     const sections = [
         {
@@ -2037,7 +2059,7 @@ const AdminPanel = () => {
                             <StatCard
                                 icon={Activity}
                                 label="Active Now"
-                                value={users.filter(u => u.lastSeen && (Date.now() - u.lastSeen.toMillis()) < 300000).length}
+                                value={users.filter(u => { const ms = toTimestampMs(u.lastSeen); return ms !== null && (Date.now() - ms) < 300000; }).length}
                                 color="#10b981"
                                 style={{ borderRadius: '14px' }}
                             />
@@ -2138,7 +2160,7 @@ const AdminPanel = () => {
                                                     loading="lazy"
                                                 />
                                             </div>
-                                            {user.lastSeen && (Date.now() - user.lastSeen.toMillis()) < 300000 && (
+                                            {(() => { const ms = toTimestampMs(user.lastSeen); return ms !== null && (Date.now() - ms) < 300000; })() && (
                                                 <div className="pulse-slow" style={{
                                                     position: 'absolute', bottom: '1px', right: '1px',
                                                     width: '10px', height: '10px', background: '#10b981',
@@ -2552,7 +2574,7 @@ const AdminPanel = () => {
                                     <StatCard
                                         icon={TrendingUp}
                                         label="Fresh Today"
-                                        value={queries.filter(q => q.createdAt && (Date.now() - q.createdAt.toMillis()) < 86400000).length}
+                                        value={queries.filter(q => { const ms = toTimestampMs(q.createdAt); return ms !== null && (Date.now() - ms) < 86400000; }).length}
                                         color="#8b5cf6"
                                     />
                                 </div>
@@ -2610,7 +2632,8 @@ const AdminPanel = () => {
                                         <p style={{ fontWeight: '600', color: 'var(--text-muted)' }}>No support queries found.</p>
                                     </div>
                                 ) : processedQueries.map((q) => {
-                                    const hoursElapsed = q.createdAt ? (Date.now() - q.createdAt.toMillis()) / 3600000 : 0;
+                                    const qCreatedMs = toTimestampMs(q.createdAt);
+                                    const hoursElapsed = qCreatedMs !== null ? (Date.now() - qCreatedMs) / 3600000 : 0;
                                     const isUrgent = q.status === 'pending' && hoursElapsed > 48;
 
                                     return (
@@ -2636,7 +2659,7 @@ const AdminPanel = () => {
                                                             {isUrgent && <span style={{ fontSize: '0.55rem', fontWeight: '650', color: '#dc2626', background: '#dc262610', padding: '0.1rem 0.4rem', borderRadius: '6px' }}>URGENT</span>}
                                                         </div>
                                                         <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '500' }}>
-                                                            {q.email} • {q.createdAt?.toDate ? new Date(q.createdAt.toDate()).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Processing...'}
+                                                            {q.email} • {qCreatedMs !== null ? new Date(qCreatedMs).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Processing...'}
                                                         </p>
                                                     </div>
                                                 </div>
@@ -2788,7 +2811,7 @@ const AdminPanel = () => {
                                                     <div>
                                                         <h3 style={{ fontSize: '1rem', fontWeight: '650' }}>{appeal.userName || 'Anonymous User'}</h3>
                                                         <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '500' }}>
-                                                            {appeal.userEmail} • {appeal.timestamp?.toDate ? new Date(appeal.timestamp.toDate()).toLocaleString() : 'Just now'}
+                                                            {appeal.userEmail} • {(() => { const ms = toTimestampMs(appeal.timestamp); return ms !== null ? new Date(ms).toLocaleString() : 'Just now'; })()}
                                                         </p>
                                                     </div>
                                                 </div>
@@ -2835,9 +2858,9 @@ const AdminPanel = () => {
                                                 </div>
                                             )}
                                             
-                                            {appeal.resolvedAt && (
+                                            {toTimestampMs(appeal.resolvedAt) !== null && (
                                                 <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '500', textAlign: 'right' }}>
-                                                    Resolved {new Date(appeal.resolvedAt.toMillis()).toLocaleString()}
+                                                    Resolved {new Date(toTimestampMs(appeal.resolvedAt)).toLocaleString()}
                                                 </p>
                                             )}
                                         </div>
@@ -2863,7 +2886,7 @@ const AdminPanel = () => {
                                                 <div>
                                                     <p style={{ fontSize: '0.8rem', fontWeight: '600' }}>{h.userName || 'Anonymous'} <span style={{ fontWeight: '450', color: 'var(--text-muted)', fontSize: '0.7rem' }}>({h.userEmail})</span></p>
                                                     <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '450' }}>
-                                                        {h.status === 'approved' ? 'REINSTATED' : 'REJECTED'} • {h.resolvedAt?.toMillis ? new Date(h.resolvedAt.toMillis()).toLocaleDateString() : 'Just now'}
+                                                        {h.status === 'approved' ? 'REINSTATED' : 'REJECTED'} • {(() => { const ms = toTimestampMs(h.resolvedAt); return ms !== null ? new Date(ms).toLocaleDateString() : 'Just now'; })()}
                                                     </p>
                                                 </div>
                                             </div>
@@ -2906,7 +2929,7 @@ const AdminPanel = () => {
                                                 )}
                                             </p>
                                             <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '450', marginTop: '0.15rem' }}>
-                                                Last by {log.lastUser || 'Anonymous'} • {log.lastSearched?.toDate ? new Date(log.lastSearched.toDate()).toLocaleString() : 'Just now'}
+                                                Last by {log.lastUser || 'Anonymous'} • {(() => { const ms = toTimestampMs(log.lastSearched); return ms !== null ? new Date(ms).toLocaleString() : 'Just now'; })()}
                                             </p>
                                         </div>
                                         <div style={{ background: 'var(--bg-main)', padding: '0.3rem 0.6rem', fontSize: '0.6rem', fontWeight: '650', color: 'var(--primary)', letterSpacing: '0.5px', borderRadius: '6px' }}>
@@ -2942,7 +2965,7 @@ const AdminPanel = () => {
                                         <p style={{ fontSize: '0.85rem', fontWeight: '700', color: SOFT_UI.text, lineHeight: 1 }}>
                                             {broadcastTarget === 'all' ? users.length :
                                                 broadcastTarget === 'verified' ? users.filter(u => u.verified).length :
-                                                    users.filter(u => u.createdAt && (Date.now() - u.createdAt.toMillis()) < 604800000).length}
+                                                    users.filter(u => { const ms = toTimestampMs(u.createdAt); return ms !== null && (Date.now() - ms) < 604800000; }).length}
                                             <span style={{ fontSize: '0.65rem', color: SOFT_UI.muted, marginLeft: '0.2rem', fontWeight: '500' }}>Members</span>
                                         </p>
                                     </div>
@@ -3093,7 +3116,7 @@ const AdminPanel = () => {
                                     <div style={{ minWidth: 0 }}>
                                         <p style={{ fontSize: '0.55rem', fontWeight: '600', color: SOFT_UI.muted, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Last Pulse</p>
                                         <p style={{ fontSize: '0.85rem', fontWeight: '700', color: SOFT_UI.text, lineHeight: 1 }}>
-                                            {broadcastHistory[0]?.sentAt ? new Date(broadcastHistory[0].sentAt.toMillis()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Standby'}
+                                            {(() => { const ms = toTimestampMs(broadcastHistory[0]?.sentAt); return ms !== null ? new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Standby'; })()}
                                         </p>
                                     </div>
                                 </div>
@@ -3374,7 +3397,7 @@ const AdminPanel = () => {
                                                     )}
                                                 </div>
                                                 <p style={{ fontSize: '0.62rem', fontWeight: '450', color: SOFT_UI.muted }}>
-                                                    {logFilter === 'scheduled' ? `Auto-release: ${new Date(h.scheduledTime).toLocaleString()}` : `${h.audienceCount} Reached • ${h.sentAt ? new Date(h.sentAt.toMillis()).toLocaleDateString() : 'Just now'}`}
+                                                    {logFilter === 'scheduled' ? `Auto-release: ${new Date(h.scheduledTime).toLocaleString()}` : `${h.audienceCount} Reached • ${(() => { const ms = toTimestampMs(h.sentAt); return ms !== null ? new Date(ms).toLocaleDateString() : 'Just now'; })()}`}
                                                 </p>
                                             </div>
                                         </div>
@@ -3453,19 +3476,19 @@ const AdminPanel = () => {
                                         </div>
                                         <div>
                                             <label style={labelStyle}>Branding Tagline</label>
-                                            <input type="text" className="soft-input" style={inpStyle} placeholder="THE SMART WAY TO LEARN"
+                                            <input type="text" className="soft-input" style={inpStyle} placeholder="FIND, UPLOAD & EDIT STUDY PDFS."
                                                 value={siteConfig.brandingTagline}
                                                 onChange={e => setSiteConfig(p => ({ ...p, brandingTagline: e.target.value.toUpperCase() }))} />
                                         </div>
                                         <div>
                                             <label style={labelStyle}>Hero Title</label>
-                                            <input type="text" className="soft-input" style={inpStyle} placeholder="The Smart Way to Share Notes."
+                                            <input type="text" className="soft-input" style={inpStyle} placeholder="Find & Share Academic Notes."
                                                 value={siteConfig.heroTitle}
                                                 onChange={e => setSiteConfig(p => ({ ...p, heroTitle: e.target.value }))} />
                                         </div>
                                         <div>
                                             <label style={labelStyle}>Hero Subtitle</label>
-                                            <input type="text" className="soft-input" style={inpStyle} placeholder="Free academic notes by students, for students."
+                                            <input type="text" className="soft-input" style={inpStyle} placeholder="Search student-shared PDFs, upload notes to earn credits, or use PDF tools."
                                                 value={siteConfig.heroSubtitle}
                                                 onChange={e => setSiteConfig(p => ({ ...p, heroSubtitle: e.target.value }))} />
                                         </div>
@@ -3648,9 +3671,10 @@ const AdminPanel = () => {
                                         <span style={{ fontSize: '0.55rem', fontWeight: '650', color: siteConfig.accentColor, letterSpacing: '1px' }}>{siteConfig.brandingTagline}</span>
                                         <h3 style={{ fontSize: '1.25rem', fontWeight: '700', color: siteConfig.primaryColor, marginTop: '8px', marginInline: 'auto', maxWidth: '200px', lineHeight: 1.2 }}>{siteConfig.heroTitle}</h3>
                                         <p style={{ fontSize: '0.45rem', fontWeight: '450', color: 'var(--text-muted)', marginTop: '4px' }}>{siteConfig.heroSubtitle}</p>
-                                        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center', marginTop: '1.25rem' }}>
-                                            <div style={{ padding: '0.6rem 1.25rem', background: siteConfig.primaryColor, color: '#fff', borderRadius: '100px', fontSize: '0.65rem', fontWeight: '600' }}>Get Started</div>
-                                            <div style={{ padding: '0.6rem 1.25rem', background: '#fff', color: siteConfig.primaryColor, borderRadius: '100px', border: `1px solid ${siteConfig.primaryColor}`, fontSize: '0.65rem', fontWeight: '600' }}>Explore</div>
+                                        <div style={{ display: 'flex', gap: '0.45rem', justifyContent: 'center', marginTop: '1.25rem', flexWrap: 'wrap' }}>
+                                            <div style={{ padding: '0.5rem 1rem', background: '#2563eb', color: '#fff', borderRadius: '100px', fontSize: '0.62rem', fontWeight: '600' }}>Find Notes</div>
+                                            <div style={{ padding: '0.5rem 0.9rem', background: siteConfig.primaryColor, color: '#fff', borderRadius: '100px', fontSize: '0.62rem', fontWeight: '600' }}>Upload Notes</div>
+                                            <div style={{ padding: '0.5rem 0.9rem', background: '#fff', color: '#4338ca', borderRadius: '100px', border: '1px solid #6366f1', fontSize: '0.62rem', fontWeight: '600' }}>PDF Tools</div>
                                         </div>
                                     </div>
 
@@ -3819,7 +3843,7 @@ const AdminPanel = () => {
                                         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.85rem', background: 'var(--bg-main)', borderRadius: '10px' }}>
                                             <span style={{ fontSize: '0.75rem', fontWeight: '500', color: 'var(--text-muted)' }}>Joined</span>
                                             <span style={{ fontSize: '0.75rem', fontWeight: '650', color: 'var(--text-main)' }}>
-                                                {selectedUserDetails.createdAt ? new Date(selectedUserDetails.createdAt.toMillis ? selectedUserDetails.createdAt.toMillis() : selectedUserDetails.createdAt).toLocaleDateString() : 'Unknown'}
+                                                {(() => { const ms = toTimestampMs(selectedUserDetails.createdAt); return ms !== null ? new Date(ms).toLocaleDateString() : 'Unknown'; })()}
                                             </span>
                                         </div>
                                         {selectedUserDetails.adminNote && (

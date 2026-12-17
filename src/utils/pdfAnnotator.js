@@ -1,4 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { loadEditablePdfDoc } from './pdfLoadSafe.js';
+import { drawPdfTextSafe } from './pdfTextSafe.js';
 
 export const HIGHLIGHT_COLORS = [
     { id: 'yellow', label: 'Yellow', hex: '#facc15', r: 0.98, g: 0.8, b: 0.08 },
@@ -101,7 +103,7 @@ const wrapPdfNoteText = (text, maxCharsPerLine = 28) => {
 /**
  * Flattens rect highlights, freehand strokes, and sticky margin notes cleanly into PDF bytes using pdf-lib.
  */
-export const flattenAnnotationsToPdfBytes = async (originalPdfBytes, annotationsByPage = {}) => {
+export const flattenAnnotationsToPdfBytes = async (originalPdfBytes, annotationsByPage = {}, options = {}) => {
     const totalCount = countTotalAnnotations(annotationsByPage);
     if (!totalCount) {
         return originalPdfBytes instanceof Uint8Array
@@ -109,7 +111,7 @@ export const flattenAnnotationsToPdfBytes = async (originalPdfBytes, annotations
             : new Uint8Array(originalPdfBytes);
     }
 
-    const pdfDoc = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
+    const pdfDoc = await loadEditablePdfDoc(originalPdfBytes, 'this PDF', options?.password || '');
     const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
     const pdfPages = pdfDoc.getPages();
@@ -197,23 +199,30 @@ export const flattenAnnotationsToPdfBytes = async (originalPdfBytes, annotations
                     opacity: 0.88
                 });
 
-                pdfPage.drawText('NOTE', {
+                await drawPdfTextSafe({
+                    pdfDoc,
+                    page: pdfPage,
+                    text: 'NOTE',
                     x: boxX + 6,
                     y: boxY + boxH - 11.5,
                     size: 7.5,
                     font: fontBold,
-                    color: rgb(0.06, 0.09, 0.16)
+                    color: rgb(0.06, 0.09, 0.16),
+                    bold: true
                 });
 
-                lines.forEach((line, lIdx) => {
-                    pdfPage.drawText(line, {
+                for (let lIdx = 0; lIdx < lines.length; lIdx++) {
+                    await drawPdfTextSafe({
+                        pdfDoc,
+                        page: pdfPage,
+                        text: lines[lIdx],
                         x: boxX + 6,
                         y: boxY + boxH - 27 - lIdx * lineH,
                         size: 9,
                         font: fontRegular,
                         color: rgb(0.06, 0.09, 0.16)
                     });
-                });
+                }
             }
         }
     }

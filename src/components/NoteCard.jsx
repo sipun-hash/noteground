@@ -1,22 +1,26 @@
 import React, { useState } from 'react';
-import { updateDoc, doc, increment, setDoc, arrayUnion } from 'firebase/firestore';
+import { updateDoc, doc, increment, arrayUnion, runTransaction } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { Download, Clock, Star, Flame, Search } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useNavigate, Link } from 'react-router-dom';
 import { useConfig } from '../context/ConfigContext';
 import { useAuth } from '../context/AuthContext';
-import { ConfirmModal } from './Feedback';
+import { ConfirmModal, AlertModal } from './Feedback';
 import VerifiedBadge from './VerifiedBadge';
 import { downloadFile } from '../services/download';
 import { buildPreDownloadSpecs } from '../utils/pdfMetadata';
+import { isAdminUser } from '../utils/adminAuth';
+import { createFastTouchNavProps } from '../utils/mobileNav';
 
-const NoteCard = ({ note, compact = false }) => {
+const NoteCard = ({ note, compact = false, priority = false }) => {
     const navigate = useNavigate();
     const { currentUser, userProfile } = useAuth();
     const config = useConfig();
     const [showDownloadModal, setShowDownloadModal] = useState(false);
     const [showCreditsModal, setShowCreditsModal] = useState(false);
+    const [downloadAlert, setDownloadAlert] = useState({ isOpen: false, title: '', message: '' });
+    const [isDownloading, setIsDownloading] = useState(false);
     const [thumbLoaded, setThumbLoaded] = useState(false);
 
     const thumb = (url) => url
@@ -24,57 +28,110 @@ const NoteCard = ({ note, compact = false }) => {
         : null;
 
     const specs = buildPreDownloadSpecs(note);
+    const pageCount = Number(note?.pages) || 0;
+    const secondaryMeta = [specs.clarityLabel, specs.sizeLabel].filter(Boolean).join(' · ');
 
     const ratingValues = note.ratings ? Object.values(note.ratings) : [];
     const avgRating = ratingValues.length ? (ratingValues.reduce((a, b) => a + b, 0) / ratingValues.length).toFixed(1) : 0;
 
     const handleConfirmDownload = async () => {
-        if (!currentUser) return; // Guard: session may have expired between modal open and confirm
-        const cost = config?.downloadCost || 1;
+        if (!currentUser || isDownloading) return; // Guard: session expired or double-click in progress
+        if (!currentUser.emailVerified) {
+            setShowDownloadModal(false);
+            navigate('/login?verify=1');
+            return;
+        }
+
+        const isAdmin = isAdminUser(currentUser);
+        const isAlreadyUnlocked = Boolean(
+            isAdmin ||
+            note.uploadedBy === currentUser.uid ||
+            userProfile?.downloadHistory?.includes(note.id)
+        );
+        const cost = isAlreadyUnlocked ? 0 : (config?.downloadCost || 1);
         const credits = userProfile?.credits ?? 5;
-        if (currentUser.email !== 'mrsipun476@gmail.com' && credits < cost) {
+        if (!isAlreadyUnlocked && credits < cost) {
             setShowDownloadModal(false);
             setShowCreditsModal(true);
             return;
         }
 
         setShowDownloadModal(false);
+        setIsDownloading(true);
         try {
-            await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) });
-            await setDoc(doc(db, 'users', currentUser.uid), {
-                downloadHistory: arrayUnion(note.id),
-                credits: increment(-cost)
-            }, { merge: true });
-        } catch { }
-        downloadFile(note.fileURL, note.title);
+            if (!isAdmin) {
+                const userRef = doc(db, 'users', currentUser.uid);
+                await runTransaction(db, async (transaction) => {
+                    const userSnap = await transaction.get(userRef);
+                    if (!userSnap.exists()) {
+                        throw new Error('PROFILE_NOT_READY');
+                    }
+                    const userData = userSnap.data();
+                    const liveHistory = Array.isArray(userData.downloadHistory) ? userData.downloadHistory : [];
+                    const alreadyPaid = note.uploadedBy === currentUser.uid || liveHistory.includes(note.id);
+                    const liveCost = alreadyPaid ? 0 : (config?.downloadCost || 1);
+                    const liveCredits = Number(userData.credits ?? 0);
+
+                    if (!alreadyPaid && liveCredits < liveCost) {
+                        throw new Error('INSUFFICIENT_CREDITS');
+                    }
+
+                    const userUpdates = {
+                        downloadHistory: arrayUnion(note.id)
+                    };
+                    if (liveCost > 0) {
+                        userUpdates.credits = increment(-liveCost);
+                    }
+                    transaction.update(userRef, userUpdates);
+                });
+            }
+
+            await updateDoc(doc(db, 'notes', note.id), { downloadCount: increment(1) }).catch(() => {});
+            downloadFile(note.fileURL, note.title);
+        } catch (err) {
+            if (err?.message === 'INSUFFICIENT_CREDITS') {
+                setShowCreditsModal(true);
+                return;
+            }
+            console.error('Download blocked because credit tracking failed:', err);
+            setDownloadAlert({
+                isOpen: true,
+                title: 'Download Blocked',
+                message: 'Could not verify your credit balance right now. Please check your connection and try again.'
+            });
+            return;
+        } finally {
+            setIsDownloading(false);
+        }
     };
 
     const noteHref = note.slug ? `/notes/${note.slug}` : `/note/${note.id}`;
 
     return (
-        <motion.a
-            href={noteHref}
-            onClick={(e) => { e.preventDefault(); navigate(noteHref); }}
-            layout
-            initial={{ opacity: 0, scale: 0.85, y: 30 }}
-            whileInView={{ opacity: 1, scale: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.2 }}
+        <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
             transition={{ 
-                duration: 0.5, 
+                duration: 0.25, 
                 ease: [0.22, 1, 0.36, 1] 
             }}
-            whileHover={{ y: -8, transition: { duration: 0.2 } }}
-            whileTap={{ scale: 0.96 }}
+            whileHover={{ y: -6, transition: { duration: 0.2 } }}
+            whileTap={{ scale: 0.98 }}
             className="soft-card"
-            style={{ cursor: 'pointer', overflow: 'hidden', display: 'flex', flexDirection: 'column', textDecoration: 'none', color: 'inherit' }}
+            style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
         >
+            <Link
+                to={noteHref}
+                {...createFastTouchNavProps(navigate, noteHref)}
+                style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, width: '100%', textDecoration: 'none', color: 'inherit' }}
+            >
             {/* Thumbnail */}
             <div className="recessed-container" style={{
-                height: compact ? '160px' : '230px',
-                margin: '0.75rem 0.75rem 0',
-                borderRadius: '18px',
+                height: compact ? '140px' : '176px',
+                margin: compact ? '0.5rem 0.5rem 0' : '0.6rem 0.6rem 0',
+                borderRadius: '14px',
                 flexShrink: 0,
-                padding: '0.75rem',
+                padding: '0.5rem',
                 position: 'relative',
                 overflow: 'hidden',
                 display: 'flex',
@@ -85,8 +142,8 @@ const NoteCard = ({ note, compact = false }) => {
                     <motion.div 
                         exit={{ opacity: 0 }}
                         style={{ 
-                            position: 'absolute', inset: '0.75rem', 
-                            borderRadius: '12px',
+                            position: 'absolute', inset: '0.5rem', 
+                            borderRadius: '10px',
                             background: 'linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%)',
                             backgroundSize: '200% 100%',
                             animation: 'shimmer 1.5s infinite linear',
@@ -94,116 +151,151 @@ const NoteCard = ({ note, compact = false }) => {
                         }} 
                     />
                 )}
+                {pageCount > 0 && (
+                    <span
+                        className="note-card-page-badge"
+                        title={`${pageCount} ${pageCount === 1 ? 'Page' : 'Pages'}`}
+                        aria-label={`${pageCount} ${pageCount === 1 ? 'Page' : 'Pages'}`}
+                        style={{
+                            position: 'absolute',
+                            top: compact ? '0.42rem' : '0.48rem',
+                            right: compact ? '0.42rem' : '0.48rem',
+                            zIndex: 2,
+                            padding: compact ? '0.12rem 0.42rem' : '0.14rem 0.48rem',
+                            borderRadius: '999px',
+                            background: 'rgba(255, 255, 255, 0.92)',
+                            border: '1px solid rgba(99, 102, 241, 0.16)',
+                            boxShadow: '0 2px 6px rgba(15, 23, 42, 0.08)',
+                            color: '#334155',
+                            fontSize: compact ? '0.58rem' : '0.62rem',
+                            fontWeight: 700,
+                            letterSpacing: '0.02em',
+                            lineHeight: 1.25,
+                            pointerEvents: 'none',
+                            fontVariantNumeric: 'tabular-nums'
+                        }}
+                    >
+                        {pageCount}p
+                    </span>
+                )}
                 <div className="paper-depth" style={{ position: 'relative', display: 'inline-block', transform: 'none', borderRadius: '2px', overflow: 'hidden' }}>
                     <motion.img 
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: thumbLoaded ? 1 : 0 }}
+                        initial={priority ? false : { opacity: 0 }}
+                        animate={{ opacity: thumbLoaded || priority ? 1 : 0 }}
                         transition={{ duration: 0.4 }}
                         src={thumb(note.fileURL)} 
                         alt={note.title}
+                        width={compact ? 98 : 132}
+                        height={compact ? 124 : 160}
+                        decoding="async"
+                        fetchPriority={priority ? 'high' : undefined}
                         onLoad={() => setThumbLoaded(true)}
                         style={{
-                            maxWidth: '100%', maxHeight: compact ? '140px' : '210px',
+                            maxWidth: '100%', maxHeight: compact ? '124px' : '160px',
+                            width: 'auto', height: 'auto',
                             display: 'block', objectFit: 'contain'
-                        }} loading="lazy" />
+                        }} loading={priority ? 'eager' : 'lazy'} />
                 </div>
             </div>
 
             {/* Content Area */}
             <div style={{
-                padding: compact ? '0.4rem 0.75rem 0.75rem' : '0.85rem 1rem 1rem',
+                padding: compact ? '0.45rem 0.6rem 0.35rem' : '0.55rem 0.75rem 0.4rem',
                 display: 'flex',
                 flexDirection: 'column',
-                flex: 1 // Takes up remaining space to push footer down
+                gap: '0.28rem',
+                flex: 1,
+                minWidth: 0
             }}>
-                {/* Meta Row: Subject & Badges */}
-                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', marginBottom: '0.4rem' }}>
-                    <span style={{
-                        background: 'var(--primary)', color: '#fff',
-                        padding: '0.2rem 0.6rem', borderRadius: '50px',
-                        fontSize: '0.52rem', fontWeight: '700', letterSpacing: '0.5px',
-                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                        maxWidth: '120px', display: 'inline-block'
-                    }}>
+                {/* Single-line Meta Header: Subject Left, Icon-Only Status Badges Right */}
+                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}>
+                    <span
+                        title={note.subject}
+                        style={{
+                            background: 'var(--primary)', color: '#fff',
+                            padding: '0.16rem 0.5rem', borderRadius: '50px',
+                            fontSize: '0.52rem', fontWeight: '700', letterSpacing: '0.45px',
+                            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                            minWidth: 0, flexShrink: 1, display: 'inline-block'
+                        }}
+                    >
                         {note.subject?.toUpperCase()}
                     </span>
-                    {note.verified && (
-                        <div style={{ 
-                            display: 'flex', alignItems: 'center', justifyContent: 'center', 
-                            width: '22px', height: '22px', borderRadius: '50%', 
-                            background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.2)',
-                            flexShrink: 0
-                        }}>
-                            <VerifiedBadge size={12} />
-                        </div>
-                    )}
-                    {note.downloadCount > 9 && (
-                        <div style={{ 
-                            display: 'flex', alignItems: 'center', justifyContent: 'center', 
-                            width: '22px', height: '22px', borderRadius: '50%', 
-                            background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.2)',
-                            flexShrink: 0
-                        }} title="🔥 Trending">
-                            <Flame size={12} fill="#f59e0b" color="#f59e0b" />
-                        </div>
-                    )}
-
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
+                        <VerifiedBadge verified={Boolean(note.verified)} size={11} />
+                        {note.downloadCount > 9 && (
+                            <div style={{ 
+                                display: 'flex', alignItems: 'center', justifyContent: 'center', 
+                                width: '21px', height: '21px', borderRadius: '50%', 
+                                background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.2)',
+                                flexShrink: 0
+                            }} title="Trending note">
+                                <Flame size={11} fill="#f59e0b" color="#f59e0b" />
+                            </div>
+                        )}
+                    </div>
                 </div>
 
-                {/* Title: Pushes footer down but stays consistent */}
+                {/* Title: Tight 1-2 lines without blank vertical void */}
                 <h3 style={{
-                    fontSize: compact ? '0.8rem' : '0.9rem',
-                    fontWeight: '600', lineHeight: 1.3,
-                    minHeight: '2.6em', // Reserve space for 2 lines
+                    fontSize: compact ? '0.76rem' : '0.86rem',
+                    fontWeight: '650', lineHeight: 1.25,
                     display: '-webkit-box', WebkitLineClamp: 2,
                     WebkitBoxOrient: 'vertical', overflow: 'hidden',
-                    margin: '0.1rem 0'
+                    overflowWrap: 'anywhere',
+                    margin: 0
                 }}>
                     {note.title}
                 </h3>
+            </div>
+            </Link>
 
-                {specs.summaryLine && (
-                    <div style={{
-                        fontSize: '0.62rem',
-                        fontWeight: 700,
-                        color: specs.clarityMode === 'searchable' ? '#047857' : specs.clarityMode === 'scanned' ? '#b45309' : 'var(--text-muted)',
-                        marginTop: '0.2rem',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis'
-                    }}>
-                        {specs.summaryLine}
-                    </div>
-                )}
-
-                {/* Footer: Date & Download - Pinned to bottom */}
+                {/* Compact Footer: Metadata strip + Get button on one tight row */}
                 <div style={{
                     marginTop: 'auto',
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    paddingTop: '0.75rem',
-                    borderTop: '1px solid rgba(0,0,0,0.03)' // Subtle separator for card balance
+                    gap: '0.35rem',
+                    minWidth: 0,
+                    padding: compact ? '0.4rem 0.6rem 0.5rem' : '0.48rem 0.75rem 0.6rem',
+                    borderTop: '1px solid rgba(0,0,0,0.04)'
                 }}>
-                    <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                            <Clock size={11} /> {note.createdAt?.toDate ? note.createdAt.toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Just now'}
+                    <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', minWidth: 0, flex: 1, overflow: 'hidden', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: '500', display: 'inline-flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}>
+                            <Clock size={10} /> {note.createdAt?.toDate ? note.createdAt.toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Just now'}
                         </span>
+                        {secondaryMeta && (
+                            <span
+                                title={secondaryMeta}
+                                style={{
+                                    fontSize: '0.62rem',
+                                    fontWeight: 700,
+                                    color: specs.clarityMode === 'searchable' ? '#047857' : specs.clarityMode === 'scanned' ? '#b45309' : 'var(--text-muted)',
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    maxWidth: '95px'
+                                }}
+                            >
+                                • {secondaryMeta}
+                            </span>
+                        )}
                         {avgRating > 0 && (
-                            <span style={{ fontSize: '0.65rem', color: '#f59e0b', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '3px' }} title="Average Rating">
-                                <Star size={11} fill="currentColor" /> {avgRating}
+                            <span style={{ fontSize: '0.64rem', color: '#f59e0b', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }} title="Average Rating">
+                                <Star size={10} fill="currentColor" /> {avgRating}
                             </span>
                         )}
                     </div>
                     <button
-                        onClick={(e) => { e.stopPropagation(); setShowDownloadModal(true); }}
+                        type="button"
+                        onClick={() => setShowDownloadModal(true)}
                         className="btn-pill btn-dark"
-                        style={{ padding: '0.3rem 0.7rem', fontSize: '0.65rem', gap: '3px' }}
+                        style={{ padding: '0.28rem 0.65rem', fontSize: '0.64rem', gap: '3px', flexShrink: 0 }}
                     >
-                        <Download size={12} /> Get
+                        <Download size={11} /> Get
                     </button>
                 </div>
-            </div>
 
             {currentUser ? (
                 <ConfirmModal
@@ -237,7 +329,14 @@ const NoteCard = ({ note, compact = false }) => {
                 onCancel={() => setShowCreditsModal(false)}
                 type="warning"
             />
-        </motion.a>
+            <AlertModal
+                isOpen={downloadAlert.isOpen}
+                title={downloadAlert.title}
+                message={downloadAlert.message}
+                type="error"
+                onConfirm={() => setDownloadAlert({ isOpen: false, title: '', message: '' })}
+            />
+        </motion.div>
     );
 };
 

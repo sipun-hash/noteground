@@ -49,6 +49,7 @@ const PdfUnlock = lazy(routeLoaders['/workspace/pdf-unlock']);
 const PdfProtect = lazy(routeLoaders['/workspace/pdf-protect']);
 const PdfWatermark = lazy(routeLoaders['/workspace/pdf-watermark']);
 const PdfViewer = lazy(routeLoaders['/workspace/pdf-viewer']);
+const PdfCrop = lazy(routeLoaders['/workspace/pdf-crop']);
 
 
 import HelpButton from './components/HelpButton';
@@ -56,14 +57,15 @@ import LiveToast from './components/LiveToast';
 import BroadcastModal from './components/BroadcastModal';
 import InstallPwaPrompt from './components/InstallPwaPrompt';
 import { throttle } from './utils/throttle';
-
-const ADMIN_EMAIL = 'mrsipun476@gmail.com';
+import { isAdminUser } from './utils/adminAuth';
 
 // Protected Route Component
 const PrivateRoute = ({ children }) => {
-  const { currentUser, loading } = useAuth();
+  const { currentUser, emailVerified, loading } = useAuth();
   if (loading) return null;
-  return currentUser ? children : <Navigate to="/login" />;
+  if (!currentUser) return <Navigate to="/login" />;
+  if (!emailVerified) return <Navigate to="/login?verify=1" replace />;
+  return children;
 };
 
 // Admin Only Route Component
@@ -71,7 +73,7 @@ const AdminRoute = ({ children }) => {
   const { currentUser, loading } = useAuth();
   if (loading) return null;
   if (!currentUser) return <Navigate to="/login" />;
-  if (currentUser.email !== ADMIN_EMAIL) return <Navigate to="/" />;
+  if (!isAdminUser(currentUser)) return <Navigate to="/" />;
   return children;
 };
 
@@ -231,9 +233,9 @@ function LogicWrapper({ children }) {
       // 1. Hide on scroll down if past threshold (80px)
       // 2. Show immediately on scroll up
       // 3. Always show near top
-      if (delta > 5 && currentScrollY > 80) {
+      if (delta > 4 && currentScrollY > 36) {
         setNavHidden(true);
-      } else if (delta < -10 || currentScrollY < 50) {
+      } else if (delta < -10 || currentScrollY < 32) {
         setNavHidden(false);
       }
 
@@ -268,7 +270,7 @@ function LogicWrapper({ children }) {
   const isUploadPage = location.pathname === '/upload';
   const hideNav = isAdminPage || isSupportPage || isCreditsPage || isNotePage || isPrivacyPage || isGuidelinesPage || isMessagesPage || isChatPage || isNotificationsPage || isSettingsPage || isToolPage || isUploadPage;
 
-  const isActualAdmin = currentUser?.email === ADMIN_EMAIL;
+  const isActualAdmin = isAdminUser(currentUser);
 
   React.useEffect(() => {
     if (!location.pathname.startsWith('/chat/') && location.pathname !== '/messages') {
@@ -287,10 +289,11 @@ function LogicWrapper({ children }) {
     }
   }, [config]);
 
+  // Start route warming immediately on initial mount instead of waiting up to 2s
+  // for Firestore config or auth bootstrap on first unauthenticated visit.
   React.useEffect(() => {
-    if (loading || !config?.configLoaded) return undefined;
     return scheduleIdlePrefetch();
-  }, [loading, config?.configLoaded]);
+  }, []);
 
   const isProtectedRoute = (
     isAdminPage ||
@@ -304,10 +307,10 @@ function LogicWrapper({ children }) {
     isSettingsPage
   );
 
-  // Only block protected/private routes while auth & site config bootstrap.
-  // Public SEO pages (/, /notes/*, /workspace/*, /bounties, /search, /rank) render immediately
-  // so Googlebot and first-time visitors never hit an empty skeleton.
-  if (isProtectedRoute && (loading || !config?.configLoaded)) {
+  // Only block protected/private routes while auth state resolves.
+  // Public SEO pages (/, /notes/*, /workspace/*, /bounties, /search, /rank) render immediately,
+  // and guest visits to protected routes redirect without waiting for site config/Firestore.
+  if (isProtectedRoute && loading) {
     return <RouteSkeleton pathname={location.pathname} />;
   }
 
@@ -345,7 +348,7 @@ function LogicWrapper({ children }) {
       position: 'relative'
     }}>
       {!hideNav && <Banner />}
-      {!hideNav && <Navbar hidden={navHidden} />}
+      {!hideNav && <Navbar />}
       <div
         id="main-content"
         onScroll={handleScroll}
@@ -485,6 +488,7 @@ function App() {
               <Route path="/workspace/pdf-protect" element={<ToolErrorBoundary><PdfProtect /></ToolErrorBoundary>} />
               <Route path="/workspace/pdf-watermark" element={<ToolErrorBoundary><PdfWatermark /></ToolErrorBoundary>} />
               <Route path="/workspace/pdf-viewer" element={<ToolErrorBoundary><PdfViewer /></ToolErrorBoundary>} />
+              <Route path="/workspace/pdf-crop" element={<ToolErrorBoundary><PdfCrop /></ToolErrorBoundary>} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
 
